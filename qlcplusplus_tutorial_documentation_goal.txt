@@ -1,0 +1,41 @@
+basic concept & start up:
+- save tutorial progress
+- load stage
+- (save file for progress, gets managed automatically)
+- level system to experience the tutorial in different stages (and with a progress bar within the stage/level)
+- translated in english and german (base off of program language)
+- support all themes and accent colors properly
+- interactive tutorials are multi step, may require users to click stuff, may automatically switch views, may darken all elements except for the relevant ones to visualize stuff and may display smartly placed information panels next to the relevant elements with next and previous buttons in a step by step manners
+- polished and animated
+- friendly and detailed, but easy to understand instructions, that talk to the user in a you form (primarily designed for students learning to use the app)
+- lamps are placed in 3d view and positioned automatically, so the user can see in the tutorial before they learn how to configure the 3d view
+- popout with raw 3d view and task status and checklist(including truss and stage size configuration) --> interactive tutorial: show how to move in 3d view, and explain that 3d view shows you what the program outputs (how it looks in real life)
+- design a modular engined testable system so that this is easy to extend and modify later
+
+tasks:
+1. Walk through the interactive tutorial for what the different tabs are and common functions like saving, loading, and new project, as well as operating mode. (skippable)
+2. Gerät hinzufügen (interactive tutorial, example label and lamp --> task: add a new dimmer, random generation)
+3. Einfache Arbeitsfläche (interactive tutorial, task: turn on dimmer --> task: turn dimmer to 127 --> task: reset dimmer channel)
+4. Gerät hinzufügen (interactive tutorial: mode switch, example label and lamp --> task: add a new LED (typhoon), random generation --> interactive tutorial)
+5. Einfache Arbeitsfläche (task: use group button --> interactive tutorial: explain what LED channels do --> task: turn on led with different settings a few times --> task: use clear all button (interactive tutorial))
+6. Gerät hinzufügen (example label and lamp --> task: add a new Moving head (hero spot 90))
+7. Einfache Arbeitsfläche (interactive tutorial: explain what Moving Head channels do --> task: control moving head a few times --> task: use clear all button)
+7. automatically add more lamps to speed up time (interactive tutorial prompt) --> tell user to save --> task: save the project (not save as) --> congrat the user for completing chapter 1, and explain that chapter 2 will guide them through programming what the lamps do
+8. Funktionen (interactive tutorial: explain what a scene is, and the simple controls needed for making scenes --> task: add a scene with all LEDs Blue appearing at the same time (explain that this does not include moving heads or dimmers))
+9. Virtuelle Konsole (interactive tutorial: explain what virtual console does, and simple controls for adding, deleting, moving and configuring a button --> task: add a button with the scene you created before in it)
+10. Virtuelle Konsole (task: turn the button on and off on command)
+11. Funktionen (task: create a scene with the left side red and another with the right side green)
+12. Virtuelle Konsole (task: turn on both scenes separately and then together then all off)
+13. Virtuelle Konsole (task: learn to use the stop all and blackout toggles)
+14. Combination long task: add 6 lamps that have randomly generated information --> add scenes for: turning all dimmers on, and some different led variations, and a moving head position --> add buttons for each scene in the virtual console and bind the scenes to it --> turn them all on at the same time --> toggle blackout --> stop all functions
+15. congrat the user for completing chapter 2, and explain that the short chapter 3 will guide them through controlling real lamps with what you have learned so far, remind to save
+16. Eingänge/Ausgänge (interactive tutorial: explain what input, output and feedback are, what devices get routed here --> interactive tutorial: wire up a usb adapter - what in/outputs do they need (use enttec dmx usb pro for this) --> task: wire up a dummy usb dmx adapter correctly)
+17. congrat the user for completing chapter 3, and explain that chapter 4 will guide them through advanced functions like collections and chasers, remind to save
+
+goal checks:
+- dmx values
+- if restrictions have been broken (only use features you already learned and stuff)
+
+
+brainstorming for later (not to implement):
+- person walking in 3d view -> chase
