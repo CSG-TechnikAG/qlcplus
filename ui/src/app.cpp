@@ -47,6 +47,7 @@
 #include "simpledesk.h"
 #include "stagegeometry.h"
 #include "preview3d.h"
+#include "tutorial/tutorialmanager.h"
 #include "aboutbox.h"
 #include "monitor.h"
 #include "vcframe.h"
@@ -142,6 +143,7 @@ App::App()
     , m_helpIndexAction(NULL)
     , m_helpAboutAction(NULL)
     , m_quitAction(NULL)
+    , m_tutorialAction(NULL)
     , m_fileOpenMenu(NULL)
     , m_fadeAndStopMenu(NULL)
 
@@ -155,6 +157,7 @@ App::App()
 
     , m_toolbar(NULL)
 
+    , m_tutorialManager(NULL)
     , m_dumpProperties(NULL)
     , m_videoProvider(NULL)
 {
@@ -176,6 +179,12 @@ App::App()
 App::~App()
 {
     QSettings settings;
+
+    if (m_tutorialManager != NULL)
+    {
+        delete m_tutorialManager;
+        m_tutorialManager = NULL;
+    }
 
     // Don't save kiosk-mode window geometry because that will screw things up
     if (m_doc->isKiosk() == false && QLCFile::hasWindowManager())
@@ -358,6 +367,10 @@ void App::init()
     w->setProperty("qlcNavIcon", "inputs-outputs");
     m_tab->addTab(w, AppIcons::icon("inputs-outputs", 20), tr("Inputs/Outputs"));
 
+    /* Interactive tutorial: created after the pages so it can locate and
+     * highlight their widgets. */
+    m_tutorialManager = new TutorialManager(this, m_doc, m_shell, this);
+
     connect(m_shell, SIGNAL(detachRequested(int)), this, SLOT(slotDetachContext(int)));
     m_shell->refreshPages();
 
@@ -375,6 +388,18 @@ void App::init()
     // Start up in non-modified state
     m_doc->resetModified();
 
+    /* Development/UI test hook: automatically open chapter 1 of the tutorial.
+     * It is opt-in through the environment and does not affect normal runs. */
+    if (qEnvironmentVariableIsSet("QLC_TUTORIAL_AUTOSTART") && m_tutorialManager != NULL)
+    {
+        const QString mode = qEnvironmentVariable("QLC_TUTORIAL_AUTOSTART");
+        const bool restart = (mode != QStringLiteral("resume"));
+        QTimer::singleShot(0, m_tutorialManager, [this, restart]()
+        {
+            m_tutorialManager->startChapter(QStringLiteral("chapter1"), restart);
+        });
+    }
+
 #if defined(WIN32) || defined(Q_OS_WIN)
     HotPlugMonitor::setWinId(winId());
 
@@ -390,21 +415,97 @@ void App::init()
 
 void App::setActiveWindow(const QString& name)
 {
-    if (name.isEmpty() == true)
-        return;
+    setActivePage(pageIndexForClassName(name));
+}
+
+QWidget *App::pageByClassName(const QString &className) const
+{
+    return pageByIndex(pageIndexForClassName(className));
+}
+
+int App::pageIndexForClassName(const QString &className) const
+{
+    if (m_tab == NULL)
+        return -1;
 
     for (int i = 0; i < m_tab->count(); i++)
     {
-        QWidget* widget = m_tab->widget(i);
-        if (widget != NULL && widget->metaObject()->className() == name)
-        {
-            if (m_shell != NULL)
-                m_shell->setCurrentIndex(i);
-            else
-                m_tab->setCurrentIndex(i);
-            break;
-        }
+        QWidget *widget = m_tab->widget(i);
+        if (widget != NULL && widget->metaObject()->className() == className)
+            return i;
     }
+
+    return -1;
+}
+
+QWidget *App::pageByIndex(int index) const
+{
+    if (m_tab == NULL || index < 0 || index >= m_tab->count())
+        return NULL;
+    return m_tab->widget(index);
+}
+
+void App::setActivePage(int index)
+{
+    if (m_tab == NULL || index < 0 || index >= m_tab->count())
+        return;
+
+    if (m_shell != NULL)
+        m_shell->setCurrentIndex(index);
+    else
+        m_tab->setCurrentIndex(index);
+}
+
+QWidget *App::navigationWidget() const
+{
+    return m_shell != NULL ? m_shell->navigationWidget() : NULL;
+}
+
+QWidget *App::modeSwitchWidget() const
+{
+    return m_shell != NULL ? m_shell->modeSwitchWidget() : NULL;
+}
+
+QToolBar *App::commandBar() const
+{
+    return m_toolbar;
+}
+
+QWidget *App::actionWidget(QAction *action) const
+{
+    if (m_toolbar == NULL || action == NULL)
+        return NULL;
+    return m_toolbar->widgetForAction(action);
+}
+
+QAction *App::fileNewAction() const
+{
+    return m_fileNewAction;
+}
+
+QAction *App::fileOpenAction() const
+{
+    return m_fileOpenAction;
+}
+
+QAction *App::fileSaveAction() const
+{
+    return m_fileSaveAction;
+}
+
+QAction *App::fileSaveAsAction() const
+{
+    return m_fileSaveAsAction;
+}
+
+QAction *App::modeToggleAction() const
+{
+    return m_modeToggleAction;
+}
+
+TutorialManager *App::tutorialManager() const
+{
+    return m_tutorialManager;
 }
 
 #if defined(WIN32) || defined(Q_OS_WIN)
@@ -871,6 +972,16 @@ void App::initActions()
     m_helpAboutAction = new QAction(tr("&About QLC+"), this);
     setActionIcon(m_helpAboutAction, "info");
     connect(m_helpAboutAction, SIGNAL(triggered(bool)), this, SLOT(slotHelpAbout()));
+
+    m_tutorialAction = new QAction(tr("&Tutorial"), this);
+    setActionIcon(m_tutorialAction, "sparkles");
+    m_tutorialAction->setToolTip(tr("Start the interactive QLC+ tutorial"));
+    m_tutorialAction->setStatusTip(tr("Learn QLC+ step by step with interactive lessons"));
+    connect(m_tutorialAction, &QAction::triggered, this, [this]()
+    {
+        if (m_tutorialManager != NULL)
+            m_tutorialManager->showStartDialog();
+    });
 
     initAppearanceMenu();
 
@@ -1341,6 +1452,7 @@ void App::initToolBar()
     m_toolbar->addSeparator();
     m_toolbar->addAction(m_controlFullScreenAction);
     m_toolbar->addAction(m_appearanceAction);
+    m_toolbar->addAction(m_tutorialAction);
     m_toolbar->addAction(m_helpIndexAction);
     m_toolbar->addAction(m_helpAboutAction);
     if (QLCFile::hasWindowManager() == false)
@@ -1383,6 +1495,13 @@ void App::initToolBar()
     Q_ASSERT(btn != NULL);
     btn->setPopupMode(QToolButton::InstantPopup);
     updateMenuButtonPopup(m_appearanceAction);
+
+    /* Make the tutorial discoverable: unlike the other toolbar actions it
+     * carries a visible label. */
+    QToolButton *tutorialBtn = qobject_cast<QToolButton *>(
+        m_toolbar->widgetForAction(m_tutorialAction));
+    if (tutorialBtn != NULL)
+        tutorialBtn->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
 
     m_shell->setCommandBar(m_toolbar);
     m_shell->setPrimaryActions(m_modeToggleAction, m_controlBlackoutAction);
@@ -1543,17 +1662,69 @@ void App::updateFileOpenMenu(QString addRecent)
     updateMenuButtonPopup(m_fileOpenAction);
 }
 
-bool App::slotFileNew()
+bool App::newWorkspace(bool skipSavePrompt)
 {
-    QString msg(tr("Do you wish to save the current workspace?\n" \
-                   "Changes will be lost if you don't save them."));
-    if (saveModifiedDoc(tr("New Workspace"), msg) == false)
+    if (skipSavePrompt == false)
     {
-        return false;
+        QString msg(tr("Do you wish to save the current workspace?\n" \
+                       "Changes will be lost if you don't save them."));
+        if (saveModifiedDoc(tr("New Workspace"), msg) == false)
+            return false;
     }
 
     clearDocument();
+
+    if (FixtureManager::instance() != NULL)
+        FixtureManager::instance()->updateView();
+    if (InputOutputManager::instance() != NULL)
+        InputOutputManager::instance()->updateList();
+    if (Monitor::instance() != NULL)
+        Monitor::instance()->updateView();
+
+    emit projectCreated();
     return true;
+}
+
+bool App::slotFileNew()
+{
+    return newWorkspace(false);
+}
+
+QFile::FileError App::openWorkspace(const QString &fileName, bool skipSavePrompt)
+{
+    if (fileName.isEmpty() == true)
+        return QFile::OpenError;
+
+    if (skipSavePrompt == false)
+    {
+        QString msg(tr("Do you wish to save the current workspace?\n" \
+                       "Changes will be lost if you don't save them."));
+        if (saveModifiedDoc(tr("Open Workspace"), msg) == false)
+            return QFile::NoError;
+    }
+
+    /* Clear existing document data */
+    clearDocument();
+
+    QFile::FileError error = loadXML(fileName);
+    if (handleFileError(error) == true)
+        m_doc->resetModified();
+
+    /* Update these in any case, since they are at least emptied now as
+       a result of calling clearDocument() a few lines ago. */
+    if (FixtureManager::instance() != NULL)
+        FixtureManager::instance()->updateView();
+    if (InputOutputManager::instance() != NULL)
+        InputOutputManager::instance()->updateList();
+    if (Monitor::instance() != NULL)
+        Monitor::instance()->updateView();
+
+    updateFileOpenMenu(fileName);
+
+    if (error == QFile::NoError)
+        emit projectLoaded(fileName);
+
+    return error;
 }
 
 QFile::FileError App::slotFileOpen()
@@ -1604,48 +1775,25 @@ QFile::FileError App::slotFileOpen()
     if (fn.isEmpty() == true)
         return QFile::NoError;
 
-    /* Clear existing document data */
-    clearDocument();
-
-#ifdef DEBUG_SPEED
-    speedTime.restart();
-#endif
-
-    /* Load the file */
-    QFile::FileError error = loadXML(fn);
-    if (handleFileError(error) == true)
-        m_doc->resetModified();
-
-#ifdef DEBUG_SPEED
-    qDebug() << "[App] Project loaded in" << speedTime.elapsed() << "ms.";
-#endif
-
-    /* Update these in any case, since they are at least emptied now as
-       a result of calling clearDocument() a few lines ago. */
-    //if (FunctionManager::instance() != NULL)
-    //    FunctionManager::instance()->updateTree();
-    if (FixtureManager::instance() != NULL)
-        FixtureManager::instance()->updateView();
-    if (InputOutputManager::instance() != NULL)
-        InputOutputManager::instance()->updateList();
-    if (Monitor::instance() != NULL)
-        Monitor::instance()->updateView();
-
-    updateFileOpenMenu(fn);
-
-    return error;
+    return openWorkspace(fn, true);
 }
 
 QFile::FileError App::slotFileSave()
 {
     QFile::FileError error;
     QString asfName = autoSaveFileName();
+    bool usedSaveAs = false;
 
     /* Attempt to save with the existing name. Fall back to Save As. */
     if (fileName().isEmpty() == true)
+    {
         error = slotFileSaveAs();
+        usedSaveAs = true;
+    }
     else
+    {
         error = saveXML(fileName());
+    }
 
     if (handleFileError(error))
     {
@@ -1655,6 +1803,9 @@ QFile::FileError App::slotFileSave()
 
         if (m_shell != NULL && error == QFile::NoError)
             m_shell->showToast(tr("Workspace saved"));
+
+        if (usedSaveAs == false && error == QFile::NoError)
+            emit projectSaved(fileName(), false);
     }
     return error;
 }
@@ -1711,6 +1862,9 @@ QFile::FileError App::slotFileSaveAs()
         QFile asFile(asfName);
         if (asFile.exists())
             asFile.remove();
+
+        if (error == QFile::NoError)
+            emit projectSaved(fn, true);
     }
 
     updateFileOpenMenu(fn);

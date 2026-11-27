@@ -99,6 +99,13 @@ public:
     /** Update the list of fixtures */
     void updateView();
 
+    /** Widgets used by the interactive tutorial to highlight controls. */
+    QWidget *addFixtureButtonWidget() const;
+    QWidget *fixtureTreeWidget() const;
+
+    /** Select a fixture in the tree, if present. */
+    void selectFixture(quint32 id);
+
     /** Update the list of channels group */
     void updateChannelsGroupView();
 

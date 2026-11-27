@@ -46,6 +46,7 @@ class QPixmap;
 class QAction;
 class QLabel;
 class App;
+class TutorialManager;
 
 /** @addtogroup ui UI
  * @{
@@ -145,6 +146,41 @@ public:
     void enableKioskMode();
     void createKioskCloseButton(const QRect& rect);
 
+    /** Create a new, empty workspace, optionally skipping the save prompt
+     *  of the current project. */
+    bool newWorkspace(bool skipSavePrompt = false);
+
+    /** Load a workspace from the given file, optionally skipping the save
+     *  prompt of the current project. */
+    QFile::FileError openWorkspace(const QString &fileName, bool skipSavePrompt = false);
+
+    /** Return the page widget with the given class name ("FixtureManager",
+     *  "SimpleDesk", ...). Returns NULL if not found. */
+    QWidget *pageByClassName(const QString &className) const;
+
+    /** Return the index of the page with the given class name, or -1. */
+    int pageIndexForClassName(const QString &className) const;
+
+    /** Return the page at the given index, or NULL. */
+    QWidget *pageByIndex(int index) const;
+
+    /** Switch to the page at the given index. */
+    void setActivePage(int index);
+
+    /** Accessors used by the interactive tutorial to highlight UI elements */
+    QWidget *navigationWidget() const;
+    QWidget *modeSwitchWidget() const;
+    QToolBar *commandBar() const;
+    QWidget *actionWidget(QAction *action) const;
+    QAction *fileNewAction() const;
+    QAction *fileOpenAction() const;
+    QAction *fileSaveAction() const;
+    QAction *fileSaveAsAction() const;
+    QAction *modeToggleAction() const;
+
+    /** The interactive tutorial controller (owned by App) */
+    TutorialManager *tutorialManager() const;
+
 public slots:
     void slotModeOperate();
     void slotModeDesign();
@@ -228,6 +264,7 @@ private:
     QAction* m_helpIndexAction;
     QAction* m_helpAboutAction;
     QAction* m_quitAction;
+    QAction* m_tutorialAction;
     QMenu* m_fileOpenMenu;
     QMenu* m_fadeAndStopMenu;
 
@@ -243,6 +280,21 @@ private:
 
 private:
     QToolBar* m_toolbar;
+
+    /*********************************************************************
+     * Interactive tutorial
+     *********************************************************************/
+private:
+    TutorialManager* m_tutorialManager;
+
+public:
+    /** Emitted after a workspace has been successfully saved. */
+signals:
+    void projectSaved(const QString &fileName, bool saveAs);
+    void projectLoaded(const QString &fileName);
+    void projectCreated();
+
+private:
 
     /*********************************************************************
      * Utilities

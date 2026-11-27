@@ -22,6 +22,7 @@
 
 #include "preview3dopenglrenderer.h"
 #include "preview3dsceneframe.h"
+#include "preview3dbeamutils.h"
 
 #if defined(QLC_PREVIEW3D_OPENGL) && QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
 #define PREVIEW3D_GL_ENABLED 1
@@ -262,13 +263,9 @@ void addCone(QVector<GLVertex> &out, const Preview3DBeamSnapshot &beam)
     u.normalize();
     const QVector3D v = QVector3D::crossProduct(dir, u).normalized();
     const double radius = qTan(qDegreesToRadians(beam.beamDeg * 0.5)) * beam.length;
-    const int segments = 12;
-    QColor nearCol = beam.color;
-    nearCol.setAlpha(qBound(0, beam.alpha, 255));
-    QColor farCol = beam.color;
-    farCol.setAlpha(qBound(0, beam.alpha / 4, 255));
+    const int segments = beam.colors.isEmpty() ? 12 : 48;
 
-    QVector3D ring[segments];
+    QVector<QVector3D> ring(segments);
     for (int i = 0; i < segments; ++i)
     {
         const double a = 2.0 * M_PI * i / segments;
@@ -278,7 +275,69 @@ void addCone(QVector<GLVertex> &out, const Preview3DBeamSnapshot &beam)
     {
         const QVector3D &p1 = ring[i];
         const QVector3D &p2 = ring[(i + 1) % segments];
+        QColor nearCol = Preview3DBeamUtils::sectorColor(beam.colors, beam.color, i,
+                                                          segments, beam.colorWheelPhase);
+        nearCol.setAlpha(qBound(0, beam.alpha, 255));
+        QColor farCol = nearCol;
+        farCol.setAlpha(qBound(0, beam.alpha / 4, 255));
         addTriangleRGBA(out, beam.origin, p1, p2, dir, nearCol, farCol, farCol);
+    }
+}
+
+void addGoboProjection(QVector<GLVertex> &out, const Preview3DBeamSnapshot &beam)
+{
+    if (beam.gobo.isEmpty() || beam.alpha <= 0 || beam.length <= 0.01)
+        return;
+
+    const QImage image = Preview3DBeamUtils::goboImage(beam.gobo);
+    if (image.isNull())
+        return;
+
+    const QVector3D dir = beam.rotation.rotatedVector(QVector3D(0.0, 1.0, 0.0)).normalized();
+    QVector3D u = QVector3D::crossProduct(dir, QVector3D(0, 0, 1));
+    if (u.lengthSquared() < 1e-6)
+        u = QVector3D(1, 0, 0);
+    u.normalize();
+    const QVector3D v = QVector3D::crossProduct(dir, u).normalized();
+
+    const double radius = qMax(0.04, qTan(qDegreesToRadians(beam.beamDeg * 0.5)) *
+                                     beam.length * 0.9);
+    const QVector3D center = beam.origin + dir * (beam.length * 0.985);
+    const int grid = 64;
+    const double step = 2.0 / grid;
+    const int projAlpha = qBound(20, int(beam.alpha * 1.5), 170);
+
+    for (int gy = 0; gy < grid; ++gy)
+    {
+        const double y0 = -1.0 + gy * step;
+        const double y1 = y0 + step;
+        for (int gx = 0; gx < grid; ++gx)
+        {
+            const double x0 = -1.0 + gx * step;
+            const double x1 = x0 + step;
+            const double cx = (x0 + x1) * 0.5;
+            const double cy = (y0 + y1) * 0.5;
+            if (cx * cx + cy * cy > 0.94 * 0.94)
+                continue;
+
+            const double transmission = Preview3DBeamUtils::goboTransmission(
+                        image, cx, cy, beam.goboRotation);
+            if (transmission <= 0.03)
+                continue;
+
+            const double angle = qAtan2(cy, cx) + M_PI;
+            const int sector = qBound(0, int(angle / (2.0 * M_PI) * 48), 47);
+            QColor spot = Preview3DBeamUtils::sectorColor(beam.colors, beam.color,
+                                                          sector, 48,
+                                                          beam.colorWheelPhase);
+            spot.setAlpha(qBound(0, int(projAlpha * transmission), 180));
+
+            const QVector3D p0 = center + u * (x0 * radius) + v * (y0 * radius);
+            const QVector3D p1 = center + u * (x1 * radius) + v * (y0 * radius);
+            const QVector3D p2 = center + u * (x1 * radius) + v * (y1 * radius);
+            const QVector3D p3 = center + u * (x0 * radius) + v * (y1 * radius);
+            addQuad(out, p0, p1, p2, p3, dir, spot);
+        }
     }
 }
 
@@ -1302,9 +1361,14 @@ bool Preview3DOpenGLRenderer::prepareGeometry(const Preview3DSceneFrame &frame, 
         if (frustum.intersectsSphere(center, beam.length * 0.5 + spread) == false)
             continue;
         if (beam.rectangular)
+        {
             addRectBeam(beamVertices, beam);
+        }
         else
+        {
             addCone(beamVertices, beam);
+            addGoboProjection(beamVertices, beam);
+        }
 
         // In haze/fog, add a wide, very soft scattering envelope around the
         // core beam. This is what makes a shaft visible in the air rather than
@@ -1313,6 +1377,7 @@ bool Preview3DOpenGLRenderer::prepareGeometry(const Preview3DSceneFrame &frame, 
         {
             Preview3DBeamSnapshot halo = beam;
             halo.alpha = qBound(2, int(beam.alpha * (0.10 + 0.14 * hazeScatter)), 22);
+            halo.gobo.clear();
             if (beam.rectangular)
             {
                 halo.halfWidth = beam.halfWidth + 0.10 + 0.30 * hazeScatter;

@@ -1344,6 +1344,16 @@ int MainShell::currentIndex() const
     return m_tabs != NULL ? m_tabs->currentIndex() : -1;
 }
 
+QWidget *MainShell::navigationWidget() const
+{
+    return m_nav;
+}
+
+QWidget *MainShell::modeSwitchWidget() const
+{
+    return m_modeSwitch;
+}
+
 void MainShell::showToast(const QString &text, bool error)
 {
     if (m_toast == NULL)

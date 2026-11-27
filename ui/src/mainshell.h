@@ -92,6 +92,10 @@ public:
 
     int currentIndex() const;
 
+    /** Widgets used by the interactive tutorial to highlight UI chrome. */
+    QWidget *navigationWidget() const;
+    QWidget *modeSwitchWidget() const;
+
     /** Non-blocking notification at the bottom of the window. */
     void showToast(const QString &text, bool error = false);
 

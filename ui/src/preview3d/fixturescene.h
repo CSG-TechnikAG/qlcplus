@@ -26,6 +26,7 @@
 #include <QString>
 #include <QXmlStreamReader>
 #include <QXmlStreamWriter>
+#include <QElapsedTimer>
 
 class Doc;
 class Fixture;
@@ -73,8 +74,15 @@ struct FixtureInstance
     // Live (operate-mode) values. When `live` is false the renderer falls back
     // to the static colour / orientation above.
     bool live = false;
-    double liveIntensity = 1.0;         // 0..1, from dimmer / master
+    double liveIntensity = 1.0;         // 0..1, from dimmer / master / shutter
     QColor liveColor = QColor(255, 255, 255);
+    QList<QColor> liveBeamColors;       // colour-wheel sectors (2 = split, N = rotating wheel)
+    double liveColorWheelPhase = 0.0;   // turns, animates wheel rotation
+    QString liveGobo;                   // gobo image path projected by the beam
+    double liveGoboRotation = 0.0;      // radians
+    int livePrismFaces = 1;             // 1 = no prism, >1 = beam fan
+    double livePrismRotation = 0.0;     // radians
+    double livePrismSpread = 0.0;       // degrees between prism beams
     double livePan = 0.0;               // degrees, from the pan channel
     double liveTilt = 0.0;              // degrees, from the tilt channel
     QVector3D liveDir;                  // world beam direction (calibrated moving heads)
@@ -106,6 +114,8 @@ public:
     void setPosition(quint32 id, const QVector3D &pos);
     /** Set yaw (deg, synced to the Monitor) and pitch (deg, 3D only). */
     void setOrientation(quint32 id, double yaw, double pitch);
+    /** Set the 3D-only height (metres) of a fixture. */
+    void setHeight(quint32 id, double height);
     void setVisible(quint32 id, bool visible);
 
     /** True when a fixture should get a 3D model (dimmers and LEDs). */
@@ -150,7 +160,7 @@ signals:
 
 private slots:
     void slotLiveTick();
-    void slotStrobeTick();
+    void slotAnimTick();
     void slotSmokeTick();
 
 private:
@@ -191,10 +201,11 @@ private:
     QHash<quint32, LiveCache> m_liveCache;
     QList<Fixture *> m_liveFixtures;    // fixtures whose valuesChanged we watch
     QTimer *m_liveTimer;                // coalesces rapid updates
-    QTimer *m_strobeTimer;              // drives the strobe phase
+    QTimer *m_animTimer;                // drives strobe/rainbow/gobo/prism animation
     QTimer *m_smokeTimer;               // drives the smoke simulation
+    QElapsedTimer m_animClock;
     bool m_live;
-    bool m_strobePhase;
+    bool m_animating;
 
     struct SmokeState
     {

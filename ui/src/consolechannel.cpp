@@ -399,6 +399,46 @@ bool ConsoleChannel::hasResetButton() const
     return m_resetButton != NULL ? true : false;
 }
 
+QToolButton *ConsoleChannel::resetButtonWidget() const
+{
+    return m_resetButton;
+}
+
+QWidget *ConsoleChannel::sliderWidget() const
+{
+    return m_slider;
+}
+
+QWidget *ConsoleChannel::valueInputWidget() const
+{
+    return m_valueEdit;
+}
+
+QWidget *ConsoleChannel::presetWidget() const
+{
+    return m_presetButton;
+}
+
+void ConsoleChannel::setTutorialSliderEnabled(bool enabled)
+{
+    if (m_slider != NULL)
+        m_slider->setEnabled(enabled);
+}
+
+void ConsoleChannel::setTutorialValueInputEnabled(bool enabled)
+{
+    if (m_valueEdit != NULL)
+        m_valueEdit->setEnabled(enabled);
+    if (m_spin != NULL)
+        m_spin->setEnabled(enabled);
+}
+
+void ConsoleChannel::setTutorialPresetEnabled(bool enabled)
+{
+    if (m_presetButton != NULL)
+        m_presetButton->setEnabled(enabled);
+}
+
 void ConsoleChannel::slotResetButtonClicked()
 {
     emit resetRequest(m_fixture, m_chIndex);

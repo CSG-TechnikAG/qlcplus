@@ -258,3 +258,410 @@ QScrollArea#pageCanvas > QWidget > QWidget
     padding: 4px 10px;
     font-weight: 600;
 }
+
+/* ------------------------------------------------------------------ */
+/* Interactive tutorial                                                */
+/* ------------------------------------------------------------------ */
+
+#tutorialPanel
+{
+    background-color: %SURFACE2%;
+    border: 1px solid %ACCENT%;
+    border-radius: %RADIUS_LG%;
+}
+
+#tutorialChapterBadge
+{
+    color: %ACCENT%;
+    background-color: %ACCENT_SOFT%;
+    border: 1px solid %ACCENT%;
+    border-radius: %RADIUS_SM%;
+    padding: 3px 8px;
+    font-size: 11px;
+    font-weight: 600;
+}
+
+#tutorialStepLabel
+{
+    color: %TEXT_DIM%;
+    font-size: 11px;
+}
+
+#tutorialTitle
+{
+    color: %TEXT%;
+    font-size: 19px;
+    font-weight: 600;
+}
+
+#tutorialBody
+{
+    color: %TEXT%;
+    font-size: 13px;
+}
+
+#tutorialStatus
+{
+    color: %ACCENT%;
+    font-size: 12px;
+}
+
+#tutorialProgress
+{
+    background-color: %SURFACE3%;
+    border: none;
+    border-radius: 5px;
+    min-height: 10px;
+    max-height: 10px;
+}
+
+#tutorialProgress::chunk
+{
+    background-color: %ACCENT%;
+    border-radius: 5px;
+}
+
+#tutorialProgressLabel
+{
+    color: %TEXT_DIM%;
+    font-size: 11px;
+}
+
+#tutorialCloseButton
+{
+    color: %TEXT_DIM%;
+    background: transparent;
+    border: none;
+    border-radius: 13px;
+    font-size: 13px;
+    padding: 0;
+}
+
+#tutorialCloseButton:hover
+{
+    color: %TEXT%;
+    background-color: %SURFACE3%;
+}
+
+#tutorialSkipChapterButton
+{
+    color: %TEXT_DIM%;
+    background: transparent;
+    border: none;
+    padding: 4px 2px;
+    font-size: 11px;
+    text-align: left;
+}
+
+#tutorialSkipChapterButton:hover
+{
+    color: %ACCENT%;
+}
+
+#tutorialBackButton,
+#tutorialSkipButton
+{
+    background-color: transparent;
+    border: 1px solid %BORDER%;
+    border-radius: %RADIUS_SM%;
+    color: %TEXT%;
+    padding: 5px 12px;
+    min-height: 26px;
+}
+
+#tutorialBackButton:hover,
+#tutorialSkipButton:hover
+{
+    border-color: %ACCENT%;
+    color: %ACCENT%;
+}
+
+#tutorialBackButton:disabled,
+#tutorialSkipButton:disabled
+{
+    color: %TEXT_DISABLED%;
+    border-color: %BORDER%;
+}
+
+#tutorialNextButton
+{
+    background-color: %ACCENT%;
+    border: 1px solid %ACCENT%;
+    border-radius: %RADIUS_SM%;
+    color: %ACCENT_TEXT%;
+    padding: 6px 18px;
+    min-height: 28px;
+    font-weight: 600;
+}
+
+#tutorialNextButton:hover
+{
+    background-color: %ACCENT_HOVER%;
+    border-color: %ACCENT_HOVER%;
+}
+
+#tutorialNextButton:disabled
+{
+    background-color: %SURFACE3%;
+    border-color: %BORDER%;
+    color: %TEXT_DISABLED%;
+}
+
+#tutorialActionButton
+{
+    background-color: %ACCENT_SOFT%;
+    border: 1px solid %ACCENT%;
+    border-radius: %RADIUS_SM%;
+    color: %ACCENT%;
+    padding: 8px 12px;
+    font-weight: 600;
+}
+
+#tutorialActionButton:hover
+{
+    background-color: %ACCENT%;
+    color: %ACCENT_TEXT%;
+}
+
+#tutorialChapterCard
+{
+    background-color: %SURFACE%;
+    border: 1px solid %BORDER%;
+    border-radius: %RADIUS_LG%;
+}
+
+#tutorialChapterStatus
+{
+    color: %TEXT_DIM%;
+    font-size: 12px;
+}
+
+#tutorialChapterCount
+{
+    color: %TEXT_DIM%;
+    font-size: 12px;
+}
+
+#tutorialChapterProgress
+{
+    background-color: %SURFACE3%;
+    border: none;
+    border-radius: 5px;
+    min-height: 10px;
+    max-height: 10px;
+}
+
+#tutorialChapterProgress::chunk
+{
+    background-color: %ACCENT%;
+    border-radius: 5px;
+}
+
+#tutorialIntro
+{
+    color: %TEXT_DIM%;
+    font-size: 12px;
+}
+
+#tutorial3DPanel
+{
+    background-color: %SURFACE%;
+    border: 1px solid %BORDER_STRONG%;
+    border-radius: %RADIUS_LG%;
+}
+
+#tutorial3DTitleBar
+{
+    background-color: %SURFACE2%;
+    border-bottom: 1px solid %BORDER%;
+    border-top-left-radius: %RADIUS_LG%;
+    border-top-right-radius: %RADIUS_LG%;
+}
+
+#tutorial3DTitle
+{
+    color: %TEXT%;
+    font-size: 15px;
+    font-weight: 600;
+}
+
+#tutorial3DClose
+{
+    background: transparent;
+    border: none;
+    border-radius: %RADIUS_SM%;
+    padding: 4px;
+}
+
+#tutorial3DClose:hover
+{
+    background-color: %SURFACE3%;
+}
+
+#tutorial3DSide
+{
+    background-color: %SURFACE2%;
+    border: 1px solid %BORDER%;
+    border-radius: %RADIUS%;
+}
+
+#tutorial3DSection
+{
+    color: %TEXT%;
+    font-size: 12px;
+    font-weight: 600;
+}
+
+#tutorial3DCheck
+{
+    color: %TEXT_DIM%;
+    font-size: 12px;
+}
+
+#tutorial3DConfig
+{
+    color: %TEXT_DIM%;
+    font-size: 11px;
+}
+
+#tutorial3DButton,
+#tutorial3DReset
+{
+    background-color: transparent;
+    border: 1px solid %BORDER%;
+    border-radius: %RADIUS_SM%;
+    color: %TEXT%;
+    padding: 5px 10px;
+    min-height: 24px;
+}
+
+#tutorial3DButton:hover,
+#tutorial3DReset:hover
+{
+    border-color: %ACCENT%;
+    color: %ACCENT%;
+}
+
+#tutorial3DHint
+{
+    color: %TEXT_DIM%;
+    font-size: 11px;
+}
+
+#tutorialMenuButton
+{
+    color: %TEXT_DIM%;
+    background: transparent;
+    border: none;
+    border-radius: 13px;
+    font-size: 16px;
+    padding: 0;
+    min-width: 26px;
+    min-height: 26px;
+}
+
+#tutorialMenuButton:hover
+{
+    color: %TEXT%;
+    background-color: %SURFACE3%;
+}
+
+#tutorialMenuButton::menu-indicator
+{
+    image: none;
+    width: 0;
+}
+
+#tutorialChapterStart
+{
+    background-color: %ACCENT%;
+    border: 1px solid %ACCENT%;
+    border-radius: %RADIUS_SM%;
+    color: %ACCENT_TEXT%;
+    padding: 7px 18px;
+    font-weight: 600;
+    min-height: 30px;
+}
+
+#tutorialChapterStart:hover
+{
+    background-color: %ACCENT_HOVER%;
+    border-color: %ACCENT_HOVER%;
+}
+
+#tutorialChapterStart:pressed
+{
+    background-color: %ACCENT_PRESS%;
+    border-color: %ACCENT_PRESS%;
+}
+
+#tutorialChapterStart:disabled
+{
+    background-color: %SURFACE3%;
+    border-color: %BORDER%;
+    color: %TEXT_DISABLED%;
+}
+
+#tutorialChapterLocked
+{
+    background-color: %SURFACE3%;
+    border: 1px solid %BORDER%;
+    border-radius: %RADIUS_SM%;
+    color: %TEXT_DISABLED%;
+    padding: 6px 16px;
+}
+
+#tutorialResetButton
+{
+    background-color: transparent;
+    border: 1px solid %BORDER%;
+    border-radius: %RADIUS_SM%;
+    color: %DANGER%;
+    padding: 6px 12px;
+    min-height: 26px;
+}
+
+#tutorialResetButton:hover
+{
+    border-color: %DANGER%;
+    background-color: %DANGER_SOFT%;
+}
+
+#tutorialDialogClose
+{
+    background-color: %SURFACE2%;
+    border: 1px solid %BORDER_STRONG%;
+    border-radius: %RADIUS_SM%;
+    color: %TEXT%;
+    padding: 7px 18px;
+    min-height: 30px;
+}
+
+#tutorialDialogClose:hover
+{
+    border-color: %ACCENT%;
+    color: %ACCENT%;
+}
+
+#tutorialChapterLocked
+{
+    background-color: %DANGER_SOFT%;
+    border: 1px solid %DANGER%;
+    border-radius: %RADIUS_SM%;
+    color: %DANGER%;
+    padding: 6px 16px;
+}
+
+#tutorialChapterLocked:disabled
+{
+    background-color: %DANGER_SOFT%;
+    border: 1px solid %DANGER%;
+    color: %DANGER%;
+}
+
+#tutorialChapterLockedText
+{
+    color: %DANGER%;
+    font-size: 12px;
+    font-weight: 600;
+}

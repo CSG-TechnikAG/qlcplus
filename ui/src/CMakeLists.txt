@@ -122,12 +122,23 @@ add_library(${module_name}
     stagegeometry/stagegeometrymath.cpp stagegeometry/stagegeometrymath.h
     stagegeometry/stagegeometrysolver.cpp stagegeometry/stagegeometrysolver.h
     stagegeometry/stagegeometryview.cpp stagegeometry/stagegeometryview.h
+    tutorial/tutorialtypes.h
+    tutorial/tutorialutils.cpp tutorial/tutorialutils.h
+    tutorial/tutorialprogress.cpp tutorial/tutorialprogress.h
+    tutorial/tutorialcontent.cpp tutorial/tutorialcontent.h
+    tutorial/tutorialfixturefactory.cpp tutorial/tutorialfixturefactory.h
+    tutorial/tutorialoverlay.cpp tutorial/tutorialoverlay.h
+    tutorial/tutorialfixturelabel.cpp tutorial/tutorialfixturelabel.h
+    tutorial/tutorial3dpanel.cpp tutorial/tutorial3dpanel.h
+    tutorial/tutorialstartdialog.cpp tutorial/tutorialstartdialog.h
+    tutorial/tutorialmanager.cpp tutorial/tutorialmanager.h
     preview3d/preview3d.cpp preview3d/preview3d.h
     preview3d/preview3dview.cpp preview3d/preview3dview.h
     preview3d/preview3draster.cpp preview3d/preview3draster.h
     preview3d/preview3drenderbackend.cpp preview3d/preview3drenderbackend.h
     preview3d/preview3dopenglrenderer.cpp preview3d/preview3dopenglrenderer.h
     preview3d/preview3dsceneframe.h
+    preview3d/preview3dbeamutils.cpp preview3d/preview3dbeamutils.h
     preview3d/preview3dsettingsdialog.cpp preview3d/preview3dsettingsdialog.h
     preview3d/truss.cpp preview3d/truss.h
     preview3d/trussscene.cpp preview3d/trussscene.h

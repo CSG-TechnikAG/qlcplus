@@ -497,8 +497,19 @@ bool Doc::addFixture(Fixture* fixture, quint32 id, bool crossUniverse)
     return true;
 }
 
+void Doc::setFixtureDeletionGuard(FixtureDeletionGuard guard)
+{
+    m_fixtureDeletionGuard = guard;
+}
+
 bool Doc::deleteFixture(quint32 id)
 {
+    if (m_fixtureDeletionGuard && m_fixtureDeletionGuard(id) == false)
+    {
+        qDebug() << Q_FUNC_INFO << "Deletion of fixture" << id << "was vetoed";
+        return false;
+    }
+
     if (m_fixtures.contains(id) == true)
     {
         Fixture* fxi = m_fixtures.take(id);

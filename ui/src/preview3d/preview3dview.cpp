@@ -28,6 +28,7 @@
 #include "preview3dview.h"
 #include "trussscene.h"
 #include "fixturescene.h"
+#include "preview3dbeamutils.h"
 
 namespace
 {
@@ -529,13 +530,21 @@ Preview3DSceneFrame Preview3DView::sceneFrame() const
     // Build light beams for the GPU pass. Beam lengths stop at the room, stage
     // and truss occluders; surface shadows are handled by the GPU shadow map.
     auto addBeam = [&frame, this](const QVector3D &origin, const QQuaternion &rot,
-                                  double beamDeg, const QColor &color, int alpha)
+                                  double beamDeg, const QColor &color, int alpha,
+                                  const QList<QColor> &colors = QList<QColor>(),
+                                  const QString &gobo = QString(),
+                                  double goboRotation = 0.0,
+                                  double colorWheelPhase = 0.0)
     {
         Preview3DBeamSnapshot beam;
         beam.origin = origin;
         beam.rotation = rot;
         beam.beamDeg = beamDeg;
         beam.color = color;
+        beam.colors = colors;
+        beam.colorWheelPhase = colorWheelPhase;
+        beam.gobo = gobo;
+        beam.goboRotation = goboRotation;
         beam.alpha = alpha;
         const QVector3D dir = rot.rotatedVector(QVector3D(0.0, 1.0, 0.0));
         beam.length = beamRay(origin, dir);
@@ -584,6 +593,30 @@ Preview3DSceneFrame Preview3DView::sceneFrame() const
                                   * QQuaternion::fromAxisAndAngle(QVector3D(1.0, 0.0, 0.0), fi.pitch);
             const int alpha = qBound(0, int(80.0 * inten), 90);
 
+            const QList<QColor> beamColors = (live && !sel) ? fi.liveBeamColors
+                                                            : QList<QColor>();
+            const double colorWheelPhase = (live && !sel) ? fi.liveColorWheelPhase : 0.0;
+            const QString gobo = (live && !sel) ? fi.liveGobo : QString();
+            const double goboRotation = (live && !sel) ? fi.liveGoboRotation : 0.0;
+            auto addFixtureBeam = [&](const QVector3D &origin, const QQuaternion &rotation,
+                                      double beamDeg, const QColor &color, int beamAlpha)
+            {
+                QList<QQuaternion> rotations;
+                if (live && !sel && fi.livePrismFaces > 1)
+                {
+                    rotations = Preview3DBeamUtils::prismRotations(
+                                rotation, fi.livePrismFaces,
+                                fi.livePrismRotation, fi.livePrismSpread);
+                }
+                else
+                {
+                    rotations << rotation;
+                }
+                for (const QQuaternion &r : rotations)
+                    addBeam(origin, r, beamDeg, color, beamAlpha,
+                            beamColors, gobo, goboRotation, colorWheelPhase);
+            };
+
             switch (fi.model)
             {
             case FixtureModel::Lamp:
@@ -591,7 +624,7 @@ Preview3DSceneFrame Preview3DView::sceneFrame() const
                 const double radius = qMax(0.05, 0.5 * qMax(fi.size.x(), fi.size.z()));
                 const double len = qMax(fi.size.y(), radius * 1.3);
                 const QVector3D front = fi.pos + rot.rotatedVector(QVector3D(0.0, len * 0.5 + 0.022, 0.0));
-                addBeam(front, rot, fi.beamDeg, gel, alpha);
+                addFixtureBeam(front, rot, fi.beamDeg, gel, alpha);
                 break;
             }
             case FixtureModel::Bar:
@@ -676,7 +709,7 @@ Preview3DSceneFrame Preview3DView::sceneFrame() const
                     front = fi.pos + QVector3D(0.0, 0.0, sz * 0.24)
                           + head.rotatedVector(QVector3D(0.0, sy * 0.32, 0.0));
                 }
-                addBeam(front, head, fi.beamDeg, gel, alpha);
+                addFixtureBeam(front, head, fi.beamDeg, gel, alpha);
                 break;
             }
             case FixtureModel::Strobe:
@@ -720,8 +753,8 @@ Preview3DSceneFrame Preview3DView::sceneFrame() const
                 const QColor lightGel = live ? fi.lightColor : fi.color;
                 const QVector3D origin = fi.pos + rot.rotatedVector(
                             QVector3D(0.0, fi.size.y() * 0.5 + 0.012, fi.size.z() * 0.18));
-                addBeam(origin, rot, qBound(6.0, fi.beamDeg, 70.0), lightGel,
-                        qBound(0, int(65.0 * lightInten), 80));
+                addFixtureBeam(origin, rot, qBound(6.0, fi.beamDeg, 70.0), lightGel,
+                               qBound(0, int(65.0 * lightInten), 80));
                 break;
             }
             default:
@@ -729,7 +762,7 @@ Preview3DSceneFrame Preview3DView::sceneFrame() const
                 const double radius = qMax(0.05, 0.5 * qMax(fi.size.x(), fi.size.z()));
                 const double len = qMax(fi.size.y(), radius * 1.1);
                 const QVector3D front = fi.pos + rot.rotatedVector(QVector3D(0.0, len * 0.5 + 0.02, 0.0));
-                addBeam(front, rot, fi.beamDeg, gel, alpha);
+                addFixtureBeam(front, rot, fi.beamDeg, gel, alpha);
                 break;
             }
             }
@@ -1495,7 +1528,11 @@ double Preview3DView::beamRay(const QVector3D &origin, const QVector3D &dir) con
 
 void Preview3DView::rasterFixtureBeam(SoftwareRaster &r, const QVector3D &origin,
                                       const QQuaternion &rot, double beamDeg,
-                                      const QColor &color, double length, int alpha) const
+                                      const QColor &color, double length, int alpha,
+                                      const QList<QColor> &colors,
+                                      const QString &gobo,
+                                      double goboRotation,
+                                      double colorWheelPhase) const
 {
     const QVector3D dir = rot.rotatedVector(QVector3D(0.0, 1.0, 0.0));
     const bool autoLen = (length <= 0.0);
@@ -1510,7 +1547,8 @@ void Preview3DView::rasterFixtureBeam(SoftwareRaster &r, const QVector3D &origin
 
     // Collide each cone edge independently, so only the parts of the beam that
     // hit a surface stop there (stage edge, deck sides, walls, trusses).
-    const int N = 16;
+    const bool patterned = colors.isEmpty() == false;
+    const int N = patterned ? 48 : 16;
     QList<QVector3D> base;
     for (int i = 0; i < N; ++i)
     {
@@ -1520,14 +1558,80 @@ void Preview3DView::rasterFixtureBeam(SoftwareRaster &r, const QVector3D &origin
         base << origin + edge * (t * 0.99);   // pull off the surface (anti z-fight)
     }
 
-    QColor beamCol = color;
-    beamCol.setAlpha(alpha);
     r.setDepthWrite(false);
-    for (int i = 0; i < N; ++i)
+    if (patterned == false)
     {
-        const QList<QVector3D> tri = { origin, base.at(i), base.at((i + 1) % N) };
-        rasterPolygon(r, tri, beamCol, QColor(), 0.0);
+        QColor beamCol = color;
+        beamCol.setAlpha(alpha);
+        for (int i = 0; i < N; ++i)
+        {
+            const QList<QVector3D> tri = { origin, base.at(i), base.at((i + 1) % N) };
+            rasterPolygon(r, tri, beamCol, QColor(), 0.0);
+        }
     }
+    else
+    {
+        for (int i = 0; i < N; ++i)
+        {
+            QColor beamCol = Preview3DBeamUtils::sectorColor(colors, color, i, N,
+                                                             colorWheelPhase);
+            beamCol.setAlpha(alpha);
+            const QList<QVector3D> tri = { origin, base.at(i), base.at((i + 1) % N) };
+            rasterPolygon(r, tri, beamCol, QColor(), 0.0);
+        }
+    }
+
+    // Gobo projection: draw the actual wheel artwork as a soft additive disc
+    // where the central ray lands. This makes the gobo readable on the stage
+    // instead of merely tinting the cone.
+    if (gobo.isEmpty() == false)
+    {
+        const QImage image = Preview3DBeamUtils::goboImage(gobo);
+        if (image.isNull() == false)
+        {
+            const double tCenter = autoLen ? beamRay(origin, dir) : length;
+            const double radius = qMax(0.04, tanHalf * tCenter * 0.9);
+            const QVector3D center = origin + dir * (tCenter * 0.985);
+            const int grid = 48;
+            const double step = 2.0 / grid;
+            const int projAlpha = qBound(20, int(alpha * 1.5), 170);
+
+            for (int gy = 0; gy < grid; ++gy)
+            {
+                const double y0 = -1.0 + gy * step;
+                const double y1 = y0 + step;
+                for (int gx = 0; gx < grid; ++gx)
+                {
+                    const double x0 = -1.0 + gx * step;
+                    const double x1 = x0 + step;
+                    const double cx = (x0 + x1) * 0.5;
+                    const double cy = (y0 + y1) * 0.5;
+                    if (cx * cx + cy * cy > 0.94 * 0.94)
+                        continue;
+
+                    const double transmission = Preview3DBeamUtils::goboTransmission(
+                                image, cx, cy, goboRotation);
+                    if (transmission <= 0.03)
+                        continue;
+
+                    const double angle = qAtan2(cy, cx) + M_PI;
+                    const int sector = qBound(0, int(angle / (2.0 * M_PI) * N), N - 1);
+                    QColor spot = Preview3DBeamUtils::sectorColor(colors, color, sector, N,
+                                                                  colorWheelPhase);
+                    spot.setAlpha(qBound(0, int(projAlpha * transmission), 180));
+
+                    const QList<QVector3D> quad = {
+                        center + u * (x0 * radius) + v * (y0 * radius),
+                        center + u * (x1 * radius) + v * (y0 * radius),
+                        center + u * (x1 * radius) + v * (y1 * radius),
+                        center + u * (x0 * radius) + v * (y1 * radius)
+                    };
+                    rasterPolygon(r, quad, spot, QColor(), 0.0);
+                }
+            }
+        }
+    }
+
     r.setDepthWrite(true);
 }
 
@@ -2003,6 +2107,30 @@ void Preview3DView::rasterFixtures(SoftwareRaster &r) const
         const QQuaternion rot = QQuaternion::fromAxisAndAngle(QVector3D(0.0, 0.0, 1.0), fi.yaw)
                               * QQuaternion::fromAxisAndAngle(QVector3D(1.0, 0.0, 0.0), fi.pitch);
 
+        const QList<QColor> beamColors = (live && !sel) ? fi.liveBeamColors
+                                                        : QList<QColor>();
+        const double colorWheelPhase = (live && !sel) ? fi.liveColorWheelPhase : 0.0;
+        const QString gobo = (live && !sel) ? fi.liveGobo : QString();
+        const double goboRotation = (live && !sel) ? fi.liveGoboRotation : 0.0;
+        auto fixtureBeam = [&](const QVector3D &origin, const QQuaternion &rotation,
+                               double beamDeg, const QColor &color, int beamAlpha)
+        {
+            QList<QQuaternion> rotations;
+            if (live && !sel && fi.livePrismFaces > 1)
+            {
+                rotations = Preview3DBeamUtils::prismRotations(
+                            rotation, fi.livePrismFaces,
+                            fi.livePrismRotation, fi.livePrismSpread);
+            }
+            else
+            {
+                rotations << rotation;
+            }
+            for (const QQuaternion &qrot : rotations)
+                rasterFixtureBeam(r, origin, qrot, beamDeg, color, 0.0, beamAlpha,
+                                  beamColors, gobo, goboRotation, colorWheelPhase);
+        };
+
         switch (fi.model)
         {
         case FixtureModel::Lamp:
@@ -2010,8 +2138,8 @@ void Preview3DView::rasterFixtures(SoftwareRaster &r) const
             const double radius = qMax(0.05, 0.5 * qMax(fi.size.x(), fi.size.z()));
             const double len = qMax(fi.size.y(), radius * 1.3);
             const QVector3D front = fi.pos + rot.rotatedVector(QVector3D(0.0, len * 0.5 + 0.022, 0.0));
-            rasterFixtureBeam(r, front, rot, fi.beamDeg, gel, 0.0,
-                              qBound(0, int(80.0 * inten), 90));
+            fixtureBeam(front, rot, fi.beamDeg, gel,
+                        qBound(0, int(80.0 * inten), 90));
             break;
         }
         case FixtureModel::Bar:
@@ -2088,8 +2216,8 @@ void Preview3DView::rasterFixtures(SoftwareRaster &r) const
             const QQuaternion head = pan * QQuaternion::fromAxisAndAngle(QVector3D(1.0, 0.0, 0.0), mhPitch);
             const double bodyR = qMax(0.05, 0.32 * qMin(sx, sy));
             const QVector3D front = fi.pos + head.rotatedVector(QVector3D(0.0, bodyR + 0.012, 0.0));
-            rasterFixtureBeam(r, front, head, fi.beamDeg, gel, 0.0,
-                              qBound(0, int(80.0 * inten), 90));
+            fixtureBeam(front, head, fi.beamDeg, gel,
+                        qBound(0, int(80.0 * inten), 90));
             break;
         }
         case FixtureModel::Scanner:
@@ -2112,8 +2240,8 @@ void Preview3DView::rasterFixtures(SoftwareRaster &r) const
             const QQuaternion head = pan * QQuaternion::fromAxisAndAngle(QVector3D(1.0, 0.0, 0.0), mhPitch);
             const QVector3D front = fi.pos + QVector3D(0.0, 0.0, sz * 0.24)
                                   + head.rotatedVector(QVector3D(0.0, sy * 0.32, 0.0));
-            rasterFixtureBeam(r, front, head, fi.beamDeg, gel, 0.0,
-                              qBound(0, int(75.0 * inten), 88));
+            fixtureBeam(front, head, fi.beamDeg, gel,
+                        qBound(0, int(75.0 * inten), 88));
             break;
         }
         case FixtureModel::Strobe:
@@ -2166,8 +2294,8 @@ void Preview3DView::rasterFixtures(SoftwareRaster &r) const
             const QColor lightGel = live ? fi.lightColor : fi.color;
             const QVector3D origin = fi.pos + rot.rotatedVector(
                         QVector3D(0.0, fi.size.y() * 0.5 + 0.012, fi.size.z() * 0.18));
-            rasterFixtureBeam(r, origin, rot, qBound(6.0, fi.beamDeg, 70.0), lightGel, 0.0,
-                              qBound(0, int(65.0 * lightInten), 80));
+            fixtureBeam(origin, rot, qBound(6.0, fi.beamDeg, 70.0), lightGel,
+                        qBound(0, int(65.0 * lightInten), 80));
             break;
         }
         default: // Par
@@ -2175,8 +2303,8 @@ void Preview3DView::rasterFixtures(SoftwareRaster &r) const
             const double radius = qMax(0.05, 0.5 * qMax(fi.size.x(), fi.size.z()));
             const double len = qMax(fi.size.y(), radius * 1.1);
             const QVector3D front = fi.pos + rot.rotatedVector(QVector3D(0.0, len * 0.5 + 0.02, 0.0));
-            rasterFixtureBeam(r, front, rot, fi.beamDeg, gel, 0.0,
-                              qBound(0, int(80.0 * inten), 90));
+            fixtureBeam(front, rot, fi.beamDeg, gel,
+                        qBound(0, int(80.0 * inten), 90));
             break;
         }
         }

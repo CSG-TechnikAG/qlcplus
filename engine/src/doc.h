@@ -23,6 +23,7 @@
 
 #include <QObject>
 #include <QTimer>
+#include <functional>
 #include <QList>
 #include <QFile>
 #include <QMap>
@@ -268,6 +269,11 @@ public:
      */
     bool deleteFixture(quint32 id);
 
+    /** Optional guard that can veto a fixture deletion before anything is
+     *  removed. It is used by the interactive tutorial to protect its stage. */
+    typedef std::function<bool(quint32)> FixtureDeletionGuard;
+    void setFixtureDeletionGuard(FixtureDeletionGuard guard);
+
     /**
      * Replace the whole fixtures list with a new one.
      * This is done by remapping. Note that no signal is emitted to
@@ -357,6 +363,9 @@ protected:
 
     /** Latest assigned fixture ID */
     quint32 m_latestFixtureId;
+
+    /** Optional veto callback for fixture deletion */
+    FixtureDeletionGuard m_fixtureDeletionGuard;
 
     /*********************************************************************
      * Fixture groups

@@ -21,6 +21,7 @@ tasks:
 6. Gerät hinzufügen (example label and lamp --> task: add a new Moving head (hero spot 90))
 7. Einfache Arbeitsfläche (interactive tutorial: explain what Moving Head channels do --> task: control moving head a few times --> task: use clear all button)
 7. automatically add more lamps to speed up time (interactive tutorial prompt) --> tell user to save --> task: save the project (not save as) --> congrat the user for completing chapter 1, and explain that chapter 2 will guide them through programming what the lamps do
+
 8. Funktionen (interactive tutorial: explain what a scene is, and the simple controls needed for making scenes --> task: add a scene with all LEDs Blue appearing at the same time (explain that this does not include moving heads or dimmers))
 9. Virtuelle Konsole (interactive tutorial: explain what virtual console does, and simple controls for adding, deleting, moving and configuring a button --> task: add a button with the scene you created before in it)
 10. Virtuelle Konsole (task: turn the button on and off on command)
@@ -29,6 +30,7 @@ tasks:
 13. Virtuelle Konsole (task: learn to use the stop all and blackout toggles)
 14. Combination long task: add 6 lamps that have randomly generated information --> add scenes for: turning all dimmers on, and some different led variations, and a moving head position --> add buttons for each scene in the virtual console and bind the scenes to it --> turn them all on at the same time --> toggle blackout --> stop all functions
 15. congrat the user for completing chapter 2, and explain that the short chapter 3 will guide them through controlling real lamps with what you have learned so far, remind to save
+
 16. Eingänge/Ausgänge (interactive tutorial: explain what input, output and feedback are, what devices get routed here --> interactive tutorial: wire up a usb adapter - what in/outputs do they need (use enttec dmx usb pro for this) --> task: wire up a dummy usb dmx adapter correctly)
 17. congrat the user for completing chapter 3, and explain that chapter 4 will guide them through advanced functions like collections and chasers, remind to save
 

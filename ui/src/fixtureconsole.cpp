@@ -356,3 +356,8 @@ ConsoleChannel* FixtureConsole::channel(quint32 ch) const
 
     return NULL;
 }
+
+ConsoleChannel *FixtureConsole::channelWidget(quint32 ch) const
+{
+    return channel(ch);
+}

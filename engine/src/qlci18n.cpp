@@ -21,6 +21,7 @@
 #include <QTranslator>
 #include <QLocale>
 #include <QString>
+#include <QStringList>
 #include <QDebug>
 #include <QDir>
 #include <QLibraryInfo>
@@ -62,16 +63,29 @@ bool QLCi18n::loadTranslation(const QString& component)
 {
     const QString lc = defaultLocale().isEmpty() ? QLocale::system().name() : defaultLocale();
     const QString file(QString("%1_%2").arg(component).arg(lc));
-    QTranslator* translator = new QTranslator(QCoreApplication::instance());
-    if (translator->load(file, translationFilePath()) == true)
+
+    QStringList paths;
+    /* Development and portable builds can point at their own catalogs
+     * without touching the compiled installation path. */
+    const QByteArray overridePath = qgetenv("QLC_TRANSLATION_DIR");
+    if (overridePath.isEmpty() == false)
+        paths << QString::fromLocal8Bit(overridePath);
+    if (s_translationFilePath.isEmpty() == false)
+        paths << s_translationFilePath;
+    paths << QCoreApplication::applicationDirPath() + QStringLiteral("/translations");
+
+    for (const QString &path : paths)
     {
-        QCoreApplication::installTranslator(translator);
-        return true;
+        QTranslator* translator = new QTranslator(QCoreApplication::instance());
+        if (translator->load(file, path) == true)
+        {
+            QCoreApplication::installTranslator(translator);
+            return true;
+        }
+        delete translator;
     }
-    else
-    {
-        return false;
-    }
+
+    return false;
 }
 
 bool QLCi18n::loadQtTranslation(const QString& component)

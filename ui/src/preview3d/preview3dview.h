@@ -186,7 +186,10 @@ private:
     /** A translucent beam cone emitted along the rotated local +Y. */
     void rasterFixtureBeam(SoftwareRaster &r, const QVector3D &origin, const QQuaternion &rot,
                            double beamDeg, const QColor &color, double length = 3.0,
-                           int alpha = 50) const;
+                           int alpha = 50, const QList<QColor> &colors = QList<QColor>(),
+                           const QString &gobo = QString(),
+                           double goboRotation = 0.0,
+                           double colorWheelPhase = 0.0) const;
     /**
      * Distance a beam travels from `origin` along `dir` before hitting the stage
      * deck, the room floor, or leaving the room. Used to avoid beams being cut

@@ -61,6 +61,10 @@ struct Preview3DBeamSnapshot
     double beamDeg = 25.0;
     double length = 4.0;
     QColor color = QColor(255, 255, 255);
+    QList<QColor> colors;               // colour-wheel sectors / slots
+    double colorWheelPhase = 0.0;       // turns, animates wheel rotation
+    QString gobo;                       // gobo image projected at the beam end
+    double goboRotation = 0.0;          // radians
     int alpha = 60;
     bool rectangular = false;
     double halfWidth = 0.15;

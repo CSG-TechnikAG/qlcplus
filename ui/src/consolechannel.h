@@ -129,6 +129,17 @@ public:
     void showResetButton(bool show);
     bool hasResetButton() const;
 
+    /** Widget accessors used by the interactive tutorial */
+    QToolButton *resetButtonWidget() const;
+    QWidget *sliderWidget() const;
+    QWidget *valueInputWidget() const;
+    QWidget *presetWidget() const;
+
+    /** Temporarily restrict the input methods during a tutorial task. */
+    void setTutorialSliderEnabled(bool enabled);
+    void setTutorialValueInputEnabled(bool enabled);
+    void setTutorialPresetEnabled(bool enabled);
+
 private:
     void updateEditorStyle();
 

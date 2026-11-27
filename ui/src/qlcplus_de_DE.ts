@@ -570,6 +570,26 @@
         <translation>Eingänge/Ausgänge</translation>
     </message>
     <message>
+        <location filename="app.cpp" line="299"/>
+        <source>Stage Geometry</source>
+        <translation>Bühnengeometrie</translation>
+    </message>
+    <message>
+        <location filename="app.cpp" line="301"/>
+        <source>3D Preview</source>
+        <translation>3D-Vorschau</translation>
+    </message>
+    <message>
+        <location filename="app.cpp" line="955"/>
+        <source>Start the interactive QLC+ tutorial</source>
+        <translation>Starte das interaktive QLC+-Tutorial</translation>
+    </message>
+    <message>
+        <location filename="app.cpp" line="956"/>
+        <source>Learn QLC+ step by step with interactive lessons</source>
+        <translation>Lerne QLC+ Schritt für Schritt mit interaktiven Lektionen</translation>
+    </message>
+    <message>
         <location filename="app.cpp" line="400"/>
         <source>You must switch back to Design mode to close the application.</source>
         <translation>Du musst in den Designmodus wechseln, um das Programm zu schließen.</translation>

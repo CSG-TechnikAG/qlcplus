@@ -116,6 +116,28 @@ public:
     void resetUniverse();
     void resetUniverse(int index);
 
+    /** Returns true when the Simple Desk is showing one console per fixture */
+    bool isGroupedView() const;
+
+    /** Widgets and values used by the interactive tutorial */
+    QWidget *viewModeButtonWidget() const;
+    QWidget *resetUniverseButtonWidget() const;
+    FixtureConsole *fixtureConsoleWidget(quint32 fixtureID) const;
+    QWidget *channelWidget(quint32 fixtureID, quint32 channelIndex) const;
+    QWidget *channelResetButtonWidget(quint32 fixtureID, quint32 channelIndex) const;
+    QWidget *addressChannelWidget(uint absoluteAddress) const;
+    QWidget *addressResetButtonWidget(uint absoluteAddress) const;
+    bool ensureAddressVisible(uint absoluteAddress);
+    ConsoleChannel *channelControl(quint32 fixtureID, quint32 channelIndex) const;
+    QWidget *channelValueInputWidget(quint32 fixtureID, quint32 channelIndex) const;
+    QWidget *channelSliderWidget(quint32 fixtureID, quint32 channelIndex) const;
+    QWidget *channelPresetWidget(quint32 fixtureID, quint32 channelIndex) const;
+    void setTutorialChannelInputMode(quint32 fixtureID, quint32 channelIndex,
+                                     bool sliderEnabled, bool valueInputEnabled,
+                                     bool presetEnabled = true);
+    uchar fixtureChannelValue(quint32 fixtureID, quint32 channelIndex) const;
+    bool isFixtureChannelOverridden(quint32 fixtureID, quint32 channelIndex) const;
+
 private:
     void initUniversesCombo();
     void initUniverseSliders();

@@ -43,6 +43,10 @@ if(appimage)
         set(QT_LIBS_PATH "/usr/lib/x86_64-linux-gnu")
         set(QT_PLUGINS_PATH "/usr/lib/x86_64-linux-gnu/qt6/plugins")
         set(QT_QML_PATH "/usr/lib/x86_64-linux-gnu/qt6/qml")
+    elseif(QT_DIR STREQUAL "/usr/lib/cmake/Qt6")
+        set(QT_LIBS_PATH "/usr/lib")
+        set(QT_PLUGINS_PATH "/usr/lib/qt6/plugins")
+        set(QT_QML_PATH "/usr/lib/qt6/qml")
     else()
         get_filename_component(QT_LIBS_PATH ${QT_DIR}/../../../lib ABSOLUTE)
         get_filename_component(QT_PLUGINS_PATH ${QT_LIBS_PATH}/../plugins ABSOLUTE)
@@ -69,6 +73,7 @@ if(appimage)
             ${QT_LIBS_PATH}/libQt6Widgets.so
             ${QT_LIBS_PATH}/libQt6OpenGL.so
             ${QT_LIBS_PATH}/libQt6Concurrent.so
+            ${QT_LIBS_PATH}/libQt6PrintSupport.so
             ${QT_LIBS_PATH}/libQt6Multimedia.so
             ${QT_LIBS_PATH}/libQt6MultimediaWidgets.so
             ${QT_LIBS_PATH}/libQt6SerialPort.so
@@ -174,14 +179,18 @@ if(appimage)
             FILES ${QT_PLUGINS_PATH}/multimedia/libffmpegmediaplugin.so
             DESTINATION ${PLUGINS_DESTINATION}/multimedia
         )
-        get_filename_component(LIBAVFORMAT_REAL "${QT_LIBS_PATH}/libavformat.so" REALPATH)
-        install(
-            FILES
-                ${QT_LIBS_PATH}/libavformat.so
-                ${QT_LIBS_PATH}/libavformat.so.61
-                ${LIBAVFORMAT_REAL}
-            DESTINATION ${INSTALLROOT}/${LIBSDIR}
-        )
+        # Qt's FFmpeg multimedia plugin depends on the system FFmpeg
+        # libraries. Their SONAMEs change between distributions, so bundle
+        # the actual family instead of a hard-coded version.
+        file(GLOB _av_libs
+            "${QT_LIBS_PATH}/libavcodec.so*"
+            "${QT_LIBS_PATH}/libavformat.so*"
+            "${QT_LIBS_PATH}/libavutil.so*"
+            "${QT_LIBS_PATH}/libswresample.so*"
+            "${QT_LIBS_PATH}/libswscale.so*"
+            "${QT_LIBS_PATH}/libavfilter.so*"
+            "${QT_LIBS_PATH}/libavdevice.so*")
+        install(FILES ${_av_libs} DESTINATION ${INSTALLROOT}/${LIBSDIR})
     else()
         install(
             FILES

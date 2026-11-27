@@ -118,6 +118,9 @@ public:
     /** Reset all the channels stylesheet to the original value */
     void resetChannelsStylesheet();
 
+    /** Return the ConsoleChannel widget at the given relative index, or NULL */
+    ConsoleChannel *channelWidget(quint32 ch) const;
+
 signals:
     /** Emitted when the value of a channel object changes */
     void valueChanged(quint32 fxi, quint32 channel, uchar value);

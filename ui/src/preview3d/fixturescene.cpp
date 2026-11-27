@@ -14,6 +14,7 @@
 #include <QTimer>
 #include <QQuaternion>
 #include <QRandomGenerator>
+#include <QFileInfo>
 
 #include "fixturescene.h"
 #include "doc.h"
@@ -31,19 +32,19 @@ FixtureScene::FixtureScene(Doc *doc, QObject *parent)
     : QObject(parent)
     , m_doc(doc)
     , m_liveTimer(NULL)
-    , m_strobeTimer(NULL)
+    , m_animTimer(NULL)
     , m_smokeTimer(NULL)
     , m_live(false)
-    , m_strobePhase(true)
+    , m_animating(false)
 {
     m_liveTimer = new QTimer(this);
     m_liveTimer->setSingleShot(true);
     m_liveTimer->setInterval(30);   // coalesce bursts to ~30 fps
     connect(m_liveTimer, &QTimer::timeout, this, &FixtureScene::slotLiveTick);
 
-    m_strobeTimer = new QTimer(this);
-    m_strobeTimer->setInterval(45); // ~11 Hz strobe
-    connect(m_strobeTimer, &QTimer::timeout, this, &FixtureScene::slotStrobeTick);
+    m_animTimer = new QTimer(this);
+    m_animTimer->setInterval(20);   // 50 Hz: smooth strobe/rainbow/rotation
+    connect(m_animTimer, &QTimer::timeout, this, &FixtureScene::slotAnimTick);
 
     m_smokeTimer = new QTimer(this);
     m_smokeTimer->setInterval(33);  // ~30 Hz smoke simulation
@@ -62,12 +63,12 @@ FixtureScene::FixtureScene(Doc *doc, QObject *parent)
             m_liveFixtures.clear();
             m_liveCache.clear();
             m_liveTimer->stop();
-            m_strobeTimer->stop();
+            m_animTimer->stop();
         });
         connect(m_doc, &Doc::cleared, this, [this]() { m_clearing = false; rebuild(); });
         // Live preview is only meaningful while running.
         connect(m_doc, &Doc::modeChanged, this,
-                [this](Doc::Mode) { setLive(m_doc->mode() == Doc::Operate); });
+                [this](Doc::Mode mode) { setLive(mode == Doc::Operate); });
         if (m_doc->monitorProperties() != NULL)
             connect(m_doc->monitorProperties(), &MonitorProperties::fixtureItemChanged,
                     this, [this](quint32) { if (!m_writing && !m_clearing) rebuild(); });
@@ -84,6 +85,8 @@ FixtureScene::FixtureScene(Doc *doc, QObject *parent)
                     });
 
         m_live = (m_doc->mode() == Doc::Operate);
+        if (m_live)
+            m_animClock.start();
     }
     rebuild();
 }
@@ -490,10 +493,26 @@ void FixtureScene::buildLiveCache(quint32 id, Fixture *fx)
     m_liveCache[id] = lc;
 }
 
-static bool fixtureIsStrobing(Fixture *fx, const QByteArray &values,
-                              const QVector<quint32> &shutters)
+enum ShutterMode
 {
+    ShutterNone,
+    ShutterOpen,
+    ShutterClosed,
+    ShutterStrobe
+};
+
+struct ShutterState
+{
+    ShutterMode mode = ShutterNone;
+    double frequency = 10.0;
+};
+
+static ShutterState shutterStateFor(Fixture *fx, const QByteArray &values,
+                                    const QVector<quint32> &shutters)
+{
+    ShutterState result;
     QLCFixtureMode *mode = (fx != NULL) ? fx->fixtureMode() : NULL;
+
     for (quint32 s : shutters)
     {
         if (int(s) >= values.size())
@@ -503,33 +522,119 @@ static bool fixtureIsStrobing(Fixture *fx, const QByteArray &values,
         if (ch == NULL)
             continue;
 
+        double frequency = 0.0;
+        ShutterMode state = ShutterNone;
+
         if (ch->preset() == QLCChannel::ShutterStrobeSlowFast ||
             ch->preset() == QLCChannel::ShutterStrobeFastSlow)
         {
-            if (val > 0)
-                return true;
-            continue;
-        }
-
-        QLCCapability *cap = ch->searchCapability(val);
-        if (cap != NULL)
-        {
-            switch (cap->preset())
+            if (val == 0)
             {
-            case QLCCapability::StrobeSlowToFast:
-            case QLCCapability::StrobeFastToSlow:
-            case QLCCapability::StrobeRandom:
-            case QLCCapability::StrobeRandomSlowToFast:
-            case QLCCapability::StrobeRandomFastToSlow:
-            case QLCCapability::StrobeFrequency:
-            case QLCCapability::StrobeFreqRange:
-                return true;
-            default:
-                break;
+                state = ShutterOpen;
+            }
+            else
+            {
+                const double t = val / 255.0;
+                frequency = (ch->preset() == QLCChannel::ShutterStrobeSlowFast)
+                        ? 1.0 + 19.0 * t : 20.0 - 19.0 * t;
+                state = ShutterStrobe;
             }
         }
+        else
+        {
+            QLCCapability *cap = ch->searchCapability(val);
+            if (cap == NULL)
+            {
+                const QString name = ch->name().toLower();
+                if (name.contains(QStringLiteral("close")))
+                    state = ShutterClosed;
+                else if (name.contains(QStringLiteral("open")))
+                    state = ShutterOpen;
+            }
+            else
+            {
+                const double span = double(cap->max() - cap->min());
+                const double t = (span > 0.0)
+                        ? qBound(0.0, double(val - cap->min()) / span, 1.0) : 0.5;
+
+                switch (cap->preset())
+                {
+                case QLCCapability::ShutterOpen:
+                    state = ShutterOpen;
+                    break;
+                case QLCCapability::ShutterClose:
+                    state = ShutterClosed;
+                    break;
+                case QLCCapability::StrobeSlowToFast:
+                    frequency = 1.0 + 19.0 * t;
+                    state = ShutterStrobe;
+                    break;
+                case QLCCapability::StrobeFastToSlow:
+                    frequency = 20.0 - 19.0 * t;
+                    state = ShutterStrobe;
+                    break;
+                case QLCCapability::StrobeFrequency:
+                    frequency = cap->resource(0).toDouble();
+                    if (frequency <= 0.0)
+                        frequency = 10.0;
+                    state = ShutterStrobe;
+                    break;
+                case QLCCapability::StrobeFreqRange:
+                {
+                    const double low = cap->resource(0).toDouble();
+                    const double high = cap->resource(1).toDouble();
+                    frequency = low + (high - low) * t;
+                    state = ShutterStrobe;
+                    break;
+                }
+                case QLCCapability::StrobeRandom:
+                case QLCCapability::StrobeRandomSlowToFast:
+                case QLCCapability::StrobeRandomFastToSlow:
+                    frequency = 8.0;
+                    state = ShutterStrobe;
+                    break;
+                case QLCCapability::PulseSlowToFast:
+                case QLCCapability::PulseFastToSlow:
+                case QLCCapability::PulseFrequency:
+                case QLCCapability::PulseFreqRange:
+                case QLCCapability::RampUpSlowToFast:
+                case QLCCapability::RampUpFastToSlow:
+                case QLCCapability::RampUpFrequency:
+                case QLCCapability::RampUpFreqRange:
+                case QLCCapability::RampDownSlowToFast:
+                case QLCCapability::RampDownFastToSlow:
+                case QLCCapability::RampDownFrequency:
+                case QLCCapability::RampDownFreqRange:
+                    // These effects still let light through continuously.
+                    state = ShutterOpen;
+                    break;
+                default:
+                {
+                    const QString name = cap->name().toLower();
+                    if (name.contains(QStringLiteral("close")))
+                        state = ShutterClosed;
+                    else if (name.contains(QStringLiteral("open")))
+                        state = ShutterOpen;
+                    break;
+                }
+                }
+            }
+        }
+
+        if (state == ShutterClosed)
+            return { ShutterClosed, 0.0 };
+        if (state == ShutterStrobe)
+        {
+            result.mode = ShutterStrobe;
+            result.frequency = qBound(1.0, frequency, 30.0);
+        }
+        else if (state == ShutterOpen && result.mode == ShutterNone)
+        {
+            result.mode = ShutterOpen;
+        }
     }
-    return false;
+
+    return result;
 }
 
 static QColor blendColors(const QColor &base, const QColor &add, double t)
@@ -546,31 +651,97 @@ static QColor applyColorFilter(const QColor &source, const QColor &filter)
                   source.blueF() * filter.blueF() * 255.0);
 }
 
-/**
- * The colour a head is currently emitting: RGB / CMY mixers, additive
- * White / Amber / UV / Lime / Indigo channels and colour wheels. Falls back to
- * `fallback` (the gel colour) when the fixture carries no colour information.
- */
-static QColor computeHeadColor(Fixture *fx, int headIndex, const QByteArray &v, const QColor &fallback)
+static double rotationRate(const QLCCapability *cap, uchar value,
+                           double slowRate, double fastRate)
 {
+    if (cap == NULL)
+        return 0.0;
+
+    double t = 0.5;
+    if (cap->max() > cap->min())
+        t = qBound(0.0, double(value - cap->min()) / double(cap->max() - cap->min()), 1.0);
+    const double mid = (slowRate + fastRate) * 0.5;
+
+    switch (cap->preset())
+    {
+    case QLCCapability::RotationClockwise:
+        return mid;
+    case QLCCapability::RotationClockwiseSlowToFast:
+        return slowRate + (fastRate - slowRate) * t;
+    case QLCCapability::RotationClockwiseFastToSlow:
+        return fastRate - (fastRate - slowRate) * t;
+    case QLCCapability::RotationCounterClockwise:
+        return -mid;
+    case QLCCapability::RotationCounterClockwiseSlowToFast:
+        return -(slowRate + (fastRate - slowRate) * t);
+    case QLCCapability::RotationCounterClockwiseFastToSlow:
+        return -(fastRate - (fastRate - slowRate) * t);
+    default:
+        break;
+    }
+    return 0.0;
+}
+
+static bool isOpenGobo(const QString &path)
+{
+    if (path.isEmpty())
+        return true;
+    const QString name = QFileInfo(path).fileName().toLower();
+    return name == QStringLiteral("open.svg") || name == QStringLiteral("open.png");
+}
+
+struct HeadOutput
+{
+    QColor color = QColor(255, 255, 255);
+    QList<QColor> beamColors;       // split colour wheel or rotating wheel slots
+    double wheelSpeed = 0.0;        // wheel turns per second (signed, 0 = static)
+    QString gobo;                   // resolved gobo image path
+    double goboSpeed = 0.0;         // radians per second (signed)
+    bool goboShake = false;
+    int prismFaces = 1;
+    double prismSpeed = 0.0;        // radians per second (signed)
+    double prismSpread = 0.0;       // degrees
+};
+
+static QList<QColor> rainbowSlots()
+{
+    QList<QColor> colors;
+    for (int i = 0; i < 6; ++i)
+        colors << QColor::fromHsvF(double(i) / 6.0, 0.9, 1.0);
+    return colors;
+}
+
+/**
+ * Everything the 3D Preview needs to know about one head: the emitted colour
+ * (including split and rotating colour wheels), the selected gobo and the
+ * prism fan. Mixers, additive channels and colour wheels all combine into the
+ * same result.
+ */
+static HeadOutput computeHeadOutput(Fixture *fx, int headIndex, const QByteArray &v,
+                                    const QColor &fallback)
+{
+    HeadOutput out;
     if (fx == NULL || headIndex < 0 || headIndex >= fx->heads())
-        return fallback;
+    {
+        out.color = fallback;
+        return out;
+    }
 
     QColor color(Qt::black);
-    bool found = false;
+    bool foundMixer = false;
 
     const QVector<quint32> rgb = fx->rgbChannels(headIndex);
     if (rgb.size() == 3 && int(rgb.at(2)) < v.size())
     {
         color.setRgb(uchar(v.at(rgb.at(0))), uchar(v.at(rgb.at(1))), uchar(v.at(rgb.at(2))));
-        found = true;
+        foundMixer = true;
     }
 
     const QVector<quint32> cmy = fx->cmyChannels(headIndex);
     if (cmy.size() == 3 && int(cmy.at(2)) < v.size())
     {
         color.setCmyk(uchar(v.at(cmy.at(0))), uchar(v.at(cmy.at(1))), uchar(v.at(cmy.at(2))), 0);
-        found = true;
+        foundMixer = true;
     }
 
     struct Extra { int key; QColor col; };
@@ -588,40 +759,214 @@ static QColor computeHeadColor(Fixture *fx, int headIndex, const QByteArray &v, 
             continue;
         const int val = uchar(v.at(ch));
         if (val > 0)
-            color = blendColors(found ? color : QColor(Qt::black), e.col, val / 255.0);
-        found = true;
+            color = blendColors(foundMixer ? color : QColor(Qt::black), e.col, val / 255.0);
+        foundMixer = true;
     }
 
-    // Colour wheels tint whatever the mixers produced.
+    // A colour wheel without RGB/CMY mixers starts from white and filters it.
+    QColor base = foundMixer ? color : QColor(Qt::white);
+    bool hasColor = foundMixer;
+    bool split = false;
+    QColor splitColor;
+    QList<QColor> wheelSlots;       // physical slots of the rotating wheel
+    double wheelSpeed = 0.0;
+
     const QLCFixtureHead head = fx->head(headIndex);
+    QLCFixtureMode *mode = fx->fixtureMode();
     for (quint32 wheel : head.colorWheels())
     {
         if (int(wheel) >= v.size())
             continue;
-        QLCChannel *ch = (fx->fixtureMode() != NULL) ? fx->fixtureMode()->channel(wheel) : NULL;
+        QLCChannel *ch = (mode != NULL) ? mode->channel(wheel) : NULL;
         if (ch == NULL)
             continue;
-        QLCCapability *cap = ch->searchCapability(uchar(v.at(wheel)));
+        const uchar value = uchar(v.at(wheel));
+        QLCCapability *cap = ch->searchCapability(value);
         if (cap == NULL)
             continue;
-        if (cap->presetType() == QLCCapability::SingleColor ||
-            cap->presetType() == QLCCapability::DoubleColor)
+
+        if (cap->presetType() == QLCCapability::SingleColor)
         {
             const QColor wc = cap->resource(0).value<QColor>();
             if (wc.isValid())
             {
-                color = found ? applyColorFilter(color, wc) : wc;
-                found = true;
+                base = applyColorFilter(base, wc);
+                hasColor = true;
+            }
+        }
+        else if (cap->presetType() == QLCCapability::DoubleColor)
+        {
+            const QColor c1 = cap->resource(0).value<QColor>();
+            const QColor c2 = cap->resource(1).value<QColor>();
+            if (c1.isValid())
+            {
+                const QColor filtered1 = applyColorFilter(base, c1);
+                if (c2.isValid())
+                {
+                    splitColor = applyColorFilter(base, c2);
+                    split = true;
+                }
+                base = filtered1;
+                hasColor = true;
+            }
+        }
+        else
+        {
+            // Rotation capabilities spin the physical colour wheel. Collect
+            // its discrete slots so the preview sweeps through the real wheel
+            // instead of cycling arbitrary HSV hues.
+            const double rate = rotationRate(cap, value, 0.15, 1.2);
+            if (rate != 0.0)
+            {
+                wheelSpeed = rate;
+                wheelSlots.clear();
+
+                auto addSlot = [&wheelSlots](const QColor &slotColor)
+                {
+                    if (slotColor.isValid() == false)
+                        return;
+                    if (wheelSlots.isEmpty() || wheelSlots.last() != slotColor)
+                        wheelSlots << slotColor;
+                };
+                for (QLCCapability *slot : ch->capabilities())
+                {
+                    if (slot->presetType() == QLCCapability::SingleColor)
+                    {
+                        addSlot(slot->resource(0).value<QColor>());
+                    }
+                    else if (slot->presetType() == QLCCapability::DoubleColor)
+                    {
+                        addSlot(slot->resource(0).value<QColor>());
+                        addSlot(slot->resource(1).value<QColor>());
+                    }
+                }
             }
         }
     }
 
-    return found ? color : fallback;
+    if (wheelSpeed != 0.0)
+    {
+        // Filter each wheel slot through the mixer / other wheels.
+        for (const QColor &slot : wheelSlots)
+            out.beamColors << applyColorFilter(base, slot);
+        if (out.beamColors.isEmpty())
+        {
+            for (const QColor &slot : rainbowSlots())
+                out.beamColors << applyColorFilter(base, slot);
+        }
+        out.color = out.beamColors.first();
+        out.wheelSpeed = wheelSpeed;
+    }
+    else if (split == true)
+    {
+        out.beamColors << base << splitColor;
+        out.color = base;
+    }
+    else if (hasColor == true)
+    {
+        out.color = base;
+    }
+    else
+    {
+        out.color = fallback;
+    }
+
+    // Gobo wheels: the first non-open gobo is projected; rotation channels
+    // spin it. A shake gobo oscillates around its centre.
+    bool prismOn = false;
+    int prismFaces = 1;
+    double prismSpeed = 0.0;
+    for (quint32 c = 0; c < fx->channels() && int(c) < v.size(); ++c)
+    {
+        const QLCChannel *ch = fx->channel(c);
+        if (ch == NULL)
+            continue;
+        const uchar value = uchar(v.at(c));
+
+        if (ch->group() == QLCChannel::Gobo)
+        {
+            QLCCapability *cap = ch->searchCapability(value);
+            if (cap == NULL)
+                continue;
+
+            if (cap->preset() == QLCCapability::GoboMacro ||
+                cap->preset() == QLCCapability::GoboShakeMacro)
+            {
+                const QString path = cap->resource(0).toString();
+                if (out.gobo.isEmpty() && isOpenGobo(path) == false)
+                {
+                    out.gobo = path;
+                    out.goboShake = (cap->preset() == QLCCapability::GoboShakeMacro);
+                }
+            }
+            else
+            {
+                const double rate = rotationRate(cap, value, 0.8, 12.0);
+                if (rate != 0.0)
+                    out.goboSpeed = rate;
+            }
+        }
+        else if (ch->group() == QLCChannel::Prism)
+        {
+            if (ch->preset() == QLCChannel::PrismRotationSlowFast ||
+                ch->preset() == QLCChannel::PrismRotationFastSlow)
+            {
+                if (value > 0)
+                {
+                    prismOn = true;
+                    if (prismFaces < 2)
+                        prismFaces = 3;
+                    const double t = value / 255.0;
+                    prismSpeed = (ch->preset() == QLCChannel::PrismRotationSlowFast)
+                            ? 1.2 + 8.8 * t : 10.0 - 8.8 * t;
+                }
+                continue;
+            }
+
+            QLCCapability *cap = ch->searchCapability(value);
+            if (cap == NULL)
+                continue;
+
+            if (cap->preset() == QLCCapability::PrismEffectOn)
+            {
+                int faces = cap->resource(0).toInt();
+                if (faces < 2)
+                    faces = 3;
+                prismFaces = qBound(2, faces, 8);
+                prismOn = true;
+            }
+            else if (cap->preset() == QLCCapability::PrismEffectOff)
+            {
+                // Keep another prism channel's effect if one is already on.
+            }
+            else
+            {
+                const double rate = rotationRate(cap, value, 1.2, 10.0);
+                if (rate != 0.0)
+                {
+                    prismOn = true;
+                    if (prismFaces < 2)
+                        prismFaces = 3;
+                    prismSpeed = rate;
+                }
+            }
+        }
+    }
+
+    if (prismOn == true && prismFaces > 1)
+    {
+        out.prismFaces = prismFaces;
+        out.prismSpeed = prismSpeed;
+        out.prismSpread = qBound(2.5, 2.0 + 0.8 * prismFaces, 8.0);
+    }
+
+    return out;
 }
 
 void FixtureScene::updateLive()
 {
-    bool anyStrobe = false;
+    const double nowSec = m_animClock.isValid() ? m_animClock.elapsed() / 1000.0 : 0.0;
+    bool animate = false;
 
     for (FixtureInstance &fi : m_fixtures)
     {
@@ -630,6 +975,13 @@ void FixtureScene::updateLive()
         {
             fi.live = false;
             fi.liveDirValid = false;
+            fi.liveBeamColors.clear();
+            fi.liveColorWheelPhase = 0.0;
+            fi.liveGobo.clear();
+            fi.liveGoboRotation = 0.0;
+            fi.livePrismFaces = 1;
+            fi.livePrismRotation = 0.0;
+            fi.livePrismSpread = 0.0;
             fi.liveHeads.clear();
             fi.liveHeadIntensity.clear();
             continue;
@@ -639,7 +991,7 @@ void FixtureScene::updateLive()
         const QByteArray v = fx->channelValues();
 
         // Colour from the first head (per-head for bars below).
-        const QColor col = computeHeadColor(fx, 0, v, fi.color);
+        const HeadOutput out = computeHeadOutput(fx, 0, v, fi.color);
 
         // Intensity from dimmer * master.
         double inten = 1.0;
@@ -647,6 +999,22 @@ void FixtureScene::updateLive()
             inten *= uchar(v.at(lc.master)) / 255.0;
         if (lc.dimmer >= 0 && lc.dimmer < v.size())
             inten *= uchar(v.at(lc.dimmer)) / 255.0;
+
+        // A real fixture only emits when its shutter is open. Strobe
+        // capabilities gate the beam at their own frequency.
+        const ShutterState shutter = shutterStateFor(fx, v, lc.shutter);
+        if (shutter.mode == ShutterClosed)
+        {
+            inten = 0.0;
+        }
+        else if (shutter.mode == ShutterStrobe)
+        {
+            animate = true;
+            double phase = nowSec * shutter.frequency;
+            phase -= qFloor(phase);
+            if (phase >= 0.5)
+                inten = 0.0;
+        }
 
         // Pan / tilt (absolute, centred).
         double pan = 0.0, tilt = 0.0;
@@ -689,16 +1057,35 @@ void FixtureScene::updateLive()
             }
         }
 
-        const bool strobing = fixtureIsStrobing(fx, v, lc.shutter);
-        if (strobing)
-        {
-            anyStrobe = true;
-            if (!m_strobePhase)
-                inten = 0.0;
-        }
-
         fi.live = true;
-        fi.liveColor = col;
+        fi.liveColor = out.color;
+        fi.liveBeamColors = out.beamColors;
+        if (out.wheelSpeed != 0.0)
+        {
+            double wheelPhase = nowSec * out.wheelSpeed;
+            wheelPhase -= qFloor(wheelPhase);
+            fi.liveColorWheelPhase = wheelPhase;
+            animate = true;
+        }
+        else
+        {
+            fi.liveColorWheelPhase = 0.0;
+        }
+        fi.liveGobo = out.gobo;
+        fi.liveGoboRotation = nowSec * out.goboSpeed;
+        if (out.goboShake == true)
+        {
+            fi.liveGoboRotation += qSin(nowSec * 2.0 * M_PI * 2.2) * 0.35;
+            animate = true;
+        }
+        if (out.goboSpeed != 0.0)
+            animate = true;
+        fi.livePrismFaces = out.prismFaces;
+        fi.livePrismRotation = nowSec * out.prismSpeed;
+        fi.livePrismSpread = out.prismSpread;
+        if (out.prismSpeed != 0.0)
+            animate = true;
+
         fi.liveIntensity = inten;
         fi.livePan = pan;
         fi.liveTilt = tilt;
@@ -728,7 +1115,7 @@ void FixtureScene::updateLive()
 
         if (fi.model == FixtureModel::Smoke && fi.hasLight)
         {
-            QColor lightColor = computeHeadColor(fx, 0, v, fi.color);
+            QColor lightColor = computeHeadOutput(fx, 0, v, fi.color).color;
             double lightIntensity = 0.0;
             bool foundDimmer = false;
             for (quint32 c = 0; c < fx->channels() && int(c) < v.size(); ++c)
@@ -768,25 +1155,30 @@ void FixtureScene::updateLive()
             for (int h = 0; h < fx->heads(); ++h)
             {
                 const QLCFixtureHead head = fx->head(h);
-                const QColor hc = computeHeadColor(fx, h, v, col);
+                const HeadOutput hout = computeHeadOutput(fx, h, v, out.color);
+                if (hout.wheelSpeed != 0.0)
+                    animate = true;
                 double hi = inten;
                 const quint32 hdim = head.channelNumber(QLCChannel::Intensity, QLCChannel::MSB);
                 if (hdim != QLCChannel::invalid() && int(hdim) < v.size())
                     hi = uchar(v.at(hdim)) / 255.0;
-                fi.liveHeads << hc;
+                fi.liveHeads << hout.color;
                 fi.liveHeadIntensity << hi;
             }
         }
     }
 
-    if (anyStrobe && !m_strobeTimer->isActive())
+    if (animate != m_animating)
     {
-        m_strobePhase = true;
-        m_strobeTimer->start();
+        m_animating = animate;
+        if (animate == true)
+            m_animTimer->start();
+        else
+            m_animTimer->stop();
     }
-    else if (!anyStrobe && m_strobeTimer->isActive())
+    else if (animate == true && m_animTimer->isActive() == false)
     {
-        m_strobeTimer->stop();
+        m_animTimer->start();
     }
 
     emit liveChanged();
@@ -797,11 +1189,16 @@ void FixtureScene::setLive(bool on)
     if (m_live == on)
         return;
     m_live = on;
-    m_strobePhase = true;
-    if (!on)
+    if (on)
     {
-        m_strobeTimer->stop();
+        m_animClock.start();
+        m_animating = false;
+    }
+    else
+    {
+        m_animTimer->stop();
         m_liveTimer->stop();
+        m_animating = false;
     }
 
     // Smoke only simulates while running.
@@ -836,9 +1233,8 @@ void FixtureScene::slotLiveTick()
         updateLive();
 }
 
-void FixtureScene::slotStrobeTick()
+void FixtureScene::slotAnimTick()
 {
-    m_strobePhase = !m_strobePhase;
     if (m_live)
         updateLive();
 }
@@ -1078,9 +1474,19 @@ void FixtureScene::setOrientation(quint32 id, double yaw, double pitch)
     emit changed();
 }
 
-void FixtureScene::setVisible(quint32 id, bool visible)
+void FixtureScene::setHeight(quint32 id, double height)
 {
-    MonitorProperties *mp = (m_doc != NULL) ? m_doc->monitorProperties() : NULL;
+    FixtureInstance *fi = instance(id);
+    if (fi == NULL)
+        return;
+
+    m_extras[id].height = height;
+    fi->pos.setZ(height);
+    emit changed();
+}
+
+void FixtureScene::setVisible(quint32 id, bool visible)
+{    MonitorProperties *mp = (m_doc != NULL) ? m_doc->monitorProperties() : NULL;
     if (mp == NULL)
         return;
 

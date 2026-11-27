@@ -421,6 +421,31 @@ void FixtureManager::initDataView()
     slotSelectionChanged();
 }
 
+QWidget *FixtureManager::addFixtureButtonWidget() const
+{
+    if (m_toolbar == NULL || m_addAction == NULL)
+        return NULL;
+    return m_toolbar->widgetForAction(m_addAction);
+}
+
+QWidget *FixtureManager::fixtureTreeWidget() const
+{
+    return m_fixtures_tree;
+}
+
+void FixtureManager::selectFixture(quint32 id)
+{
+    if (m_fixtures_tree == NULL)
+        return;
+
+    QTreeWidgetItem *item = m_fixtures_tree->fixtureItem(id);
+    if (item == NULL)
+        return;
+
+    m_fixtures_tree->setCurrentItem(item);
+    item->setSelected(true);
+}
+
 void FixtureManager::updateView()
 {
     // Record which top level items are open
@@ -1312,8 +1337,7 @@ void FixtureManager::initToolBar()
 }
 
 void FixtureManager::addFixture()
-{
-    AddFixture af(this, m_doc);
+{    AddFixture af(this, m_doc);
     if (af.exec() == QDialog::Rejected)
         return;
 

@@ -53,6 +53,7 @@
 #include "apputil.h"
 #include "cue.h"
 #include "doc.h"
+#include "inputoutputmap.h"
 
 #define PROP_ADDRESS    "address"
 #define PROP_PLAYBACK   "playback"
@@ -573,6 +574,154 @@ void SimpleDesk::resetUniverse(int index)
 {
     m_universesCombo->setCurrentIndex(index);
     resetUniverse();
+}
+
+bool SimpleDesk::isGroupedView() const
+{
+    return m_viewModeButton != NULL && m_viewModeButton->isChecked();
+}
+
+QWidget *SimpleDesk::viewModeButtonWidget() const
+{
+    return m_viewModeButton;
+}
+
+QWidget *SimpleDesk::resetUniverseButtonWidget() const
+{
+    return m_universeResetButton;
+}
+
+FixtureConsole *SimpleDesk::fixtureConsoleWidget(quint32 fixtureID) const
+{
+    return m_consoleList.value(fixtureID, NULL);
+}
+
+QWidget *SimpleDesk::channelWidget(quint32 fixtureID, quint32 channelIndex) const
+{
+    FixtureConsole *console = m_consoleList.value(fixtureID, NULL);
+    if (console == NULL)
+        return NULL;
+    ConsoleChannel *channel = console->channelWidget(channelIndex);
+    return channel;
+}
+
+QWidget *SimpleDesk::channelResetButtonWidget(quint32 fixtureID, quint32 channelIndex) const
+{
+    FixtureConsole *console = m_consoleList.value(fixtureID, NULL);
+    if (console == NULL)
+        return NULL;
+    ConsoleChannel *channel = console->channelWidget(channelIndex);
+    if (channel == NULL)
+        return NULL;
+    return channel->resetButtonWidget();
+}
+
+QWidget *SimpleDesk::addressChannelWidget(uint absoluteAddress) const
+{
+    const quint32 pageStart = (quint32(m_currentUniverse) * 512)
+                            + quint32(m_universePageSpin->value() - 1) * m_channelsPerPage;
+    if (absoluteAddress < pageStart || absoluteAddress >= pageStart + m_channelsPerPage)
+        return NULL;
+    const int index = int(absoluteAddress - pageStart);
+    if (index < 0 || index >= m_universeSliders.count())
+        return NULL;
+    return m_universeSliders.at(index);
+}
+
+QWidget *SimpleDesk::addressResetButtonWidget(uint absoluteAddress) const
+{
+    ConsoleChannel *channel = qobject_cast<ConsoleChannel *>(addressChannelWidget(absoluteAddress));
+    if (channel == NULL)
+        return NULL;
+    return channel->resetButtonWidget();
+}
+
+bool SimpleDesk::ensureAddressVisible(uint absoluteAddress)
+{
+    if (absoluteAddress >= (uint(m_doc->inputOutputMap()->universesCount()) * 512))
+        return false;
+
+    const int universe = int(absoluteAddress >> 9);
+    if (universe != m_currentUniverse)
+    {
+        if (universe < 0 || universe >= m_universesCombo->count())
+            return false;
+        m_universesCombo->setCurrentIndex(universe);
+    }
+
+    if (m_viewModeButton->isChecked() == true)
+        return true;
+
+    const int page = int((absoluteAddress - (quint32(universe) * 512)) / m_channelsPerPage) + 1;
+    if (m_universePageSpin->value() != page)
+        m_universePageSpin->setValue(page);
+
+    return true;
+}
+
+ConsoleChannel *SimpleDesk::channelControl(quint32 fixtureID, quint32 channelIndex) const
+{
+    Fixture *fixture = m_doc->fixture(fixtureID);
+    if (fixture == NULL || channelIndex >= fixture->channels())
+        return NULL;
+
+    if (m_viewModeButton->isChecked() == true)
+    {
+        FixtureConsole *console = m_consoleList.value(fixtureID, NULL);
+        return console != NULL ? console->channelWidget(channelIndex) : NULL;
+    }
+
+    const uint address = fixture->universeAddress() + channelIndex;
+    const_cast<SimpleDesk *>(this)->ensureAddressVisible(address);
+    return qobject_cast<ConsoleChannel *>(addressChannelWidget(address));
+}
+
+QWidget *SimpleDesk::channelValueInputWidget(quint32 fixtureID, quint32 channelIndex) const
+{
+    ConsoleChannel *channel = channelControl(fixtureID, channelIndex);
+    return channel != NULL ? channel->valueInputWidget() : NULL;
+}
+
+QWidget *SimpleDesk::channelSliderWidget(quint32 fixtureID, quint32 channelIndex) const
+{
+    ConsoleChannel *channel = channelControl(fixtureID, channelIndex);
+    return channel != NULL ? channel->sliderWidget() : NULL;
+}
+
+QWidget *SimpleDesk::channelPresetWidget(quint32 fixtureID, quint32 channelIndex) const
+{
+    ConsoleChannel *channel = channelControl(fixtureID, channelIndex);
+    return channel != NULL ? channel->presetWidget() : NULL;
+}
+
+void SimpleDesk::setTutorialChannelInputMode(quint32 fixtureID, quint32 channelIndex,
+                                             bool sliderEnabled, bool valueInputEnabled,
+                                             bool presetEnabled)
+{
+    ConsoleChannel *channel = channelControl(fixtureID, channelIndex);
+    if (channel == NULL)
+        return;
+    channel->setTutorialSliderEnabled(sliderEnabled);
+    channel->setTutorialValueInputEnabled(valueInputEnabled);
+    channel->setTutorialPresetEnabled(presetEnabled);
+}
+
+uchar SimpleDesk::fixtureChannelValue(quint32 fixtureID, quint32 channelIndex) const
+{
+    Fixture *fixture = m_doc->fixture(fixtureID);
+    if (fixture == NULL || channelIndex >= fixture->channels())
+        return 0;
+
+    return getAbsoluteChannelValue(fixture->universeAddress() + channelIndex);
+}
+
+bool SimpleDesk::isFixtureChannelOverridden(quint32 fixtureID, quint32 channelIndex) const
+{
+    Fixture *fixture = m_doc->fixture(fixtureID);
+    if (fixture == NULL || channelIndex >= fixture->channels())
+        return false;
+
+    return isChannelOverridden(fixture->universeAddress() + channelIndex);
 }
 
 /****************************************************************************
