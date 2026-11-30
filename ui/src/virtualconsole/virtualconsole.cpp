@@ -292,6 +292,24 @@ void VirtualConsole::reselectWidgets()
  * Actions, menu- and toolbar
  *****************************************************************************/
 
+QWidget *VirtualConsole::addButtonWidget() const
+{
+    return (m_toolbar != NULL && m_addButtonAction != NULL)
+        ? m_toolbar->widgetForAction(m_addButtonAction) : NULL;
+}
+
+QWidget *VirtualConsole::editPropertiesWidget() const
+{
+    return (m_toolbar != NULL && m_editPropertiesAction != NULL)
+        ? m_toolbar->widgetForAction(m_editPropertiesAction) : NULL;
+}
+
+QWidget *VirtualConsole::editDeleteWidget() const
+{
+    return (m_toolbar != NULL && m_editDeleteAction != NULL)
+        ? m_toolbar->widgetForAction(m_editDeleteAction) : NULL;
+}
+
 QMenu* VirtualConsole::customMenu() const
 {
     return m_customMenu;

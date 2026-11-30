@@ -36,6 +36,7 @@ class Audio;
 class QMenu;
 class Doc;
 class AppEmptyState;
+class SceneEditor;
 
 /** @addtogroup ui_functions
  * @{
@@ -86,6 +87,12 @@ public:
 
     /** Select the function with the given ID */
     void selectFunction(quint32 id);
+
+    /** Widgets used by the interactive tutorial. */
+    QWidget *addSceneWidget() const;
+    QWidget *functionTreeWidget() const;
+    QWidget *editorWidget() const;
+    SceneEditor *sceneEditor() const;
 
 private:
     /** Init the splitter view */

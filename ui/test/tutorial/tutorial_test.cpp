@@ -13,6 +13,7 @@
 #include <QPainter>
 #include <QProgressBar>
 #include <QPushButton>
+#include <QComboBox>
 #include <QSet>
 #include <QToolButton>
 #include <QMenu>
@@ -40,6 +41,8 @@
 #include "fixture.h"
 #include "doc.h"
 #include "monitorproperties.h"
+#include "scene.h"
+#include "scenevalue.h"
 
 #include "../../../engine/test/common/resource_paths.h"
 
@@ -66,7 +69,7 @@ void Tutorial_Test::chapterContent()
     const QList<Chapter> chapters = TutorialContent::chapters();
     QCOMPARE(chapters.count(), 3);
     QVERIFY(chapters.at(0).implemented == true);
-    QVERIFY(chapters.at(1).implemented == false);
+    QVERIFY(chapters.at(1).implemented == true);
     QVERIFY(chapters.at(2).implemented == false);
 
     const Chapter &chapter = chapters.at(0);
@@ -141,6 +144,59 @@ void Tutorial_Test::chapterContent()
             || step.id == "add-movinghead" || step.id == "add-more-lamps")
             QVERIFY2(step.skippable == false, qPrintable("Step must not be skippable: " + step.id));
     }
+
+    const Chapter &chapter2 = chapters.at(1);
+    QCOMPARE(chapter2.steps.count(), 23);
+    QCOMPARE(chapter2.steps.first().id, QString("chapter2-welcome"));
+    QVERIFY(chapter2.steps.last().completion == true);
+
+    QSet<QString> chapter2Ids;
+    for (const Step &step : chapter2.steps)
+    {
+        QVERIFY2(step.id.isEmpty() == false, "Every chapter 2 step needs an id");
+        QVERIFY2(chapter2Ids.contains(step.id) == false,
+                 qPrintable("Duplicate chapter 2 step id: " + step.id));
+        chapter2Ids.insert(step.id);
+        QVERIFY2(step.title.en.isEmpty() == false, qPrintable("Missing English title: " + step.id));
+        QVERIFY2(step.title.de.isEmpty() == false, qPrintable("Missing German title: " + step.id));
+        QVERIFY2(step.body.en.isEmpty() == false, qPrintable("Missing English body: " + step.id));
+        QVERIFY2(step.body.de.isEmpty() == false, qPrintable("Missing German body: " + step.id));
+    }
+
+    QVERIFY(chapter2Ids.contains("scene-blue"));
+    QVERIFY(chapter2Ids.contains("vc-blue-button"));
+    QVERIFY(chapter2Ids.contains("scene-left-red"));
+    QVERIFY(chapter2Ids.contains("scene-right-green"));
+    QVERIFY(chapter2Ids.contains("vc-side-play"));
+    QVERIFY(chapter2Ids.contains("vc-special-buttons"));
+    QVERIFY(chapter2Ids.contains("vc-special-use"));
+    QVERIFY(chapter2Ids.contains("combo-add-lamps"));
+    QVERIFY(chapter2Ids.contains("combo-dimmer-scene"));
+    QVERIFY(chapter2Ids.contains("combo-led-scene"));
+    QVERIFY(chapter2Ids.contains("combo-head-scene"));
+    QVERIFY(chapter2Ids.contains("combo-buttons"));
+    QVERIFY(chapter2Ids.contains("combo-play"));
+    QVERIFY(chapter2Ids.contains("chapter2-save"));
+
+    for (const Step &step : chapter2.steps)
+    {
+        if (step.id == "scene-left-red")
+        {
+            QCOMPARE(step.params.value("side").toString(), QString("left"));
+            QCOMPARE(step.params.value("colour").toString(), QString("red"));
+        }
+        else if (step.id == "scene-right-green")
+        {
+            QCOMPARE(step.params.value("side").toString(), QString("right"));
+            QCOMPARE(step.params.value("colour").toString(), QString("green"));
+        }
+        else if (step.id == "vc-blue-toggle")
+            QCOMPARE(step.params.value("scenes").toString(), QString("blue"));
+        else if (step.id == "vc-side-play")
+            QCOMPARE(step.params.value("scenes").toString(), QString("left,right"));
+        else if (step.id == "combo-play")
+            QCOMPARE(step.params.value("scenes").toString(), QString("dimmers,ledmix,heads"));
+    }
 }
 
 void Tutorial_Test::languageSelection()
@@ -210,6 +266,38 @@ void Tutorial_Test::progressRoundTrip()
     QVERIFY(restored.isStepCompleted("missing") == false);
     QCOMPARE(loaded.lastChapter(), QString("chapter1"));
     QCOMPARE(loaded.lastStep(), 4);
+}
+
+void Tutorial_Test::progressMigration()
+{
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString path = dir.path() + "/progress.json";
+
+    QFile file(path);
+    QVERIFY(file.open(QIODevice::WriteOnly) == true);
+    file.write(R"({
+        "version": 6,
+        "lastChapter": "chapter1",
+        "lastStep": 12,
+        "chapters": {
+            "chapter1": {
+                "completed": false,
+                "completedSteps": ["welcome", "nav-rail"],
+                "currentStep": 12,
+                "skipped": false
+            }
+        }
+    })");
+    file.close();
+
+    TutorialProgress progress;
+    progress.setFilePath(path);
+    QVERIFY(progress.load() == true);
+    QCOMPARE(progress.lastChapter(), QString("chapter1"));
+    QCOMPARE(progress.lastStep(), 12);
+    QCOMPARE(progress.chapter("chapter1").currentStep, 12);
+    QCOMPARE(progress.chapter("chapter1").completedCount(), 2);
 }
 
 void Tutorial_Test::progressCorruptFile()
@@ -317,7 +405,16 @@ void Tutorial_Test::startDialogCards()
     first.subtitle = "First steps";
     first.completedSteps = 4;
     first.totalSteps = 10;
+    first.currentStep = 1;
     first.inProgress = true;
+    for (int i = 0; i < 3; ++i)
+    {
+        TutorialStartStep step;
+        step.index = i;
+        step.title = QString("Step %1").arg(i + 1);
+        step.completed = (i < 1);
+        first.steps << step;
+    }
     chapters.append(first);
 
     TutorialStartChapter second;
@@ -331,6 +428,11 @@ void Tutorial_Test::startDialogCards()
     TutorialStartDialog dialog(chapters);
     QCOMPARE(dialog.findChildren<QWidget *>("tutorialChapterCard").count(), 2);
 
+    QComboBox *stepCombo = dialog.findChild<QComboBox *>("tutorialChapterStep");
+    QVERIFY(stepCombo != NULL);
+    QCOMPARE(stepCombo->count(), 3);
+    QCOMPARE(stepCombo->currentIndex(), 1);
+
     const QList<QProgressBar *> bars = dialog.findChildren<QProgressBar *>("tutorialChapterProgress");
     QCOMPARE(bars.count(), 1);
     QCOMPARE(bars.first()->value(), 4);
@@ -340,7 +442,8 @@ void Tutorial_Test::startDialogCards()
     bool foundLocked = false;
     for (QPushButton *button : dialog.findChildren<QPushButton *>())
     {
-        if (button->text().contains("Resume") || button->text().contains("Weiter"))
+        if (button->text().contains("Continue") || button->text().contains("fortsetzen")
+            || button->text().contains("selected step") || button->text().contains("gewähltem Schritt"))
             foundResume = true;
         if (button->text().contains("Locked") || button->text().contains("Gesperrt"))
             foundLocked = true;
@@ -375,9 +478,9 @@ void Tutorial_Test::startDialogLightButtons()
     QVERIFY(start->isVisible() == true);
 
     const QImage image = dialog.grab().toImage();
-    const QPoint center = start->mapTo(&dialog, start->rect().center());
-    QVERIFY(image.valid(center) == true);
-    const QColor pixel = image.pixelColor(center);
+    const QPoint samplePoint = start->mapTo(&dialog, QPoint(10, start->height() / 2));
+    QVERIFY(image.valid(samplePoint) == true);
+    const QColor pixel = image.pixelColor(samplePoint);
     /* The primary button must be filled with the accent, not with the
      * dialog background. */
     QVERIFY(pixel != Theme::instance()->color(Theme::Background));
@@ -442,6 +545,70 @@ void Tutorial_Test::deletionGuard()
     QVERIFY(m_doc->fixture(id) == NULL);
 
     m_doc->setFixtureDeletionGuard(Doc::FixtureDeletionGuard());
+}
+
+void Tutorial_Test::sceneHelpers()
+{
+    Doc doc(nullptr);
+    QDir dir(INTERNAL_FIXTUREDIR);
+    dir.setFilter(QDir::Files);
+    dir.setNameFilters(QStringList() << QString("*%1").arg(KExtFixture));
+    QVERIFY(doc.fixtureDefCache()->loadMap(dir) == true);
+
+    QString error;
+    Fixture *led = TutorialFixtureFactory::addFixture(
+                &doc, FixtureKind::LED, QStringLiteral("Left LED 1"), &error);
+    QVERIFY2(led != NULL, qPrintable(error));
+    Fixture *head = TutorialFixtureFactory::addFixture(
+                &doc, FixtureKind::MovingHead, QStringLiteral("Front Moving Head 1"), &error);
+    QVERIFY2(head != NULL, qPrintable(error));
+
+    Scene *scene = new Scene(&doc);
+    scene->setName("Test scene");
+    const int red = TutorialUtils::colourChannel(led, "red");
+    const int green = TutorialUtils::colourChannel(led, "green");
+    const int blue = TutorialUtils::colourChannel(led, "blue");
+    const int intensity = TutorialUtils::intensityChannel(led);
+    QVERIFY(red >= 0 && green >= 0 && blue >= 0 && intensity >= 0);
+    scene->setValue(led->id(), quint32(red), 0);
+    scene->setValue(led->id(), quint32(green), 0);
+    scene->setValue(led->id(), quint32(blue), 255);
+    scene->setValue(led->id(), quint32(intensity), 255);
+    QVERIFY(doc.addFunction(scene) == true);
+
+    QVERIFY(TutorialUtils::sceneHasColour(scene, QList<Fixture *>() << led,
+                                         QColor(0, 0, 255)) == true);
+    QVERIFY(TutorialUtils::sceneHasColour(scene, QList<Fixture *>() << led,
+                                         QColor(255, 0, 0)) == false);
+
+    const QPair<int, int> panTilt = TutorialUtils::panTiltChannels(head);
+    QVERIFY(panTilt.first >= 0 && panTilt.second >= 0);
+    scene->setValue(head->id(), quint32(panTilt.first), 96);
+    scene->setValue(head->id(), quint32(panTilt.second), 160);
+    QVERIFY(TutorialUtils::sceneHasHeadPosition(scene, QList<Fixture *>() << head) == true);
+
+    Fixture *led2 = TutorialFixtureFactory::addFixture(
+                &doc, FixtureKind::LED, QStringLiteral("Left LED 2"), &error);
+    QVERIFY2(led2 != NULL, qPrintable(error));
+    const int red2 = TutorialUtils::colourChannel(led2, "red");
+    const int green2 = TutorialUtils::colourChannel(led2, "green");
+    const int blue2 = TutorialUtils::colourChannel(led2, "blue");
+    const int intensity2 = TutorialUtils::intensityChannel(led2);
+    scene->setValue(led2->id(), quint32(red2), 255);
+    scene->setValue(led2->id(), quint32(green2), 0);
+    scene->setValue(led2->id(), quint32(blue2), 0);
+    scene->setValue(led2->id(), quint32(intensity2), 255);
+    QVERIFY(TutorialUtils::sceneHasColourVariation(scene, QList<Fixture *>() << led << led2) == true);
+
+    Fixture *dimmer = TutorialFixtureFactory::addFixture(
+                &doc, FixtureKind::Dimmer, QStringLiteral("Front Dimmer 1"), &error);
+    QVERIFY2(dimmer != NULL, qPrintable(error));
+    const int dimmerIntensity = TutorialUtils::intensityChannel(dimmer);
+    QVERIFY(dimmerIntensity >= 0);
+    scene->setValue(dimmer->id(), quint32(dimmerIntensity), 255);
+    QVERIFY(TutorialUtils::sceneDimmersOn(scene, QList<Fixture *>() << dimmer) == true);
+
+    doc.deleteFunction(scene->id());
 }
 
 void Tutorial_Test::liveBeamState()

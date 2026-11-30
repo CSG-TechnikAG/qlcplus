@@ -158,6 +158,29 @@ FunctionManager* FunctionManager::instance()
     return s_instance;
 }
 
+QWidget *FunctionManager::addSceneWidget() const
+{
+    return (m_toolbar != NULL && m_addSceneAction != NULL)
+        ? m_toolbar->widgetForAction(m_addSceneAction) : NULL;
+}
+
+QWidget *FunctionManager::functionTreeWidget() const
+{
+    return m_tree;
+}
+
+QWidget *FunctionManager::editorWidget() const
+{
+    if (m_scene_editor != NULL)
+        return m_scene_editor;
+    return m_editor;
+}
+
+SceneEditor *FunctionManager::sceneEditor() const
+{
+    return qobject_cast<SceneEditor *>(m_scene_editor);
+}
+
 void FunctionManager::slotModeChanged()
 {
     updateActionStatus();

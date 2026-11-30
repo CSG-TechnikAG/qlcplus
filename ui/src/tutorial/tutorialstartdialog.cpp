@@ -16,6 +16,8 @@
 #include <QScrollArea>
 #include <QFrame>
 #include <QFont>
+#include <QComboBox>
+#include <QLabel>
 
 #include "tutorialstartdialog.h"
 #include "tutorialcontent.h"
@@ -57,8 +59,8 @@ TutorialStartDialog::TutorialStartDialog(const QList<TutorialStartChapter> &chap
     intro->setObjectName("tutorialIntro");
     intro->setWordWrap(true);
     intro->setText(TutorialContent::isGermanLanguage()
-        ? QStringLiteral("Wähle ein Kapitel. Kapitel 1 ist vollständig verfügbar; die nächsten Kapitel werden nach und nach freigeschaltet.")
-        : QStringLiteral("Choose a chapter. Chapter 1 is fully available; the following chapters will be unlocked over time."));
+        ? QStringLiteral("Wähle ein Kapitel und einen Einstiegspunkt. Kapitel 1 und 2 sind vollständig verfügbar; Kapitel 3 folgt.")
+        : QStringLiteral("Choose a chapter and a starting point. Chapters 1 and 2 are fully available; chapter 3 is coming next."));
     layout->addWidget(intro);
 
     for (const TutorialStartChapter &chapter : m_chapters)
@@ -162,30 +164,57 @@ void TutorialStartDialog::addChapterCard(QVBoxLayout *layout, const TutorialStar
     start->setObjectName("tutorialChapterStart");
     start->setProperty("uiRole", "primary");
     start->setMinimumHeight(34);
-    start->setMinimumWidth(150);
+    start->setMinimumWidth(240);
+
+    QComboBox *stepCombo = NULL;
+    if (chapter.steps.isEmpty() == false)
+    {
+        QLabel *stepLabel = new QLabel(card);
+        stepLabel->setObjectName("tutorialChapterStepLabel");
+        stepLabel->setText(german ? QStringLiteral("Start bei:")
+                                  : QStringLiteral("Start at:"));
+        cardLayout->addWidget(stepLabel);
+
+        stepCombo = new QComboBox(card);
+        stepCombo->setObjectName("tutorialChapterStep");
+        for (const TutorialStartStep &step : chapter.steps)
+        {
+            QString text = QString("%1. %2").arg(step.index + 1).arg(step.title);
+            if (step.completed == true)
+                text += german ? QStringLiteral("  ✓") : QStringLiteral("  ✓");
+            stepCombo->addItem(text, step.index);
+        }
+
+        int defaultIndex = 0;
+        if (chapter.inProgress == true)
+            defaultIndex = qBound(0, chapter.currentStep, chapter.steps.count() - 1);
+        stepCombo->setCurrentIndex(defaultIndex);
+        cardLayout->addWidget(stepCombo);
+    }
 
     bool restart = false;
     if (chapter.completed == true || chapter.skipped == true)
     {
-        start->setText(german ? QStringLiteral("Kapitel wiederholen")
-                              : QStringLiteral("Replay chapter"));
+        start->setText(german ? QStringLiteral("Ab gewähltem Schritt wiederholen")
+                              : QStringLiteral("Replay from selected step"));
         restart = true;
     }
     else if (chapter.completedSteps > 0)
     {
-        start->setText(german ? QStringLiteral("Weiter")
-                              : QStringLiteral("Resume chapter"));
+        start->setText(german ? QStringLiteral("Bei gewähltem Schritt fortsetzen")
+                              : QStringLiteral("Continue at selected step"));
     }
     else
     {
-        start->setText(german ? QStringLiteral("Kapitel starten")
-                              : QStringLiteral("Start chapter"));
+        start->setText(german ? QStringLiteral("Bei gewähltem Schritt starten")
+                              : QStringLiteral("Start at selected step"));
     }
 
     const QString chapterId = chapter.id;
-    connect(start, &QPushButton::clicked, this, [this, chapterId, restart]()
+    connect(start, &QPushButton::clicked, this, [this, chapterId, restart, stepCombo]()
     {
-        emit startRequested(chapterId, restart);
+        emit startRequested(chapterId, restart,
+                            stepCombo != NULL ? stepCombo->currentData().toInt() : -1);
         accept();
     });
 

@@ -86,6 +86,13 @@ private:
 public:
     void setBlindModeEnabled(bool active);
 
+    /** Widgets used by the interactive tutorial. */
+    QWidget *nameEditWidget() const;
+    QWidget *fixtureTreeWidget() const;
+    QWidget *fixtureTabsWidget() const;
+    QWidget *addFixtureButtonWidget() const;
+    QWidget *removeFixtureButtonWidget() const;
+
 private slots:
     void slotTabChanged(int tab);
 

@@ -93,10 +93,18 @@ bool TutorialProgress::load()
     }
 
     const QJsonObject root = doc.object();
-    if (root.value("version").toInt() != TUTORIAL_PROGRESS_VERSION)
+    const int fileVersion = root.value("version").toInt(0);
+    if (fileVersion <= 0)
     {
-        qWarning() << "[Tutorial] Unknown progress file version, starting fresh";
+        qWarning() << "[Tutorial] Progress file has no version, starting fresh";
         return false;
+    }
+    if (fileVersion != TUTORIAL_PROGRESS_VERSION)
+    {
+        /* The JSON schema has stayed compatible while chapters and steps were
+         * added. Keep older progress instead of discarding it; the manager
+         * clamps step indices and restores the associated project state. */
+        qWarning() << "[Tutorial] Migrating progress file version" << fileVersion;
     }
 
     m_lastChapter = root.value("lastChapter").toString();

@@ -21,6 +21,13 @@
 
 class QVBoxLayout;
 
+struct TutorialStartStep
+{
+    int index = 0;
+    QString title;
+    bool completed = false;
+};
+
 struct TutorialStartChapter
 {
     QString id;
@@ -28,6 +35,8 @@ struct TutorialStartChapter
     QString subtitle;
     int completedSteps = 0;
     int totalSteps = 0;
+    int currentStep = 0;
+    QList<TutorialStartStep> steps;
     bool completed = false;
     bool skipped = false;
     bool implemented = true;
@@ -44,7 +53,7 @@ public:
                                  QWidget *parent = NULL);
 
 signals:
-    void startRequested(const QString &chapterId, bool restart);
+    void startRequested(const QString &chapterId, bool restart, int stepIndex);
     void resetProgressRequested();
 
 private:

@@ -124,6 +124,31 @@ SceneEditor::~SceneEditor()
     settings.setValue(SETTINGS_CHASER, id);
 }
 
+QWidget *SceneEditor::nameEditWidget() const
+{
+    return m_nameEdit;
+}
+
+QWidget *SceneEditor::fixtureTreeWidget() const
+{
+    return m_tree;
+}
+
+QWidget *SceneEditor::fixtureTabsWidget() const
+{
+    return m_tab;
+}
+
+QWidget *SceneEditor::addFixtureButtonWidget() const
+{
+    return m_addFixtureButton;
+}
+
+QWidget *SceneEditor::removeFixtureButtonWidget() const
+{
+    return m_removeFixtureButton;
+}
+
 void SceneEditor::slotFunctionManagerActive(bool active)
 {
     qDebug() << Q_FUNC_INFO;

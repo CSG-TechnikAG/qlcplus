@@ -21,6 +21,8 @@
 #include "qlcchannel.h"
 
 class Fixture;
+class Scene;
+class QColor;
 
 namespace TutorialUtils
 {
@@ -66,6 +68,31 @@ QStringList fixtureSlotNames(FixtureKind kind);
 
 /** Number of DMX channels the tutorial expects for a fixture family. */
 int expectedChannels(FixtureKind kind);
+
+/** Scene value for a fixture channel, or -1 when the channel is not stored. */
+int sceneValue(const Scene *scene, quint32 fixtureId, int channel);
+
+/** Read the RGB colour stored for a fixture in a scene. Returns false when
+ *  one of the three channels is missing. */
+bool sceneFixtureColour(const Scene *scene, Fixture *fixture, QColor &colour);
+
+/** True when the fixture's intensity channel is on in the scene. Fixtures
+ *  without an intensity channel are considered on. */
+bool sceneFixtureIntensityOn(const Scene *scene, Fixture *fixture);
+
+/** True when all fixtures have the requested colour and are switched on. */
+bool sceneHasColour(const Scene *scene, const QList<Fixture *> &fixtures,
+                    const QColor &colour, int tolerance = 30);
+
+/** True when all fixtures have a colour set, are switched on and at least two
+ *  distinct colours are used. */
+bool sceneHasColourVariation(const Scene *scene, const QList<Fixture *> &fixtures);
+
+/** True when every fixture's intensity channel is above zero. */
+bool sceneDimmersOn(const Scene *scene, const QList<Fixture *> &fixtures);
+
+/** True when every fixture has both pan and tilt stored in the scene. */
+bool sceneHasHeadPosition(const Scene *scene, const QList<Fixture *> &fixtures);
 
 } // namespace TutorialUtils
 

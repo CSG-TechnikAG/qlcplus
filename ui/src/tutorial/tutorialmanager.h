@@ -22,6 +22,7 @@
 #include <QSet>
 #include <QString>
 #include <QPointer>
+#include <functional>
 
 #include "tutorialtypes.h"
 #include "tutorialprogress.h"
@@ -37,6 +38,8 @@ class App;
 class Doc;
 class Fixture;
 class ConsoleChannel;
+class Scene;
+class VCButton;
 class QWidget;
 
 class TutorialManager final : public QObject
@@ -52,7 +55,7 @@ public:
 
     /** Start (or resume) a chapter by id. Returns false if the user cancelled
      *  the save prompt or the chapter is not implemented. */
-    bool startChapter(const QString &chapterId, bool restart);
+    bool startChapter(const QString &chapterId, bool restart, int stepIndex = -1);
 
     /** Hide the tutorial but keep the current step for later. */
     void pauseTutorial();
@@ -96,6 +99,9 @@ private slots:
     void slotActionRequested();
     void slotCloseRequested();
     void slotResetProgress();
+    void slotFunctionStarted(quint32 id);
+    void slotFunctionStopped(quint32 id);
+    void slotBlackoutChanged(bool state);
 
 private:
     bool prepareWorkspace(bool restart);
@@ -142,6 +148,30 @@ private:
     QWidget *targetForFixtureRolePreset(TutorialUtils::FixtureKind kind, const QString &role);
     void applyTutorialInputLocks();
     void clearTutorialInputLocks();
+
+    /* Chapter 2 / scene and Virtual Console helpers */
+    QList<Fixture *> fixturesOfKind(TutorialUtils::FixtureKind kind) const;
+    QList<Fixture *> slotFixtures(TutorialUtils::FixtureKind kind) const;
+    QList<Fixture *> leftLeds() const;
+    QList<Fixture *> rightLeds() const;
+    QList<Scene *> scenes() const;
+    Scene *sceneForKey(const QString &key) const;
+    Scene *sceneForStep(const Tutorial::Step *step) const;
+    QStringList sceneKeysForStep(const Tutorial::Step *step) const;
+    Scene *findScene(const std::function<bool(Scene *)> &predicate) const;
+    Scene *createSceneForKey(const QString &key, bool *changed);
+    VCButton *findButtonForFunction(quint32 functionId) const;
+    VCButton *findControlButton(int action) const;
+    VCButton *createButtonForFunction(quint32 functionId, const QString &caption, bool *changed);
+    VCButton *createControlButton(int action, const QString &caption, bool *changed);
+    void watchVirtualConsoleButtons();
+    void ensureTutorialState();
+    void ensureKindCount(TutorialUtils::FixtureKind kind, int count, bool *changed);
+    void ensureComboFixtures(bool *changed);
+    void layoutCombinationFixtures();
+    void updatePlaybackSamples();
+
+    bool addCombinationFixtures();
 
     QString ui(const QString &en, const QString &de) const;
     QString statusText();
@@ -193,6 +223,16 @@ private:
     bool m_suppressDeletionWarning;
     QSet<QString> m_ledColourStates;
     QSet<QString> m_movingHeadStates;
+
+    bool m_repairingState;
+    QSet<VCButton *> m_watchedButtons;
+    QSet<quint32> m_runningSceneIds;
+    bool m_playbackActiveSeen;
+    bool m_playbackStoppedSeen;
+    bool m_blackoutOnSeen;
+    bool m_blackoutOffSeen;
+    bool m_stopAllClicked;
+    bool m_anySceneRunningSeen;
 };
 
 #endif // TUTORIALMANAGER_H

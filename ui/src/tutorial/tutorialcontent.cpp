@@ -736,6 +736,400 @@ QList<Step> chapter1Steps()
     return steps;
 }
 
+QList<Step> chapter2Steps()
+{
+    QList<Step> steps;
+    Step step;
+
+    /* ---------------------------------------------------------------- */
+    /* Programming basics                                                */
+    /* ---------------------------------------------------------------- */
+    step = makeStep("chapter2-welcome",
+        Text("Chapter 2 — Program your first show",
+             "Kapitel 2 — Programmiere deine erste Show"),
+        Text("Your stage is built. Now you will make the lamps do something on purpose.\n\n"
+             "In this chapter you will create <b>scenes</b> that store a complete lighting look, "
+             "put those scenes on <b>Virtual Console</b> buttons and run the whole show from there.\n\n"
+             "Work in <b>Design</b> mode while you build the show. Switch to <b>Operate</b> when you want to play it back.",
+             "Deine Bühne steht. Jetzt bringst du die Lampen dazu, etwas Bestimmtes zu tun.\n\n"
+             "In diesem Kapitel erstellst du <b>Szenen</b>, die einen kompletten Lichtzustand speichern, "
+             "legst diese Szenen auf Knöpfe der <b>Virtuellen Konsole</b> und spielst die Show von dort ab.\n\n"
+             "Arbeite im <b>Design-Modus</b>, während du die Show baust. Wechsle in den <b>Bedienungsmodus</b>, wenn du sie abspielen willst."),
+        "functionsPage");
+    step.enter = EnterAction::SwitchPage;
+    step.enterParams.insert("page", "FunctionManager");
+    steps.append(step);
+
+    step = makeStep("scene-concept",
+        Text("What is a scene?",
+             "Was ist eine Szene?"),
+        Text("A <b>scene</b> is a saved lighting look. It stores the DMX values of the channels you choose, "
+             "and nothing else: channels you leave out keep their current value.\n\n"
+             "The Function Manager has a function list on the left and an editor on the right. "
+             "When you select a scene, you can add fixtures, enable channels and set their values. "
+             "Each fixture gets its own tab; the checkbox enables a channel and the fader sets its stored value. "
+             "Only enabled channels become part of the scene.",
+             "Eine <b>Szene</b> ist ein gespeicherter Lichtzustand. Sie speichert die DMX-Werte der Kanäle, die du auswählst, "
+             "und sonst nichts: Kanäle, die du weglässt, behalten ihren aktuellen Wert.\n\n"
+             "Der Funktionsmanager hat links eine Funktionsliste und rechts einen Editor. "
+             "Wenn du eine Szene auswählst, kannst du Geräte hinzufügen, Kanäle aktivieren und ihre Werte einstellen. "
+             "Jedes Gerät bekommt einen eigenen Tab; das Kästchen aktiviert einen Kanal und der Regler stellt seinen gespeicherten Wert ein. "
+             "Nur aktivierte Kanäle werden Teil der Szene."),
+        "functionTree");
+    step.enter = EnterAction::SwitchPage;
+    step.enterParams.insert("page", "FunctionManager");
+    steps.append(step);
+
+    step = makeStep("scene-blue",
+        Text("Task: build a blue LED scene",
+             "Aufgabe: Baue eine blaue LED-Szene"),
+        Text("Create a scene called <b>All LEDs Blue</b>. Use the <b>plus button</b> in the scene editor "
+             "to add all six LED fixtures, enable their colour and brightness channels and give every LED "
+             "the same blue colour.\n\n"
+             "Leave the dimmers and moving heads out of this scene. They should not change when the scene runs.\n\n"
+             "<b>Task:</b> create the scene and configure every LED to blue.",
+             "Erstelle eine Szene namens <b>Alle LEDs Blau</b>. Nutze den <b>Plus-Knopf</b> im Szenen-Editor, "
+             "um alle sechs LED-Geräte hinzuzufügen, aktiviere ihre Farb- und Helligkeitskanäle und gib jeder LED "
+             "dieselbe blaue Farbe.\n\n"
+             "Lass Dimmer und Moving Heads aus dieser Szene heraus. Sie sollen sich nicht verändern, wenn die Szene läuft.\n\n"
+             "<b>Aufgabe:</b> Erstelle die Szene und stelle jede LED auf Blau."),
+        "sceneWorkArea", Validator::SceneLedsBlue);
+    step.enter = EnterAction::SwitchPage;
+    step.enterParams.insert("page", "FunctionManager");
+    steps.append(step);
+
+    step = makeStep("scene-blue-saved",
+        Text("A scene is a building block",
+             "Eine Szene ist ein Baustein"),
+        Text("Scenes are the building blocks of your show. The blue look is now stored and can be reused "
+             "on the Virtual Console, in a chaser or in a show timeline.\n\n"
+             "A scene does not run automatically. You decide when to start and stop it.",
+             "Szenen sind die Bausteine deiner Show. Der blaue Look ist jetzt gespeichert und kann "
+             "auf der Virtuellen Konsole, in einem Chaser oder in einer Show-Timeline wiederverwendet werden.\n\n"
+             "Eine Szene läuft nicht von allein. Du entscheidest, wann sie startet und wann sie stoppt."),
+        "functionTree");
+    step.enter = EnterAction::SwitchPage;
+    step.enterParams.insert("page", "FunctionManager");
+    steps.append(step);
+
+    /* ---------------------------------------------------------------- */
+    /* Virtual Console basics                                            */
+    /* ---------------------------------------------------------------- */
+    step = makeStep("vc-concept",
+        Text("Your control surface",
+             "Deine Bedienoberfläche"),
+        Text("The <b>Virtual Console</b> is your control surface. In Design mode you place widgets: "
+             "buttons, sliders, frames and more. You can move, resize, configure or delete them.\n\n"
+             "A button is the simplest widget. It can start and stop a function, trigger blackout or stop all functions. "
+             "In Operate mode the console becomes live and your widgets respond to clicks.",
+             "Die <b>Virtuelle Konsole</b> ist deine Bedienoberfläche. Im Design-Modus platzierst du Widgets: "
+             "Knöpfe, Regler, Frames und mehr. Du kannst sie verschieben, vergrößern, einstellen oder löschen.\n\n"
+             "Ein Knopf ist das einfachste Widget. Er kann eine Funktion starten und stoppen, Blackout auslösen oder alle Funktionen stoppen. "
+             "Im Bedienungsmodus wird die Konsole live und deine Widgets reagieren auf Klicks."),
+        "vcPage");
+    step.enter = EnterAction::SwitchPage;
+    step.enterParams.insert("page", "VirtualConsole");
+    steps.append(step);
+
+    step = makeStep("vc-blue-button",
+        Text("Task: put the blue scene on a button",
+             "Aufgabe: Lege die blaue Szene auf einen Knopf"),
+        Text("Add a button to the Virtual Console. Open its <b>properties</b> and attach the <b>All LEDs Blue</b> scene. "
+             "Give the button a clear caption so you can find it later.\n\n"
+             "<b>Task:</b> create a button that controls the blue LED scene.",
+             "Füge der Virtuellen Konsole einen Knopf hinzu. Öffne seine <b>Eigenschaften</b> und verknüpfe ihn mit der Szene "
+             "<b>Alle LEDs Blau</b>. Gib dem Knopf eine klare Beschriftung, damit du ihn später findest.\n\n"
+             "<b>Aufgabe:</b> Erstelle einen Knopf, der die blaue LED-Szene steuert."),
+        "vcButtonBlueOrAdd", Validator::VCButtonForScene);
+    step.params.insert("scenes", "blue");
+    step.enter = EnterAction::SwitchPage;
+    step.enterParams.insert("page", "VirtualConsole");
+    steps.append(step);
+
+    step = makeStep("vc-blue-toggle",
+        Text("Task: run the blue scene",
+             "Aufgabe: Starte die blaue Szene"),
+        Text("Switch to <b>Operate</b> mode and click the blue button. The LEDs should turn blue. "
+             "Click it again to stop the scene.\n\n"
+             "In Operate mode the console is live; in Design mode you edit the widgets instead of running them.\n\n"
+             "<b>Task:</b> start the blue scene and stop it again.",
+             "Wechsle in den <b>Bedienungsmodus</b> und klicke auf den blauen Knopf. Die LEDs sollten blau werden. "
+             "Klicke erneut, um die Szene zu stoppen.\n\n"
+             "Im Bedienungsmodus ist die Konsole live; im Design-Modus bearbeitest du die Widgets, anstatt sie zu starten.\n\n"
+             "<b>Aufgabe:</b> Starte die blaue Szene und stoppe sie wieder."),
+        "vcButtonBlue", Validator::VCPlayback);
+    step.params.insert("scenes", "blue");
+    step.enter = EnterAction::SwitchPage;
+    step.enterParams.insert("page", "VirtualConsole");
+    steps.append(step);
+
+    step = makeStep("vc-controls-info",
+        Text("More than buttons",
+             "Mehr als nur Knöpfe"),
+        Text("Buttons can do more than start a scene. In the button properties you can choose actions such as "
+             "<b>Blackout</b> and <b>Stop All</b>.\n\n"
+             "<b>Blackout</b> hides the output immediately without stopping the functions. "
+             "<b>Stop All</b> stops every running function. Both are useful panic buttons during a show.\n\n"
+             "Drag a widget to move it. Use the trash icon to delete it and the gear icon to edit its properties. "
+             "You will create both panic buttons in a moment and test them.",
+             "Knöpfe können mehr als nur eine Szene starten. In den Knopf-Eigenschaften kannst du Aktionen wie "
+             "<b>Blackout</b> und <b>Alle stoppen</b> wählen.\n\n"
+             "<b>Blackout</b> verdeckt die Ausgabe sofort, ohne die Funktionen zu stoppen. "
+             "<b>Alle stoppen</b> beendet jede laufende Funktion. Beides sind nützliche Notfallknöpfe während einer Show.\n\n"
+             "Ziehe ein Widget mit der Maus, um es zu verschieben. Über das Papierkorb-Symbol löschst du es, "
+             "über das Zahnrad bearbeitest du seine Eigenschaften. Du erstellst gleich beide Notfallknöpfe und testest sie."),
+        "vcPage");
+    step.enter = EnterAction::SwitchPage;
+    step.enterParams.insert("page", "VirtualConsole");
+    steps.append(step);
+
+    /* ---------------------------------------------------------------- */
+    /* Two sides, two scenes                                             */
+    /* ---------------------------------------------------------------- */
+    step = makeStep("scene-left-red",
+        Text("Task: a red left side",
+             "Aufgabe: Eine rote linke Seite"),
+        Text("Create a new scene called <b>Left LEDs Red</b>. This time only the three LEDs on the left truss "
+             "belong in the scene. Set them to red and switch their brightness on.\n\n"
+             "Keep the right side out of the scene so both sides can be controlled independently.\n\n"
+             "<b>Task:</b> create a scene that turns the left LEDs red.",
+             "Erstelle eine neue Szene namens <b>Linke LEDs Rot</b>. Diesmal gehören nur die drei LEDs an der linken Traverse "
+             "in die Szene. Stelle sie auf Rot und schalte ihre Helligkeit ein.\n\n"
+             "Lass die rechte Seite aus der Szene heraus, damit beide Seiten unabhängig gesteuert werden können.\n\n"
+             "<b>Aufgabe:</b> Erstelle eine Szene, die die linken LEDs rot macht."),
+        "sceneWorkArea", Validator::SceneSideColour);
+    step.params.insert("side", "left");
+    step.params.insert("colour", "red");
+    step.enter = EnterAction::SwitchPage;
+    step.enterParams.insert("page", "FunctionManager");
+    steps.append(step);
+
+    step = makeStep("scene-right-green",
+        Text("Task: a green right side",
+             "Aufgabe: Eine grüne rechte Seite"),
+        Text("Create another scene called <b>Right LEDs Green</b>. Put the three right-side LEDs in it, "
+             "set them to green and switch their brightness on. Leave the left side out.\n\n"
+             "<b>Task:</b> create a scene that turns the right LEDs green.",
+             "Erstelle eine weitere Szene namens <b>Rechte LEDs Grün</b>. Füge die drei LEDs auf der rechten Seite hinzu, "
+             "stelle sie auf Grün und schalte ihre Helligkeit ein. Lass die linke Seite weg.\n\n"
+             "<b>Aufgabe:</b> Erstelle eine Szene, die die rechten LEDs grün macht."),
+        "sceneWorkArea", Validator::SceneSideColour);
+    step.params.insert("side", "right");
+    step.params.insert("colour", "green");
+    step.enter = EnterAction::SwitchPage;
+    step.enterParams.insert("page", "FunctionManager");
+    steps.append(step);
+
+    step = makeStep("vc-side-buttons",
+        Text("Task: one button per side",
+             "Aufgabe: Ein Knopf pro Seite"),
+        Text("Go to the Virtual Console and add two buttons. Attach <b>Left LEDs Red</b> to one and "
+             "<b>Right LEDs Green</b> to the other. Place them next to each other so you can reach both quickly.\n\n"
+             "<b>Task:</b> create a button for every side scene.",
+             "Gehe zur Virtuellen Konsole und füge zwei Knöpfe hinzu. Verknüpfe den einen mit <b>Linke LEDs Rot</b> und "
+             "den anderen mit <b>Rechte LEDs Grün</b>. Lege sie nebeneinander, damit du beide schnell erreichst.\n\n"
+             "<b>Aufgabe:</b> Erstelle für jede Seiten-Szene einen Knopf."),
+        "vcWorkArea", Validator::VCButtonForScene);
+    step.params.insert("scenes", "left,right");
+    step.enter = EnterAction::SwitchPage;
+    step.enterParams.insert("page", "VirtualConsole");
+    steps.append(step);
+
+    step = makeStep("vc-side-play",
+        Text("Task: play both sides",
+             "Aufgabe: Spiele beide Seiten"),
+        Text("Switch to <b>Operate</b> mode and try the side buttons:\n\n"
+             "• start the left side, then stop it.<br>"
+             "• start the right side, then stop it.<br>"
+             "• start both sides together, then stop both.\n\n"
+             "<b>Task:</b> run both sides separately and together.",
+             "Wechsle in den <b>Bedienungsmodus</b> und probiere die Seiten-Knöpfe aus:\n\n"
+             "• Starte die linke Seite und stoppe sie wieder.<br>"
+             "• Starte die rechte Seite und stoppe sie wieder.<br>"
+             "• Starte beide Seiten zusammen und stoppe dann beide.\n\n"
+             "<b>Aufgabe:</b> Spiele beide Seiten einzeln und zusammen."),
+        "vcButtonsLeftRight", Validator::VCPlayback);
+    step.params.insert("scenes", "left,right");
+    step.enter = EnterAction::SwitchPage;
+    step.enterParams.insert("page", "VirtualConsole");
+    steps.append(step);
+
+    step = makeStep("vc-special-buttons",
+        Text("Task: build panic buttons",
+             "Aufgabe: Baue Notfallknöpfe"),
+        Text("Add two more buttons. In their properties choose the actions <b>Blackout</b> and <b>Stop All</b>. "
+             "Name them so nobody has to guess what they do.\n\n"
+             "These buttons do not need a scene. They act on the whole output or on every running function.\n\n"
+             "<b>Task:</b> create one Blackout button and one Stop All button.",
+             "Füge zwei weitere Knöpfe hinzu. Wähle in ihren Eigenschaften die Aktionen <b>Blackout</b> und <b>Alle stoppen</b>. "
+             "Benenne sie so, dass niemand raten muss, was sie tun.\n\n"
+             "Diese Knöpfe brauchen keine Szene. Sie wirken auf die gesamte Ausgabe oder auf alle laufenden Funktionen.\n\n"
+             "<b>Aufgabe:</b> Erstelle einen Blackout-Knopf und einen Knopf zum Stoppen aller Funktionen."),
+        "vcWorkArea", Validator::VCControlButtons);
+    step.enter = EnterAction::SwitchPage;
+    step.enterParams.insert("page", "VirtualConsole");
+    steps.append(step);
+
+    step = makeStep("vc-special-use",
+        Text("Task: use Blackout and Stop All",
+             "Aufgabe: Nutze Blackout und Alle stoppen"),
+        Text("Switch to <b>Operate</b> mode. Start the blue scene so something is running, then press <b>Stop All</b>. "
+             "Everything should stop immediately.\n\n"
+             "Now toggle <b>Blackout</b> on and off again. Watch how the output disappears and returns.\n\n"
+             "<b>Task:</b> use both panic buttons.",
+             "Wechsle in den <b>Bedienungsmodus</b>. Starte die blaue Szene, damit etwas läuft, und drücke dann <b>Alle stoppen</b>. "
+             "Alles sollte sofort aufhören.\n\n"
+             "Schalte jetzt <b>Blackout</b> ein und wieder aus. Beobachte, wie die Ausgabe verschwindet und zurückkommt.\n\n"
+             "<b>Aufgabe:</b> Nutze beide Notfallknöpfe."),
+        "vcControlButtons", Validator::VCControlTested);
+    step.enter = EnterAction::SwitchPage;
+    step.enterParams.insert("page", "VirtualConsole");
+    steps.append(step);
+
+    /* ---------------------------------------------------------------- */
+    /* Combination task                                                  */
+    /* ---------------------------------------------------------------- */
+    step = makeStep("combo-intro",
+        Text("The big combination task",
+             "Die große Kombinationsaufgabe"),
+        Text("Time to put everything together. You will add six more practice lamps, build three scenes "
+             "and control them from the Virtual Console.\n\n"
+             "This is intentionally a longer task. Use the skills from the previous steps: add fixtures, "
+             "edit scenes, attach scenes to buttons and run the show in Operate mode.",
+             "Jetzt setzt du alles zusammen. Du fügst sechs weitere Übungslampen hinzu, baust drei Szenen "
+             "und steuerst sie über die Virtuelle Konsole.\n\n"
+             "Diese Aufgabe ist absichtlich länger. Nutze die Fähigkeiten aus den vorherigen Schritten: Geräte hinzufügen, "
+             "Szenen bearbeiten, Szenen mit Knöpfen verknüpfen und die Show im Bedienungsmodus abspielen."),
+        "functionsPage");
+    step.enter = EnterAction::SwitchPage;
+    step.enterParams.insert("page", "FunctionManager");
+    steps.append(step);
+
+    step = makeStep("combo-add-lamps",
+        Text("Task: add six practice lamps",
+             "Aufgabe: Füge sechs Übungslampen hinzu"),
+        Text("The tutorial can generate six extra lamps with random names and addresses for this exercise. "
+             "They are added to your existing rig and can be used in scenes like any other fixture.\n\n"
+             "<b>Task:</b> use the button below to add the six lamps.",
+             "Das Tutorial kann für diese Übung sechs zusätzliche Lampen mit zufälligen Namen und Adressen erzeugen. "
+             "Sie werden zu deinem vorhandenen Rig hinzugefügt und können wie jedes andere Gerät in Szenen verwendet werden.\n\n"
+             "<b>Aufgabe:</b> Nutze den Knopf unten, um die sechs Lampen hinzuzufügen."),
+        "fixtureTree", Validator::ComboFixturesAdded);
+    step.actionText = Text("Add the six practice lamps", "Sechs Übungslampen hinzufügen");
+    step.action = EnterAction::AddCombinationFixtures;
+    step.enter = EnterAction::SwitchPage;
+    step.enterParams.insert("page", "FunctionManager");
+    steps.append(step);
+
+    step = makeStep("combo-dimmer-scene",
+        Text("Task: all dimmers on",
+             "Aufgabe: Alle Dimmer an"),
+        Text("Create a scene called <b>All Dimmers On</b>. Include every dimmer in the project and set its "
+             "brightness high. Do not include the LEDs or moving heads unless you want them to change too.\n\n"
+             "<b>Task:</b> create a scene that switches every dimmer on.",
+             "Erstelle eine Szene namens <b>Alle Dimmer an</b>. Füge jeden Dimmer im Projekt hinzu und stelle seine "
+             "Helligkeit hoch. Füge LEDs oder Moving Heads nur hinzu, wenn sie sich ebenfalls verändern sollen.\n\n"
+             "<b>Aufgabe:</b> Erstelle eine Szene, die jeden Dimmer einschaltet."),
+        "sceneWorkArea", Validator::SceneDimmersOn);
+    step.enter = EnterAction::SwitchPage;
+    step.enterParams.insert("page", "FunctionManager");
+    steps.append(step);
+
+    step = makeStep("combo-led-scene",
+        Text("Task: a colourful LED scene",
+             "Aufgabe: Eine bunte LED-Szene"),
+        Text("Create another scene called <b>LED Colour Mix</b>. Include every LED and give them at least two "
+             "different colours. Switch the LEDs on so the colours are visible.\n\n"
+             "<b>Task:</b> create a scene with varied LED colours.",
+             "Erstelle eine weitere Szene namens <b>LED Farbmix</b>. Füge jede LED hinzu und gib ihnen mindestens zwei "
+             "verschiedene Farben. Schalte die LEDs ein, damit die Farben sichtbar sind.\n\n"
+             "<b>Aufgabe:</b> Erstelle eine Szene mit unterschiedlichen LED-Farben."),
+        "sceneWorkArea", Validator::SceneLedVariation);
+    step.enter = EnterAction::SwitchPage;
+    step.enterParams.insert("page", "FunctionManager");
+    steps.append(step);
+
+    step = makeStep("combo-head-scene",
+        Text("Task: a moving-head position",
+             "Aufgabe: Eine Moving-Head-Position"),
+        Text("Create a scene called <b>Moving Head Position</b>. Move the pan and tilt of every moving head "
+             "to the same pose and store that pose in the scene.\n\n"
+             "A position scene only changes the motors; the colours and brightness stay in other scenes.\n\n"
+             "<b>Task:</b> create a scene that stores a pan/tilt position for the moving heads.",
+             "Erstelle eine Szene namens <b>Moving-Head-Position</b>. Bewege Pan und Tilt jedes Moving Heads "
+             "in dieselbe Pose und speichere diese Pose in der Szene.\n\n"
+             "Eine Positions-Szene verändert nur die Motoren; Farben und Helligkeit bleiben in anderen Szenen.\n\n"
+             "<b>Aufgabe:</b> Erstelle eine Szene, die eine Pan/Tilt-Position für die Moving Heads speichert."),
+        "sceneWorkArea", Validator::SceneHeadPosition);
+    step.enter = EnterAction::SwitchPage;
+    step.enterParams.insert("page", "FunctionManager");
+    steps.append(step);
+
+    step = makeStep("combo-buttons",
+        Text("Task: build the show console",
+             "Aufgabe: Baue die Show-Konsole"),
+        Text("Go to the Virtual Console and add three buttons. Attach <b>All Dimmers On</b>, "
+             "<b>LED Colour Mix</b> and <b>Moving Head Position</b> to them.\n\n"
+             "Arrange the buttons so you can reach all three at once.\n\n"
+             "<b>Task:</b> create a button for each combination scene.",
+             "Gehe zur Virtuellen Konsole und füge drei Knöpfe hinzu. Verknüpfe sie mit <b>Alle Dimmer an</b>, "
+             "<b>LED Farbmix</b> und <b>Moving-Head-Position</b>.\n\n"
+             "Ordne die Knöpfe so an, dass du alle drei gleichzeitig erreichen kannst.\n\n"
+             "<b>Aufgabe:</b> Erstelle für jede Kombinationsszene einen Knopf."),
+        "vcWorkArea", Validator::ComboSceneButtons);
+    step.enter = EnterAction::SwitchPage;
+    step.enterParams.insert("page", "VirtualConsole");
+    steps.append(step);
+
+    step = makeStep("combo-play",
+        Text("Task: run the complete show",
+             "Aufgabe: Spiele die komplette Show"),
+        Text("Switch to <b>Operate</b> mode and start all three combination scenes. "
+             "Dimmers, LED colours and moving-head positions should now work together.\n\n"
+             "Then toggle <b>Blackout</b> on and off and finish with <b>Stop All</b>. "
+             "Everything must stop and the stage should return to normal output.\n\n"
+             "<b>Task:</b> start all scenes, use Blackout and stop the show.",
+             "Wechsle in den <b>Bedienungsmodus</b> und starte alle drei Kombinationsszenen. "
+             "Dimmer, LED-Farben und Moving-Head-Positionen sollten jetzt zusammenwirken.\n\n"
+             "Schalte dann <b>Blackout</b> ein und wieder aus und beende die Show mit <b>Alle stoppen</b>. "
+             "Alles muss stoppen und die Bühne sollte wieder normal ausgegeben werden.\n\n"
+             "<b>Aufgabe:</b> Starte alle Szenen, nutze Blackout und stoppe die Show."),
+        "vcButtonsCombo", Validator::ComboPlayback);
+    step.params.insert("scenes", "dimmers,ledmix,heads");
+    step.enter = EnterAction::SwitchPage;
+    step.enterParams.insert("page", "VirtualConsole");
+    steps.append(step);
+
+    step = makeStep("chapter2-save",
+        Text("Save your show",
+             "Speichere deine Show"),
+        Text("You have built scenes, buttons and a complete little show. Save the project now "
+             "so the next chapter starts with everything in place.\n\n"
+             "<b>Task:</b> click <b>Save</b> (or press Ctrl+S).",
+             "Du hast Szenen, Knöpfe und eine kleine komplette Show gebaut. Speichere das Projekt jetzt, "
+             "damit das nächste Kapitel mit allem bereitsteht.\n\n"
+             "<b>Aufgabe:</b> Klicke auf <b>Speichern</b> (oder drücke Strg+S)."),
+        "saveAction", Validator::ProjectSaved);
+    steps.append(step);
+
+    step = makeStep("chapter2-complete",
+        Text("Chapter 2 complete!",
+             "Kapitel 2 geschafft!"),
+        Text("Excellent work! You can now store lighting looks in scenes, put them on the Virtual Console "
+             "and run a small show with colour, dimmers and moving heads.\n\n"
+             "<b>Chapter 3</b> is short: it shows you how to connect a real DMX interface and send this show to real lamps.\n\n"
+             "Remember to save before you continue. See you in chapter 3!",
+             "Ausgezeichnet! Du kannst jetzt Lichtzustände in Szenen speichern, sie auf der Virtuellen Konsole "
+             "ablegen und eine kleine Show mit Farben, Dimmern und Moving Heads abspielen.\n\n"
+             "<b>Kapitel 3</b> ist kurz: Es zeigt dir, wie du ein echtes DMX-Interface anschließt und diese Show an echte Lampen sendest.\n\n"
+             "Denk daran zu speichern, bevor du weitermachst. Bis Kapitel 3!"),
+        "");
+    step.completion = true;
+    steps.append(step);
+
+    return steps;
+}
+
 } // namespace
 
 namespace TutorialContent
@@ -761,7 +1155,8 @@ QList<Tutorial::Chapter> chapters()
                           "Kapitel 2 — Programmiere deine erste Lightshow");
     chapter2.subtitle = Text("Scenes, colours, the Virtual Console and a complete combination task.",
                              "Szenen, Farben, die Virtuelle Konsole und eine große Kombinationsaufgabe.");
-    chapter2.implemented = false;
+    chapter2.steps = chapter2Steps();
+    chapter2.implemented = true;
     list.append(chapter2);
 
     Tutorial::Chapter chapter3;

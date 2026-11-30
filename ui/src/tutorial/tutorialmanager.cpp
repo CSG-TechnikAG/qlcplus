@@ -18,6 +18,7 @@
 #include <QTimer>
 #include <QToolBar>
 #include <QDebug>
+#include <QRandomGenerator>
 
 #include "tutorialmanager.h"
 #include "tutorialcontent.h"
@@ -30,6 +31,7 @@
 #include "mainshell.h"
 #include "fixture.h"
 #include "fixturemanager.h"
+#include "functionmanager.h"
 #include "fixtureconsole.h"
 #include "consolechannel.h"
 #include "simpledesk.h"
@@ -44,6 +46,15 @@
 #include "mastertimer.h"
 #include "qlcfixturedef.h"
 #include "qlcchannel.h"
+#include "scene.h"
+#include "scenevalue.h"
+#include "function.h"
+#include "virtualconsole.h"
+#include "vcbutton.h"
+#include "vcframe.h"
+#include "mastertimer.h"
+#include "inputoutputmap.h"
+#include "sceneeditor.h"
 #include "appicons.h"
 
 using namespace Tutorial;
@@ -172,6 +183,13 @@ TutorialManager::TutorialManager(App *app, Doc *doc, MainShell *shell, QObject *
     , m_fixtureDeletionWarned(false)
     , m_deletionBlockActive(false)
     , m_suppressDeletionWarning(false)
+    , m_repairingState(false)
+    , m_playbackActiveSeen(false)
+    , m_playbackStoppedSeen(false)
+    , m_blackoutOnSeen(false)
+    , m_blackoutOffSeen(false)
+    , m_stopAllClicked(false)
+    , m_anySceneRunningSeen(false)
 {
     m_workspacePath = tutorialWorkspacePath();
     if (m_progress.load() == false)
@@ -212,7 +230,20 @@ TutorialManager::TutorialManager(App *app, Doc *doc, MainShell *shell, QObject *
         connect(m_doc, &Doc::cleared, this, [this]()
         {
             m_suppressDeletionWarning = false;
+            m_runningSceneIds.clear();
         });
+        if (m_doc->masterTimer() != NULL)
+        {
+            connect(m_doc->masterTimer(), &MasterTimer::functionStarted,
+                    this, &TutorialManager::slotFunctionStarted);
+            connect(m_doc->masterTimer(), &MasterTimer::functionStopped,
+                    this, &TutorialManager::slotFunctionStopped);
+        }
+        if (m_doc->inputOutputMap() != NULL)
+        {
+            connect(m_doc->inputOutputMap(), &InputOutputMap::blackoutChanged,
+                    this, &TutorialManager::slotBlackoutChanged);
+        }
     }
 
     if (m_doc != NULL)
@@ -372,6 +403,743 @@ QString TutorialManager::placeholderText(const QString &text) const
 }
 
 /* ------------------------------------------------------------------ */
+/* Chapter 2 helpers: scenes, Virtual Console and state repair        */
+/* ------------------------------------------------------------------ */
+
+QList<Fixture *> TutorialManager::fixturesOfKind(FixtureKind kind) const
+{
+    QList<Fixture *> result;
+    if (m_doc == NULL)
+        return result;
+
+    for (Fixture *fixture : m_doc->fixtures())
+    {
+        if (TutorialUtils::fixtureMatchesKind(fixture, kind) == true)
+            result << fixture;
+    }
+    return result;
+}
+
+QList<Fixture *> TutorialManager::slotFixtures(FixtureKind kind) const
+{
+    QList<Fixture *> result;
+    if (m_doc == NULL)
+        return result;
+
+    const QStringList names = TutorialUtils::fixtureSlotNames(kind);
+    for (const QString &name : names)
+    {
+        for (Fixture *fixture : m_doc->fixtures())
+        {
+            if (fixture->name().compare(name, Qt::CaseInsensitive) == 0)
+            {
+                result << fixture;
+                break;
+            }
+        }
+    }
+    return result;
+}
+
+QList<Fixture *> TutorialManager::leftLeds() const
+{
+    const QList<Fixture *> leds = slotFixtures(FixtureKind::LED);
+    return leds.mid(0, qMin(3, leds.count()));
+}
+
+QList<Fixture *> TutorialManager::rightLeds() const
+{
+    const QList<Fixture *> leds = slotFixtures(FixtureKind::LED);
+    return leds.mid(3);
+}
+
+QList<Scene *> TutorialManager::scenes() const
+{
+    QList<Scene *> result;
+    if (m_doc == NULL)
+        return result;
+
+    for (Function *function : m_doc->functionsByType(Function::SceneType))
+    {
+        Scene *scene = qobject_cast<Scene *>(function);
+        if (scene != NULL)
+            result << scene;
+    }
+    return result;
+}
+
+static bool sceneSetsSideOnly(const Scene *scene, const QList<Fixture *> &side,
+                              const QList<Fixture *> &otherSide, const QColor &colour)
+{
+    if (TutorialUtils::sceneHasColour(scene, side, colour) == false)
+        return false;
+
+    for (Fixture *fixture : otherSide)
+    {
+        QColor other;
+        if (TutorialUtils::sceneFixtureColour(scene, fixture, other) == true)
+        {
+            if (other.red() != 0 || other.green() != 0 || other.blue() != 0)
+                return false;
+        }
+        const int intensity = TutorialUtils::intensityChannel(fixture);
+        if (intensity >= 0 &&
+            TutorialUtils::sceneValue(scene, fixture->id(), intensity) > 0)
+            return false;
+    }
+    return true;
+}
+
+Scene *TutorialManager::findScene(const std::function<bool(Scene *)> &predicate) const
+{
+    if (!predicate)
+        return NULL;
+
+    const QList<Scene *> list = scenes();
+    for (Scene *scene : list)
+    {
+        if (predicate(scene) == true)
+            return scene;
+    }
+    return NULL;
+}
+
+static bool sceneOnlyAffects(const Scene *scene, const QList<Fixture *> &allowed)
+{
+    QSet<quint32> ids;
+    for (Fixture *fixture : allowed)
+        ids.insert(fixture->id());
+
+    for (const SceneValue &value : scene->values())
+    {
+        if (value.value != 0 && ids.contains(value.fxi) == false)
+            return false;
+    }
+    return true;
+}
+
+Scene *TutorialManager::sceneForKey(const QString &key) const
+{
+    if (key == QStringLiteral("blue"))
+    {
+        const QList<Fixture *> leds = slotFixtures(FixtureKind::LED);
+        return findScene([&leds](Scene *scene) {
+            return sceneOnlyAffects(scene, leds)
+                && TutorialUtils::sceneHasColour(scene, leds, QColor(0, 0, 255));
+        });
+    }
+    if (key == QStringLiteral("left"))
+    {
+        return findScene([this](Scene *scene) {
+            const QList<Fixture *> side = leftLeds();
+            return sceneOnlyAffects(scene, side)
+                && sceneSetsSideOnly(scene, side, rightLeds(), QColor(255, 0, 0));
+        });
+    }
+    if (key == QStringLiteral("right"))
+    {
+        return findScene([this](Scene *scene) {
+            const QList<Fixture *> side = rightLeds();
+            return sceneOnlyAffects(scene, side)
+                && sceneSetsSideOnly(scene, side, leftLeds(), QColor(0, 255, 0));
+        });
+    }
+    if (key == QStringLiteral("dimmers"))
+    {
+        const QList<Fixture *> dimmers = fixturesOfKind(FixtureKind::Dimmer);
+        return findScene([&dimmers](Scene *scene) {
+            return TutorialUtils::sceneDimmersOn(scene, dimmers);
+        });
+    }
+    if (key == QStringLiteral("ledmix"))
+    {
+        const QList<Fixture *> leds = fixturesOfKind(FixtureKind::LED);
+        return findScene([&leds](Scene *scene) {
+            return TutorialUtils::sceneHasColourVariation(scene, leds);
+        });
+    }
+    if (key == QStringLiteral("heads"))
+    {
+        const QList<Fixture *> heads = fixturesOfKind(FixtureKind::MovingHead);
+        return findScene([&heads](Scene *scene) {
+            return TutorialUtils::sceneHasHeadPosition(scene, heads);
+        });
+    }
+    return NULL;
+}
+
+Scene *TutorialManager::sceneForStep(const Tutorial::Step *step) const
+{
+    if (step == NULL)
+        return NULL;
+    const QString key = step->params.value("scene").toString();
+    if (key.isEmpty() == false)
+        return sceneForKey(key);
+    return NULL;
+}
+
+QStringList TutorialManager::sceneKeysForStep(const Tutorial::Step *step) const
+{
+    QStringList keys;
+    if (step == NULL)
+        return keys;
+    const QString raw = step->params.value("scenes").toString();
+    for (const QString &part : raw.split(QLatin1Char(','), Qt::SkipEmptyParts))
+        keys << part.trimmed();
+    return keys;
+}
+
+static void setSceneColour(Scene *scene, Fixture *fixture, const QColor &colour)
+{
+    if (scene == NULL || fixture == NULL)
+        return;
+
+    const QStringList roles = QStringList() << QStringLiteral("red")
+                                            << QStringLiteral("green")
+                                            << QStringLiteral("blue")
+                                            << QStringLiteral("white")
+                                            << QStringLiteral("amber")
+                                            << QStringLiteral("uv");
+    const int values[] = { colour.red(), colour.green(), colour.blue(), 0, 0, 0 };
+    for (int i = 0; i < roles.count(); ++i)
+    {
+        const int channel = TutorialUtils::colourChannel(fixture, roles.at(i));
+        if (channel >= 0)
+            scene->setValue(fixture->id(), quint32(channel), uchar(values[i]));
+    }
+
+    const int intensity = TutorialUtils::intensityChannel(fixture);
+    if (intensity >= 0)
+        scene->setValue(fixture->id(), quint32(intensity), uchar(255));
+}
+
+Scene *TutorialManager::createSceneForKey(const QString &key, bool *changed)
+{
+    if (m_doc == NULL)
+        return NULL;
+
+    Scene *scene = new Scene(m_doc);
+    QString name;
+    if (key == QStringLiteral("blue"))
+    {
+        name = ui(QStringLiteral("All LEDs Blue"), QStringLiteral("Alle LEDs Blau"));
+        for (Fixture *fixture : slotFixtures(FixtureKind::LED))
+            setSceneColour(scene, fixture, QColor(0, 0, 255));
+    }
+    else if (key == QStringLiteral("left"))
+    {
+        name = ui(QStringLiteral("Left LEDs Red"), QStringLiteral("Linke LEDs Rot"));
+        for (Fixture *fixture : leftLeds())
+            setSceneColour(scene, fixture, QColor(255, 0, 0));
+    }
+    else if (key == QStringLiteral("right"))
+    {
+        name = ui(QStringLiteral("Right LEDs Green"), QStringLiteral("Rechte LEDs Grün"));
+        for (Fixture *fixture : rightLeds())
+            setSceneColour(scene, fixture, QColor(0, 255, 0));
+    }
+    else if (key == QStringLiteral("dimmers"))
+    {
+        name = ui(QStringLiteral("All Dimmers On"), QStringLiteral("Alle Dimmer an"));
+        for (Fixture *fixture : fixturesOfKind(FixtureKind::Dimmer))
+        {
+            const int channel = TutorialUtils::intensityChannel(fixture);
+            if (channel >= 0)
+                scene->setValue(fixture->id(), quint32(channel), uchar(255));
+        }
+    }
+    else if (key == QStringLiteral("ledmix"))
+    {
+        name = ui(QStringLiteral("LED Colour Mix"), QStringLiteral("LED Farbmix"));
+        const QList<Fixture *> leds = fixturesOfKind(FixtureKind::LED);
+        for (int i = 0; i < leds.count(); ++i)
+            setSceneColour(scene, leds.at(i), (i % 2 == 0) ? QColor(255, 0, 0)
+                                                           : QColor(0, 0, 255));
+    }
+    else if (key == QStringLiteral("heads"))
+    {
+        name = ui(QStringLiteral("Moving Head Position"), QStringLiteral("Moving-Head-Position"));
+        for (Fixture *fixture : fixturesOfKind(FixtureKind::MovingHead))
+        {
+            const QPair<int, int> channels = TutorialUtils::panTiltChannels(fixture);
+            if (channels.first >= 0)
+                scene->setValue(fixture->id(), quint32(channels.first), uchar(96));
+            if (channels.second >= 0)
+                scene->setValue(fixture->id(), quint32(channels.second), uchar(160));
+        }
+    }
+    else
+    {
+        delete scene;
+        return NULL;
+    }
+
+    scene->setName(name);
+    if (m_doc->addFunction(scene) == false)
+    {
+        delete scene;
+        return NULL;
+    }
+
+    if (changed != NULL)
+        *changed = true;
+    return scene;
+}
+
+VCButton *TutorialManager::findButtonForFunction(quint32 functionId) const
+{
+    VirtualConsole *vc = VirtualConsole::instance();
+    if (vc == NULL || vc->contents() == NULL || functionId == Function::invalidId())
+        return NULL;
+
+    for (VCButton *button : vc->contents()->findChildren<VCButton *>())
+    {
+        if (button->function() == functionId && button->action() == VCButton::Toggle)
+            return button;
+    }
+    return NULL;
+}
+
+VCButton *TutorialManager::findControlButton(int action) const
+{
+    VirtualConsole *vc = VirtualConsole::instance();
+    if (vc == NULL || vc->contents() == NULL)
+        return NULL;
+
+    for (VCButton *button : vc->contents()->findChildren<VCButton *>())
+    {
+        if (int(button->action()) == action)
+            return button;
+    }
+    return NULL;
+}
+
+static QPoint nextButtonPosition(VirtualConsole *vc, VCButton *ignore)
+{
+    QPoint pos(20, 20);
+    if (vc == NULL || vc->contents() == NULL)
+        return pos;
+
+    int count = 0;
+    for (VCButton *button : vc->contents()->findChildren<VCButton *>())
+    {
+        if (button != ignore)
+            count++;
+    }
+
+    /* Leave enough room for a readable caption and avoid stacking new
+     * tutorial buttons on top of each other. */
+    pos.setX(20 + (count % 7) * 150);
+    pos.setY(20 + (count / 7) * 70);
+    return pos;
+}
+
+VCButton *TutorialManager::createButtonForFunction(quint32 functionId,
+                                                   const QString &caption,
+                                                   bool *changed)
+{
+    VirtualConsole *vc = VirtualConsole::instance();
+    if (vc == NULL || vc->contents() == NULL || functionId == Function::invalidId())
+        return NULL;
+
+    VCButton *button = new VCButton(vc->contents(), m_doc);
+    vc->setupWidget(button, vc->contents());
+    button->setFunction(functionId);
+    button->setCaption(caption);
+    button->resize(QSize(140, 56));
+    button->move(nextButtonPosition(vc, button));
+    button->show();
+
+    if (changed != NULL)
+        *changed = true;
+    return button;
+}
+
+VCButton *TutorialManager::createControlButton(int action, const QString &caption,
+                                                bool *changed)
+{
+    VirtualConsole *vc = VirtualConsole::instance();
+    if (vc == NULL || vc->contents() == NULL)
+        return NULL;
+
+    VCButton *button = new VCButton(vc->contents(), m_doc);
+    vc->setupWidget(button, vc->contents());
+    button->setAction(VCButton::Action(action));
+    button->setCaption(caption);
+    button->resize(QSize(140, 56));
+    button->move(nextButtonPosition(vc, button));
+    button->show();
+
+    if (changed != NULL)
+        *changed = true;
+    return button;
+}
+
+void TutorialManager::watchVirtualConsoleButtons()
+{
+    VirtualConsole *vc = VirtualConsole::instance();
+    if (vc == NULL || vc->contents() == NULL)
+        return;
+
+    for (VCButton *button : vc->contents()->findChildren<VCButton *>())
+    {
+        if (m_watchedButtons.contains(button))
+            continue;
+        m_watchedButtons.insert(button);
+        connect(button, &QObject::destroyed, this, [this, button]()
+        {
+            m_watchedButtons.remove(button);
+        });
+        connect(button, &VCButton::triggered, this, [this, button]()
+        {
+            if (m_active == false)
+                return;
+
+            Step *step = currentStep();
+            if (step == NULL)
+                return;
+
+            if (button->action() == VCButton::StopAll &&
+                (step->validator == Validator::VCControlTested ||
+                 step->validator == Validator::ComboPlayback))
+            {
+                m_stopAllClicked = true;
+            }
+            updateOverlay();
+        });
+    }
+}
+
+void TutorialManager::ensureKindCount(FixtureKind kind, int count, bool *changed)
+{
+    if (m_doc == NULL || count <= 0)
+        return;
+
+    normalizeTutorialFixtures();
+    int existing = countFixtures(kind);
+    if (existing >= count)
+        return;
+
+    const QStringList names = TutorialUtils::fixtureSlotNames(kind);
+    for (int i = existing; i < count && i < names.count(); ++i)
+    {
+        QString error;
+        Fixture *fixture = TutorialFixtureFactory::addFixture(
+                    m_doc, kind, names.at(i), &error);
+        if (fixture != NULL)
+        {
+            placeFixture(fixture);
+            if (changed != NULL)
+                *changed = true;
+        }
+    }
+}
+
+void TutorialManager::ensureComboFixtures(bool *changed)
+{
+    if (m_doc == NULL)
+        return;
+
+    struct ComboKind { FixtureKind kind; const char *label; int count; };
+    const ComboKind kinds[] = {
+        { FixtureKind::Dimmer, "Dimmer", 2 },
+        { FixtureKind::LED, "LED", 2 },
+        { FixtureKind::MovingHead, "Head", 2 }
+    };
+
+    for (const ComboKind &combo : kinds)
+    {
+        int existing = 0;
+        for (Fixture *fixture : fixturesOfKind(combo.kind))
+        {
+            if (fixture->name().startsWith(QStringLiteral("Combo "), Qt::CaseInsensitive))
+                existing++;
+        }
+
+        while (existing < combo.count)
+        {
+            QString name;
+            do
+            {
+                name = QStringLiteral("Combo %1 %2")
+                        .arg(QString::fromLatin1(combo.label))
+                        .arg(QRandomGenerator::global()->bounded(1000, 9999));
+            } while (slotNameUsed(name) == true);
+
+            QString error;
+            Fixture *fixture = TutorialFixtureFactory::addFixture(
+                        m_doc, combo.kind, name, &error);
+            if (fixture == NULL)
+                break;
+            existing++;
+            if (changed != NULL)
+                *changed = true;
+        }
+    }
+
+    layoutCombinationFixtures();
+}
+
+void TutorialManager::layoutCombinationFixtures()
+{
+    if (m_doc == NULL)
+        return;
+
+    MonitorProperties *props = m_doc->monitorProperties();
+    if (props == NULL)
+        return;
+
+    StageGeometry *stage = StageGeometry::instance();
+    StageGeom::Room room(0.0, 10.0, 0.0, 8.0, -0.5, 6.0);
+    double stageWidth = 8.0;
+    double stageDepth = 4.0;
+    if (stage != NULL)
+    {
+        room = stage->room();
+        stageWidth = stage->stageWidth();
+        stageDepth = stage->stageDepth();
+    }
+
+    int dimmerIndex = 0;
+    int ledIndex = 0;
+    int headIndex = 0;
+    const double frontTrussY = stageDepth - 0.15;
+
+    for (Fixture *fixture : m_doc->fixtures())
+    {
+        if (fixture->name().startsWith(QStringLiteral("Combo "), Qt::CaseInsensitive) == false)
+            continue;
+
+        double worldX = stageWidth * 0.5;
+        double worldY = frontTrussY;
+        double yaw = 180.0;
+        double pitch = -45.0;
+        double height = 3.55;
+
+        if (TutorialUtils::fixtureMatchesKind(fixture, FixtureKind::LED) == true)
+        {
+            worldX = stageWidth * (0.3 + 0.1 * ledIndex);
+            worldY = stageDepth * 0.5;
+            yaw = 270.0;
+            pitch = -90.0;
+            ledIndex++;
+        }
+        else if (TutorialUtils::fixtureMatchesKind(fixture, FixtureKind::MovingHead) == true)
+        {
+            worldX = stageWidth * (0.3 + 0.1 * headIndex);
+            worldY = frontTrussY;
+            yaw = 180.0;
+            pitch = 0.0;
+            headIndex++;
+        }
+        else
+        {
+            worldX = stageWidth * (0.3 + 0.1 * dimmerIndex);
+            worldY = frontTrussY;
+            dimmerIndex++;
+        }
+
+        const double monitorX = (worldX - room.minX()) * 1000.0;
+        const double monitorY = (room.maxY() - worldY) * 1000.0;
+        props->setFixturePosition(fixture->id(), 0, 0, QVector3D(monitorX, monitorY, 0));
+
+        auto applyTransform = [&](FixtureScene *scene)
+        {
+            if (scene == NULL)
+                return;
+            scene->setHeight(fixture->id(), height);
+            scene->setOrientation(fixture->id(), yaw, pitch);
+        };
+        if (Preview3D::instance() != NULL)
+            applyTransform(Preview3D::instance()->fixtureScene());
+        if (m_3dPanel != NULL)
+            applyTransform(m_3dPanel->fixtureScene());
+    }
+}
+
+bool TutorialManager::addCombinationFixtures()
+{
+    bool changed = false;
+    m_repairingState = true;
+    ensureComboFixtures(&changed);
+    m_repairingState = false;
+
+    m_manualActionDone = changed;
+    if (changed == false && m_shell != NULL)
+    {
+        m_shell->showToast(ui(QStringLiteral("The combination lamps are already present."),
+                              QStringLiteral("Die Kombinationslampen sind bereits vorhanden.")));
+    }
+
+    if (changed == true)
+    {
+        normalizeTutorialFixtures();
+        captureFixtureNames();
+        saveTutorialWorkspace(true);
+        saveProgress();
+    }
+    updateOverlay(true);
+    return changed;
+}
+
+void TutorialManager::ensureTutorialState()
+{
+    if (m_active == false || m_doc == NULL || m_repairingState == true)
+        return;
+
+    m_repairingState = true;
+    bool changed = false;
+
+    const TutorialChapterProgress chapter1 = m_progress.chapter(QStringLiteral("chapter1"));
+    const TutorialChapterProgress chapter2 = m_progress.chapter(QStringLiteral("chapter2"));
+    const QString currentId = currentChapterId();
+
+    if (currentId == QStringLiteral("chapter2"))
+    {
+        /* Chapter 2 assumes the complete chapter 1 stage. Restore it on a
+         * different computer or after an accidental deletion. */
+        ensureKindCount(FixtureKind::Dimmer, 3, &changed);
+        ensureKindCount(FixtureKind::LED, 6, &changed);
+        ensureKindCount(FixtureKind::MovingHead, 2, &changed);
+    }
+    else if (currentId == QStringLiteral("chapter1"))
+    {
+        if (chapter1.completedSteps.contains(QStringLiteral("add-dimmer")))
+            ensureKindCount(FixtureKind::Dimmer, 1, &changed);
+        if (chapter1.completedSteps.contains(QStringLiteral("add-led")))
+            ensureKindCount(FixtureKind::LED, 1, &changed);
+        if (chapter1.completedSteps.contains(QStringLiteral("add-movinghead")))
+            ensureKindCount(FixtureKind::MovingHead, 1, &changed);
+        if (chapter1.completedSteps.contains(QStringLiteral("add-more-lamps")))
+        {
+            ensureKindCount(FixtureKind::Dimmer, 3, &changed);
+            ensureKindCount(FixtureKind::LED, 6, &changed);
+            ensureKindCount(FixtureKind::MovingHead, 2, &changed);
+        }
+    }
+
+    if (chapter2.completedSteps.contains(QStringLiteral("combo-add-lamps")))
+        ensureComboFixtures(&changed);
+
+    if (currentId == QStringLiteral("chapter2"))
+    {
+        auto ensureScene = [this, &changed](const QString &key)
+        {
+            if (sceneForKey(key) == NULL)
+                createSceneForKey(key, &changed);
+        };
+        auto ensureSceneButton = [this, &changed](const QString &sceneKey)
+        {
+            Scene *scene = sceneForKey(sceneKey);
+            if (scene == NULL)
+                scene = createSceneForKey(sceneKey, &changed);
+            if (scene != NULL && findButtonForFunction(scene->id()) == NULL)
+            {
+                createButtonForFunction(scene->id(), scene->name(), &changed);
+            }
+        };
+
+        if (chapter2.completedSteps.contains(QStringLiteral("scene-blue")))
+            ensureScene(QStringLiteral("blue"));
+        if (chapter2.completedSteps.contains(QStringLiteral("scene-left-red")))
+            ensureScene(QStringLiteral("left"));
+        if (chapter2.completedSteps.contains(QStringLiteral("scene-right-green")))
+            ensureScene(QStringLiteral("right"));
+        if (chapter2.completedSteps.contains(QStringLiteral("vc-blue-button")))
+            ensureSceneButton(QStringLiteral("blue"));
+        if (chapter2.completedSteps.contains(QStringLiteral("vc-side-buttons")))
+        {
+            ensureSceneButton(QStringLiteral("left"));
+            ensureSceneButton(QStringLiteral("right"));
+        }
+        if (chapter2.completedSteps.contains(QStringLiteral("vc-special-buttons")))
+        {
+            if (findControlButton(int(VCButton::Blackout)) == NULL)
+                createControlButton(int(VCButton::Blackout), ui(QStringLiteral("Blackout"), QStringLiteral("Blackout")), &changed);
+            if (findControlButton(int(VCButton::StopAll)) == NULL)
+                createControlButton(int(VCButton::StopAll), ui(QStringLiteral("Stop All"), QStringLiteral("Alle stoppen")), &changed);
+        }
+        if (chapter2.completedSteps.contains(QStringLiteral("combo-dimmer-scene")))
+            ensureScene(QStringLiteral("dimmers"));
+        if (chapter2.completedSteps.contains(QStringLiteral("combo-led-scene")))
+            ensureScene(QStringLiteral("ledmix"));
+        if (chapter2.completedSteps.contains(QStringLiteral("combo-head-scene")))
+            ensureScene(QStringLiteral("heads"));
+        if (chapter2.completedSteps.contains(QStringLiteral("combo-buttons")))
+        {
+            ensureSceneButton(QStringLiteral("dimmers"));
+            ensureSceneButton(QStringLiteral("ledmix"));
+            ensureSceneButton(QStringLiteral("heads"));
+        }
+    }
+
+    watchVirtualConsoleButtons();
+    m_repairingState = false;
+
+    if (changed == true)
+    {
+        normalizeTutorialFixtures();
+        captureFixtureNames();
+        layoutTutorialFixtures();
+        layoutCombinationFixtures();
+        saveTutorialWorkspace(true);
+    }
+}
+
+void TutorialManager::updatePlaybackSamples()
+{
+    Step *step = currentStep();
+    if (step == NULL)
+        return;
+
+    const QStringList keys = sceneKeysForStep(step);
+    QSet<quint32> required;
+    for (const QString &key : keys)
+    {
+        Scene *scene = sceneForKey(key);
+        if (scene != NULL)
+            required.insert(scene->id());
+    }
+
+    if (required.isEmpty() == false)
+    {
+        bool allRunning = true;
+        for (quint32 id : required)
+        {
+            if (m_runningSceneIds.contains(id) == false)
+            {
+                allRunning = false;
+                break;
+            }
+        }
+
+        if (allRunning == true)
+        {
+            m_playbackActiveSeen = true;
+            m_anySceneRunningSeen = true;
+        }
+        else if (m_playbackActiveSeen == true)
+        {
+            bool anyRunning = false;
+            for (quint32 id : required)
+            {
+                if (m_runningSceneIds.contains(id) == true)
+                {
+                    anyRunning = true;
+                    break;
+                }
+            }
+            if (anyRunning == false)
+                m_playbackStoppedSeen = true;
+        }
+    }
+    else if (m_runningSceneIds.isEmpty() == false)
+    {
+        m_anySceneRunningSeen = true;
+    }
+}
+
+/* ------------------------------------------------------------------ */
 /* Start dialog and chapter lifecycle                                 */
 /* ------------------------------------------------------------------ */
 
@@ -399,6 +1167,16 @@ void TutorialManager::showStartDialog()
         card.subtitle = TutorialContent::text(chapter.subtitle);
         card.totalSteps = chapter.steps.count();
         card.completedSteps = completed;
+        card.currentStep = qBound(0, cp.currentStep, qMax(0, chapter.steps.count() - 1));
+        for (int stepIndex = 0; stepIndex < chapter.steps.count(); ++stepIndex)
+        {
+            const Tutorial::Step &step = chapter.steps.at(stepIndex);
+            TutorialStartStep entry;
+            entry.index = stepIndex;
+            entry.title = TutorialContent::text(step.title);
+            entry.completed = cp.isStepCompleted(step.id);
+            card.steps << entry;
+        }
         card.completed = cp.completed;
         card.skipped = cp.skipped;
         card.implemented = chapter.implemented;
@@ -416,13 +1194,17 @@ void TutorialManager::showStartDialog()
     m_startDialog = new TutorialStartDialog(list, m_app);
     QString selected;
     bool restart = false;
+    int selectedStep = -1;
     bool reset = false;
 
     connect(m_startDialog, &TutorialStartDialog::startRequested,
-            this, [&selected, &restart](const QString &id, bool resetChapter)
+            this, [&selected, &restart, &selectedStep](const QString &id,
+                                                       bool resetChapter,
+                                                       int stepIndex)
     {
         selected = id;
         restart = resetChapter;
+        selectedStep = stepIndex;
     });
 
     connect(m_startDialog, &TutorialStartDialog::resetProgressRequested, this, [&reset]()
@@ -453,10 +1235,10 @@ void TutorialManager::showStartDialog()
     }
 
     if (selected.isEmpty() == false)
-        startChapter(selected, restart);
+        startChapter(selected, restart, selectedStep);
 }
 
-bool TutorialManager::startChapter(const QString &chapterId, bool restart)
+bool TutorialManager::startChapter(const QString &chapterId, bool restart, int stepIndex)
 {
     const int index = TutorialContent::indexOfChapter(chapterId);
     if (index < 0 || index >= m_chapters.count())
@@ -485,6 +1267,20 @@ bool TutorialManager::startChapter(const QString &chapterId, bool restart)
     const Tutorial::Chapter &chapter = m_chapters.at(index);
     const TutorialChapterProgress cp = m_progress.chapter(chapterId);
     m_stepIndex = restart ? 0 : qBound(0, cp.currentStep, qMax(0, chapter.steps.count() - 1));
+    if (stepIndex >= 0)
+        m_stepIndex = qBound(0, stepIndex, qMax(0, chapter.steps.count() - 1));
+    /* Starting at a later step means the previous steps are considered done.
+     * Their saved artifacts are restored below, which is what makes it
+     * possible to continue a tutorial on a different computer. */
+    TutorialChapterProgress effective = m_progress.chapter(chapterId);
+    for (int i = 0; i < m_stepIndex && i < chapter.steps.count(); ++i)
+        effective.markStepCompleted(chapter.steps.at(i).id);
+    effective.currentStep = m_stepIndex;
+    m_progress.setChapter(chapterId, effective);
+    m_progress.setLastPosition(chapterId, m_stepIndex);
+    m_progress.save();
+    m_revisit = (m_stepIndex < chapter.steps.count()
+                 && effective.isStepCompleted(chapter.steps.at(m_stepIndex).id));
 
     m_operateVisited = false;
     m_projectSaved = false;
@@ -492,6 +1288,12 @@ bool TutorialManager::startChapter(const QString &chapterId, bool restart)
     m_manualActionDone = false;
     m_ledColourStates.clear();
     m_movingHeadStates.clear();
+    m_playbackActiveSeen = false;
+    m_playbackStoppedSeen = false;
+    m_blackoutOnSeen = false;
+    m_blackoutOffSeen = false;
+    m_stopAllClicked = false;
+    m_anySceneRunningSeen = false;
     m_overlayShownForStep = false;
     m_overlayStatus.clear();
     m_overlayTargets.clear();
@@ -499,15 +1301,15 @@ bool TutorialManager::startChapter(const QString &chapterId, bool restart)
     m_tutorialFixtures.clear();
     m_fixtureNames.clear();
 
-    if (m_stepIndex < chapter.steps.count() && cp.isStepCompleted(chapter.steps.at(m_stepIndex).id) == true)
-        m_revisit = true;
-
     if (m_3dPanel != NULL)
         m_3dPanel->setCameraExplored(false);
 
+    ensureTutorialState();
     normalizeTutorialFixtures();
     captureFixtureNames();
     layoutTutorialFixtures();
+    layoutCombinationFixtures();
+    watchVirtualConsoleButtons();
 
     /* Restore the mode the user was working in. The explicit mode-switch
      * steps tell us whether the next steps belong to Design or Operate. */
@@ -520,8 +1322,30 @@ bool TutorialManager::startChapter(const QString &chapterId, bool restart)
         else if (validator == Validator::ModeDesign)
             restoredMode = Doc::Design;
     }
+
+    if (m_stepIndex < chapter.steps.count())
+    {
+        const Validator current = chapter.steps.at(m_stepIndex).validator;
+        if (current == Validator::VCPlayback ||
+            current == Validator::VCControlTested ||
+            current == Validator::ComboPlayback)
+            restoredMode = Doc::Operate;
+        else if (current == Validator::SceneLedsBlue ||
+                 current == Validator::SceneSideColour ||
+                 current == Validator::SceneDimmersOn ||
+                 current == Validator::SceneLedVariation ||
+                 current == Validator::SceneHeadPosition ||
+                 current == Validator::VCButtonForScene ||
+                 current == Validator::VCControlButtons ||
+                 current == Validator::ComboFixturesAdded ||
+                 current == Validator::ComboSceneButtons)
+            restoredMode = Doc::Design;
+    }
+
     if (m_doc != NULL)
         m_doc->setMode(restoredMode);
+
+    saveTutorialWorkspace(true);
 
     m_pollTimer->start();
     enterStep();
@@ -788,6 +1612,13 @@ void TutorialManager::enterStep()
     m_invalidFixtureMessage.clear();
     m_stepStartValues.clear();
 
+    m_playbackActiveSeen = false;
+    m_playbackStoppedSeen = false;
+    m_blackoutOnSeen = false;
+    m_blackoutOffSeen = false;
+    m_stopAllClicked = false;
+    m_anySceneRunningSeen = false;
+
     m_fixtureBaseline.clear();
 
     if (step->validator == Validator::ModeOperateThenDesign)
@@ -1008,9 +1839,15 @@ void TutorialManager::finishChapter(bool skipped)
         if (skipped == true)
             m_shell->showToast(ui(QStringLiteral("Chapter skipped. You can restart it any time from the Tutorial menu."),
                                    QStringLiteral("Kapitel übersprungen. Du kannst es jederzeit über das Tutorial-Menü neu starten.")));
-        else
+        else if (id == QStringLiteral("chapter1"))
             m_shell->showToast(ui(QStringLiteral("Chapter 1 complete — well done! Chapter 2 is waiting for you."),
                                    QStringLiteral("Kapitel 1 geschafft — super! Kapitel 2 wartet auf dich.")));
+        else if (id == QStringLiteral("chapter2"))
+            m_shell->showToast(ui(QStringLiteral("Chapter 2 complete — excellent! Chapter 3 is waiting for you."),
+                                   QStringLiteral("Kapitel 2 geschafft — ausgezeichnet! Kapitel 3 wartet auf dich.")));
+        else
+            m_shell->showToast(ui(QStringLiteral("Chapter complete — well done!"),
+                                   QStringLiteral("Kapitel geschafft — super!")));
     }
 
     /* When a chapter is completed, open the level overview so the user can
@@ -1026,13 +1863,11 @@ bool TutorialManager::fixtureDeletionAllowed(quint32 id)
     if (m_active == false || m_suppressDeletionWarning == true)
         return true;
 
-    /* The first deletion attempt is stopped so the tutorial stage stays
-     * intact. The warning explains why; a second attempt is allowed. */
+    /* Never let an accidental deletion damage a running tutorial. The
+     * manager repairs scenes and buttons, but removing a fixture would also
+     * remove its stored scene values and its 3D placement. */
     if (m_deletionBlockActive == true)
         return false;
-
-    if (m_fixtureDeletionWarned == true)
-        return true;
 
     m_fixtureDeletionWarned = true;
     m_deletionBlockActive = true;
@@ -1061,8 +1896,8 @@ void TutorialManager::showFixtureDeletionWarning()
                 ? QStringLiteral("Das ist nicht Teil des Tutorials. Das Löschen von Geräten ist später eine mächtige Aktion — sei dabei sehr vorsichtig.")
                 : QStringLiteral("This is not part of the tutorial. Deleting fixtures is a powerful action later — please be very careful."))
         .arg(german
-                ? QStringLiteral("QLC+ hat diesen ersten Versuch gestoppt. Das Gerät ist noch da. Beim nächsten Versuch wird es gelöscht und das Tutorial kann dadurch unlösbar werden.")
-                : QStringLiteral("QLC+ stopped this first attempt. The fixture is still there. If you try again it will be deleted, and the tutorial may become impossible to complete."))
+                ? QStringLiteral("QLC+ hat das Löschen gestoppt. Das Gerät gehört zur Tutorial-Bühne und wird für die Aufgaben benötigt. Das Tutorial kann fehlende Geräte wiederherstellen, aber Deine Szenen und Positionen würden dadurch durcheinander geraten.")
+                : QStringLiteral("QLC+ stopped the deletion. This fixture belongs to the tutorial stage and is needed for the tasks. The tutorial can restore missing fixtures, but your scenes and positions would get mixed up."))
         .arg(german
                 ? QStringLiteral("Fahre am besten ohne Löschen fort.")
                 : QStringLiteral("It is best to continue without deleting anything.")));
@@ -1194,6 +2029,79 @@ bool TutorialManager::validatorSatisfied()
     case Validator::ManualAction:
         return m_manualActionDone;
 
+    case Validator::SceneLedsBlue:
+        return sceneForKey(QStringLiteral("blue")) != NULL;
+
+    case Validator::SceneSideColour:
+    {
+        const QString side = step->params.value("side").toString();
+        return sceneForKey(side == QStringLiteral("right")
+                           ? QStringLiteral("right") : QStringLiteral("left")) != NULL;
+    }
+
+    case Validator::SceneDimmersOn:
+        return sceneForKey(QStringLiteral("dimmers")) != NULL;
+
+    case Validator::SceneLedVariation:
+        return sceneForKey(QStringLiteral("ledmix")) != NULL;
+
+    case Validator::SceneHeadPosition:
+        return sceneForKey(QStringLiteral("heads")) != NULL;
+
+    case Validator::VCButtonForScene:
+    {
+        const QStringList keys = sceneKeysForStep(step);
+        if (keys.isEmpty())
+            return false;
+        for (const QString &key : keys)
+        {
+            Scene *scene = sceneForKey(key);
+            if (scene == NULL || findButtonForFunction(scene->id()) == NULL)
+                return false;
+        }
+        return true;
+    }
+
+    case Validator::VCPlayback:
+        return m_playbackActiveSeen && m_playbackStoppedSeen;
+
+    case Validator::VCControlButtons:
+        return findControlButton(int(VCButton::Blackout)) != NULL
+            && findControlButton(int(VCButton::StopAll)) != NULL;
+
+    case Validator::VCControlTested:
+        return m_blackoutOnSeen && m_blackoutOffSeen
+            && m_stopAllClicked && m_anySceneRunningSeen;
+
+    case Validator::ComboFixturesAdded:
+    {
+        int count = 0;
+        for (Fixture *fixture : m_doc->fixtures())
+        {
+            if (fixture->name().startsWith(QStringLiteral("Combo "), Qt::CaseInsensitive))
+                count++;
+        }
+        return count >= 6;
+    }
+
+    case Validator::ComboSceneButtons:
+    {
+        const QStringList keys = QStringList() << QStringLiteral("dimmers")
+                                               << QStringLiteral("ledmix")
+                                               << QStringLiteral("heads");
+        for (const QString &key : keys)
+        {
+            Scene *scene = sceneForKey(key);
+            if (scene == NULL || findButtonForFunction(scene->id()) == NULL)
+                return false;
+        }
+        return true;
+    }
+
+    case Validator::ComboPlayback:
+        return m_playbackActiveSeen && m_playbackStoppedSeen
+            && m_blackoutOnSeen && m_blackoutOffSeen && m_stopAllClicked;
+
     default:
         return false;
     }
@@ -1204,6 +2112,8 @@ void TutorialManager::updateRuntimeSamples()
     Step *step = currentStep();
     if (step == NULL)
         return;
+
+    updatePlaybackSamples();
 
     SimpleDesk *desk = SimpleDesk::instance();
     if (desk == NULL)
@@ -1883,6 +2793,143 @@ QString TutorialManager::statusText()
         return ui(QStringLiteral("Use the button below to continue."),
                   QStringLiteral("Nutze den Knopf unten, um fortzufahren."));
 
+    case Validator::SceneLedsBlue:
+        if (m_doc != NULL && m_doc->mode() != Doc::Design)
+            return ui(QStringLiteral("Switch to Design mode to edit scenes."),
+                      QStringLiteral("Wechsle in den Design-Modus, um Szenen zu bearbeiten."));
+        return ui(QStringLiteral("Create a scene where all six LEDs are blue and switched on."),
+                  QStringLiteral("Erstelle eine Szene, in der alle sechs LEDs blau und eingeschaltet sind."));
+
+    case Validator::SceneSideColour:
+        if (m_doc != NULL && m_doc->mode() != Doc::Design)
+            return ui(QStringLiteral("Switch to Design mode to edit scenes."),
+                      QStringLiteral("Wechsle in den Design-Modus, um Szenen zu bearbeiten."));
+        return step->params.value("side").toString() == QStringLiteral("right")
+            ? ui(QStringLiteral("Create a scene with only the right LEDs green and switched on."),
+                 QStringLiteral("Erstelle eine Szene, in der nur die rechten LEDs grün und eingeschaltet sind."))
+            : ui(QStringLiteral("Create a scene with only the left LEDs red and switched on."),
+                 QStringLiteral("Erstelle eine Szene, in der nur die linken LEDs rot und eingeschaltet sind."));
+
+    case Validator::SceneDimmersOn:
+        if (m_doc != NULL && m_doc->mode() != Doc::Design)
+            return ui(QStringLiteral("Switch to Design mode to edit scenes."),
+                      QStringLiteral("Wechsle in den Design-Modus, um Szenen zu bearbeiten."));
+        return ui(QStringLiteral("Create a scene that switches every dimmer on."),
+                  QStringLiteral("Erstelle eine Szene, die jeden Dimmer einschaltet."));
+
+    case Validator::SceneLedVariation:
+        if (m_doc != NULL && m_doc->mode() != Doc::Design)
+            return ui(QStringLiteral("Switch to Design mode to edit scenes."),
+                      QStringLiteral("Wechsle in den Design-Modus, um Szenen zu bearbeiten."));
+        return ui(QStringLiteral("Create a scene with all LEDs on and at least two different colours."),
+                  QStringLiteral("Erstelle eine Szene, in der alle LEDs an sind und mindestens zwei verschiedene Farben haben."));
+
+    case Validator::SceneHeadPosition:
+        if (m_doc != NULL && m_doc->mode() != Doc::Design)
+            return ui(QStringLiteral("Switch to Design mode to edit scenes."),
+                      QStringLiteral("Wechsle in den Design-Modus, um Szenen zu bearbeiten."));
+        return ui(QStringLiteral("Create a scene that stores pan and tilt for every moving head."),
+                  QStringLiteral("Erstelle eine Szene, die Pan und Tilt für jeden Moving Head speichert."));
+
+    case Validator::VCButtonForScene:
+    {
+        if (m_doc != NULL && m_doc->mode() != Doc::Design)
+            return ui(QStringLiteral("Switch to Design mode to place Virtual Console buttons."),
+                      QStringLiteral("Wechsle in den Design-Modus, um Knöpfe auf der Virtuellen Konsole zu platzieren."));
+        const QStringList keys = sceneKeysForStep(step);
+        int missing = 0;
+        for (const QString &key : keys)
+        {
+            Scene *scene = sceneForKey(key);
+            if (scene == NULL || findButtonForFunction(scene->id()) == NULL)
+                missing++;
+        }
+        if (missing == 0 && keys.isEmpty() == false)
+            return ui(QStringLiteral("All buttons are ready."),
+                      QStringLiteral("Alle Knöpfe sind bereit."));
+        return ui(QStringLiteral("Attach a button to each scene: %1 still missing.").arg(missing),
+                  QStringLiteral("Verknüpfe jede Szene mit einem Knopf: %1 fehlen noch.").arg(missing));
+    }
+
+    case Validator::VCPlayback:
+    {
+        if (m_doc != NULL && m_doc->mode() != Doc::Operate)
+            return ui(QStringLiteral("Switch to Operate mode to run the show."),
+                      QStringLiteral("Wechsle in den Bedienungsmodus, um die Show abzuspielen."));
+        if (m_playbackActiveSeen == true && m_playbackStoppedSeen == false)
+            return ui(QStringLiteral("Now stop the scenes again."),
+                      QStringLiteral("Stoppe die Szenen jetzt wieder."));
+        return ui(QStringLiteral("Use the buttons: start the scenes and stop them again."),
+                  QStringLiteral("Nutze die Knöpfe: Starte die Szenen und stoppe sie wieder."));
+    }
+
+    case Validator::VCControlButtons:
+        if (m_doc != NULL && m_doc->mode() != Doc::Design)
+            return ui(QStringLiteral("Switch to Design mode to create the panic buttons."),
+                      QStringLiteral("Wechsle in den Design-Modus, um die Notfallknöpfe zu erstellen."));
+        return ui(QStringLiteral("Create one Blackout button and one Stop All button."),
+                  QStringLiteral("Erstelle einen Blackout-Knopf und einen Knopf zum Stoppen aller Funktionen."));
+
+    case Validator::VCControlTested:
+        if (m_doc != NULL && m_doc->mode() != Doc::Operate)
+            return ui(QStringLiteral("Switch to Operate mode to test the panic buttons."),
+                      QStringLiteral("Wechsle in den Bedienungsmodus, um die Notfallknöpfe zu testen."));
+        if (m_anySceneRunningSeen == false)
+            return ui(QStringLiteral("Start a scene first, then stop it with Stop All."),
+                      QStringLiteral("Starte zuerst eine Szene und stoppe sie dann mit Alle stoppen."));
+        if (m_blackoutOnSeen == false)
+            return ui(QStringLiteral("Toggle Blackout on."),
+                      QStringLiteral("Schalte Blackout ein."));
+        if (m_blackoutOffSeen == false)
+            return ui(QStringLiteral("Toggle Blackout off again."),
+                      QStringLiteral("Schalte Blackout wieder aus."));
+        if (m_stopAllClicked == false)
+            return ui(QStringLiteral("Use Stop All to stop the running scene."),
+                      QStringLiteral("Nutze Alle stoppen, um die laufende Szene zu beenden."));
+        return ui(QStringLiteral("Blackout and Stop All are tested."),
+                  QStringLiteral("Blackout und Alle stoppen sind getestet."));
+
+    case Validator::ComboFixturesAdded:
+        return ui(QStringLiteral("Use the button below to add the six practice lamps."),
+                  QStringLiteral("Nutze den Knopf unten, um die sechs Übungslampen hinzuzufügen."));
+
+    case Validator::ComboSceneButtons:
+    {
+        if (m_doc != NULL && m_doc->mode() != Doc::Design)
+            return ui(QStringLiteral("Switch to Design mode to place the show buttons."),
+                      QStringLiteral("Wechsle in den Design-Modus, um die Show-Knöpfe zu platzieren."));
+        const QStringList keys = QStringList() << QStringLiteral("dimmers")
+                                               << QStringLiteral("ledmix")
+                                               << QStringLiteral("heads");
+        int missing = 0;
+        for (const QString &key : keys)
+        {
+            Scene *scene = sceneForKey(key);
+            if (scene == NULL || findButtonForFunction(scene->id()) == NULL)
+                missing++;
+        }
+        return ui(QStringLiteral("Attach all three combination scenes to buttons: %1 missing.").arg(missing),
+                  QStringLiteral("Verknüpfe alle drei Kombinationsszenen mit Knöpfen: %1 fehlen.").arg(missing));
+    }
+
+    case Validator::ComboPlayback:
+    {
+        if (m_doc != NULL && m_doc->mode() != Doc::Operate)
+            return ui(QStringLiteral("Switch to Operate mode to run the complete show."),
+                      QStringLiteral("Wechsle in den Bedienungsmodus, um die komplette Show abzuspielen."));
+        if (m_playbackActiveSeen == false)
+            return ui(QStringLiteral("Start all three combination scenes."),
+                      QStringLiteral("Starte alle drei Kombinationsszenen."));
+        if (m_blackoutOnSeen == false || m_blackoutOffSeen == false)
+            return ui(QStringLiteral("Toggle Blackout on and off again."),
+                      QStringLiteral("Schalte Blackout ein und wieder aus."));
+        if (m_stopAllClicked == false || m_playbackStoppedSeen == false)
+            return ui(QStringLiteral("Finish the show with Stop All."),
+                      QStringLiteral("Beende die Show mit Alle stoppen."));
+        return ui(QStringLiteral("The complete show has been played."),
+                  QStringLiteral("Die komplette Show wurde abgespielt."));
+    }
+
     default:
         return QString();
     }
@@ -1942,6 +2989,80 @@ QList<QWidget *> TutorialManager::resolveTargets(const QString &key)
 {
     QList<QWidget *> targets;
 
+    if (key == QStringLiteral("vcWorkArea"))
+    {
+        VirtualConsole *vc = VirtualConsole::instance();
+        if (vc != NULL)
+        {
+            QWidget *addButton = vc->addButtonWidget();
+            QWidget *properties = vc->editPropertiesWidget();
+            if (addButton != NULL)
+                targets << addButton;
+            if (properties != NULL)
+                targets << properties;
+            for (VCWidget *widget : vc->selectedWidgets())
+            {
+                if (widget != NULL)
+                    targets << widget;
+            }
+        }
+        return targets;
+    }
+
+    if (key == QStringLiteral("sceneWorkArea"))
+    {
+        FunctionManager *manager = FunctionManager::instance();
+        if (manager != NULL)
+        {
+            QWidget *addScene = manager->addSceneWidget();
+            QWidget *editor = manager->editorWidget();
+            if (addScene != NULL)
+                targets << addScene;
+            if (editor != NULL)
+                targets << editor;
+        }
+        return targets;
+    }
+
+    if (key == QStringLiteral("vcButtonsLeftRight") ||
+        key == QStringLiteral("vcControlButtons") ||
+        key == QStringLiteral("vcButtonsCombo"))
+    {
+        if (key == QStringLiteral("vcControlButtons"))
+        {
+            VCButton *blackout = findControlButton(int(VCButton::Blackout));
+            VCButton *stopAll = findControlButton(int(VCButton::StopAll));
+            if (blackout != NULL)
+                targets << blackout;
+            if (stopAll != NULL)
+                targets << stopAll;
+        }
+        else
+        {
+            const QStringList keys = (key == QStringLiteral("vcButtonsLeftRight"))
+                    ? QStringList() << QStringLiteral("left") << QStringLiteral("right")
+                    : QStringList() << QStringLiteral("dimmers") << QStringLiteral("ledmix")
+                                    << QStringLiteral("heads");
+            for (const QString &sceneKey : keys)
+            {
+                Scene *scene = sceneForKey(sceneKey);
+                if (scene == NULL)
+                    continue;
+                VCButton *button = findButtonForFunction(scene->id());
+                if (button != NULL)
+                    targets << button;
+            }
+        }
+
+        if (targets.isEmpty() == true && VirtualConsole::instance() != NULL)
+        {
+            QWidget *addButton = VirtualConsole::instance()->addButtonWidget();
+            if (addButton != NULL)
+                targets << addButton;
+        }
+        return targets;
+    }
+
     if (key == QStringLiteral("movingHeadMoveChannels"))
     {
         Fixture *fixture = trackedFixture(FixtureKind::MovingHead);
@@ -1990,6 +3111,79 @@ QWidget *TutorialManager::resolveTarget(const QString &key)
         return m_app->navigationWidget();
     if (key == "modeSwitch")
         return m_app->modeSwitchWidget();
+    if (key == "functionTree")
+    {
+        FunctionManager *manager = FunctionManager::instance();
+        return manager != NULL ? manager->functionTreeWidget() : NULL;
+    }
+    if (key == "functionAddScene")
+    {
+        FunctionManager *manager = FunctionManager::instance();
+        return manager != NULL ? manager->addSceneWidget() : NULL;
+    }
+    if (key == "sceneEditor" || key == "sceneEditorOrAdd")
+    {
+        FunctionManager *manager = FunctionManager::instance();
+        QWidget *editor = manager != NULL ? manager->editorWidget() : NULL;
+        if (editor != NULL)
+            return editor;
+        return manager != NULL ? manager->addSceneWidget() : NULL;
+    }
+    if (key == "sceneName")
+    {
+        FunctionManager *manager = FunctionManager::instance();
+        SceneEditor *editor = manager != NULL ? manager->sceneEditor() : NULL;
+        return editor != NULL ? editor->nameEditWidget() : NULL;
+    }
+    if (key == "sceneFixtureTree")
+    {
+        FunctionManager *manager = FunctionManager::instance();
+        SceneEditor *editor = manager != NULL ? manager->sceneEditor() : NULL;
+        return editor != NULL ? editor->fixtureTreeWidget() : NULL;
+    }
+    if (key == "sceneTabs")
+    {
+        FunctionManager *manager = FunctionManager::instance();
+        SceneEditor *editor = manager != NULL ? manager->sceneEditor() : NULL;
+        return editor != NULL ? editor->fixtureTabsWidget() : NULL;
+    }
+    if (key == "sceneAddFixture")
+    {
+        FunctionManager *manager = FunctionManager::instance();
+        SceneEditor *editor = manager != NULL ? manager->sceneEditor() : NULL;
+        return editor != NULL ? editor->addFixtureButtonWidget() : NULL;
+    }
+    if (key == "sceneRemoveFixture")
+    {
+        FunctionManager *manager = FunctionManager::instance();
+        SceneEditor *editor = manager != NULL ? manager->sceneEditor() : NULL;
+        return editor != NULL ? editor->removeFixtureButtonWidget() : NULL;
+    }
+    if (key == "vcAddButton")
+    {
+        VirtualConsole *vc = VirtualConsole::instance();
+        return vc != NULL ? vc->addButtonWidget() : NULL;
+    }
+    if (key == "vcProperties")
+    {
+        VirtualConsole *vc = VirtualConsole::instance();
+        return vc != NULL ? vc->editPropertiesWidget() : NULL;
+    }
+    if (key == "vcDelete")
+    {
+        VirtualConsole *vc = VirtualConsole::instance();
+        return vc != NULL ? vc->editDeleteWidget() : NULL;
+    }
+    if (key == "vcButtonBlue" || key == "vcButtonBlueOrAdd")
+    {
+        Scene *scene = sceneForKey(QStringLiteral("blue"));
+        VCButton *button = scene != NULL ? findButtonForFunction(scene->id()) : NULL;
+        if (button != NULL)
+            return button;
+        VirtualConsole *vc = VirtualConsole::instance();
+        return (key == "vcButtonBlueOrAdd" && vc != NULL)
+                ? vc->addButtonWidget() : NULL;
+    }
     if (key == "commandBar")
         return m_app->commandBar();
     if (key == "saveAction")
@@ -2283,6 +3477,7 @@ void TutorialManager::slotPoll()
     if (m_active == false)
         return;
 
+    ensureTutorialState();
     evaluateStep();
 }
 
@@ -2312,7 +3507,8 @@ void TutorialManager::slotFixtureAdded(quint32 id)
      * device is removed again so an invalid lamp never becomes part of the
      * show. */
     Step *step = currentStep();
-    if (m_active == true && step != NULL && step->validator == Validator::FixtureAdded)
+    if (m_repairingState == false && m_active == true && step != NULL
+        && step->validator == Validator::FixtureAdded)
     {
         const bool kindOk = tutorialFixture == true && fixtureKind == m_expectedKind;
         const bool nameOk = fixture->name().compare(m_expectedSlotName, Qt::CaseInsensitive) == 0;
@@ -2480,6 +3676,57 @@ void TutorialManager::slotCameraMoved()
         updateOverlay();
 }
 
+void TutorialManager::slotFunctionStarted(quint32 id)
+{
+    if (m_doc == NULL)
+        return;
+
+    Function *function = m_doc->function(id);
+    if (function == NULL || function->type() != Function::SceneType)
+        return;
+
+    m_runningSceneIds.insert(id);
+    if (m_active == true)
+    {
+        updateRuntimeSamples();
+        updateOverlay();
+    }
+}
+
+void TutorialManager::slotFunctionStopped(quint32 id)
+{
+    m_runningSceneIds.remove(id);
+    if (m_active == true)
+    {
+        updateRuntimeSamples();
+        updateOverlay();
+    }
+}
+
+void TutorialManager::slotBlackoutChanged(bool state)
+{
+    if (m_active == false)
+        return;
+
+    Step *step = currentStep();
+    if (step == NULL)
+        return;
+
+    if (step->validator == Validator::VCControlTested ||
+        step->validator == Validator::ComboPlayback)
+    {
+        if (state == true)
+        {
+            m_blackoutOnSeen = true;
+        }
+        else if (m_blackoutOnSeen == true)
+        {
+            m_blackoutOffSeen = true;
+        }
+        updateOverlay();
+    }
+}
+
 void TutorialManager::slotNextRequested()
 {
     Step *step = currentStep();
@@ -2544,6 +3791,8 @@ void TutorialManager::slotActionRequested()
 
     if (step->action == EnterAction::AddExampleFixtures)
         addExampleFixtures();
+    else if (step->action == EnterAction::AddCombinationFixtures)
+        addCombinationFixtures();
 
     updateOverlay(true);
 }

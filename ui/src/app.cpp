@@ -393,10 +393,23 @@ void App::init()
     if (qEnvironmentVariableIsSet("QLC_TUTORIAL_AUTOSTART") && m_tutorialManager != NULL)
     {
         const QString mode = qEnvironmentVariable("QLC_TUTORIAL_AUTOSTART");
-        const bool restart = (mode != QStringLiteral("resume"));
-        QTimer::singleShot(0, m_tutorialManager, [this, restart]()
+        QString chapterId = QStringLiteral("chapter1");
+        bool restart = (mode != QStringLiteral("resume"));
+        int stepIndex = -1;
+
+        /* Development helper: "chapter2:5" resumes chapter 2 at step 5. */
+        if (mode.startsWith(QStringLiteral("chapter1:")) ||
+            mode.startsWith(QStringLiteral("chapter2:")))
         {
-            m_tutorialManager->startChapter(QStringLiteral("chapter1"), restart);
+            const QStringList parts = mode.split(QLatin1Char(':'));
+            chapterId = parts.value(0, QStringLiteral("chapter1"));
+            stepIndex = parts.value(1, QStringLiteral("-1")).toInt();
+            restart = false;
+        }
+
+        QTimer::singleShot(0, m_tutorialManager, [this, chapterId, restart, stepIndex]()
+        {
+            m_tutorialManager->startChapter(chapterId, restart, stepIndex);
         });
     }
 

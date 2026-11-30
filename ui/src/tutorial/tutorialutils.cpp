@@ -10,12 +10,16 @@
 */
 
 #include <QStringList>
+#include <QSet>
+#include <QColor>
 
 #include "tutorialutils.h"
 #include "fixture.h"
 #include "qlcfixturedef.h"
 #include "qlcfixturemode.h"
 #include "qlcchannel.h"
+#include "scene.h"
+#include "scenevalue.h"
 
 namespace TutorialUtils
 {
@@ -195,6 +199,121 @@ int expectedChannels(FixtureKind kind)
     case FixtureKind::Dimmer:
     default:                      return 1;
     }
+}
+
+int sceneValue(const Scene *scene, quint32 fixtureId, int channel)
+{
+    if (scene == NULL || channel < 0)
+        return -1;
+
+    for (const SceneValue &value : scene->values())
+    {
+        if (value.fxi == fixtureId && int(value.channel) == channel)
+            return int(value.value);
+    }
+    return -1;
+}
+
+bool sceneFixtureColour(const Scene *scene, Fixture *fixture, QColor &colour)
+{
+    if (scene == NULL || fixture == NULL)
+        return false;
+
+    const int red = colourChannel(fixture, QStringLiteral("red"));
+    const int green = colourChannel(fixture, QStringLiteral("green"));
+    const int blue = colourChannel(fixture, QStringLiteral("blue"));
+    if (red < 0 || green < 0 || blue < 0)
+        return false;
+
+    const int r = sceneValue(scene, fixture->id(), red);
+    const int g = sceneValue(scene, fixture->id(), green);
+    const int b = sceneValue(scene, fixture->id(), blue);
+    if (r < 0 || g < 0 || b < 0)
+        return false;
+
+    colour = QColor(r, g, b);
+    return true;
+}
+
+bool sceneFixtureIntensityOn(const Scene *scene, Fixture *fixture)
+{
+    if (scene == NULL || fixture == NULL)
+        return false;
+
+    const int channel = intensityChannel(fixture);
+    if (channel < 0)
+        return true;
+    return sceneValue(scene, fixture->id(), channel) > 0;
+}
+
+bool sceneHasColour(const Scene *scene, const QList<Fixture *> &fixtures,
+                    const QColor &colour, int tolerance)
+{
+    if (scene == NULL || fixtures.isEmpty())
+        return false;
+
+    for (Fixture *fixture : fixtures)
+    {
+        QColor actual;
+        if (sceneFixtureColour(scene, fixture, actual) == false)
+            return false;
+        if (sceneFixtureIntensityOn(scene, fixture) == false)
+            return false;
+        if (qAbs(actual.red() - colour.red()) > tolerance ||
+            qAbs(actual.green() - colour.green()) > tolerance ||
+            qAbs(actual.blue() - colour.blue()) > tolerance)
+            return false;
+    }
+    return true;
+}
+
+bool sceneHasColourVariation(const Scene *scene, const QList<Fixture *> &fixtures)
+{
+    if (scene == NULL || fixtures.isEmpty())
+        return false;
+
+    QSet<QRgb> colours;
+    for (Fixture *fixture : fixtures)
+    {
+        QColor actual;
+        if (sceneFixtureColour(scene, fixture, actual) == false)
+            return false;
+        if (sceneFixtureIntensityOn(scene, fixture) == false)
+            return false;
+        colours.insert(actual.rgb());
+    }
+    return colours.count() >= 2;
+}
+
+bool sceneDimmersOn(const Scene *scene, const QList<Fixture *> &fixtures)
+{
+    if (scene == NULL || fixtures.isEmpty())
+        return false;
+
+    for (Fixture *fixture : fixtures)
+    {
+        const int channel = intensityChannel(fixture);
+        if (channel < 0 || sceneValue(scene, fixture->id(), channel) <= 0)
+            return false;
+    }
+    return true;
+}
+
+bool sceneHasHeadPosition(const Scene *scene, const QList<Fixture *> &fixtures)
+{
+    if (scene == NULL || fixtures.isEmpty())
+        return false;
+
+    for (Fixture *fixture : fixtures)
+    {
+        const QPair<int, int> channels = panTiltChannels(fixture);
+        if (channels.first < 0 || channels.second < 0)
+            return false;
+        if (sceneValue(scene, fixture->id(), channels.first) < 0 ||
+            sceneValue(scene, fixture->id(), channels.second) < 0)
+            return false;
+    }
+    return true;
 }
 
 } // namespace TutorialUtils

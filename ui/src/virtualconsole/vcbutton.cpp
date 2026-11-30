@@ -720,6 +720,8 @@ void VCButton::pressFunction()
     if (mode() == Doc::Design)
         return;
 
+    emit triggered();
+
     Function* f = NULL;
     if (m_action == Toggle)
     {

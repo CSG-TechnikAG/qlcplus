@@ -133,6 +133,11 @@ public:
     QMenu* editMenu() const;
     QMenu* addMenu() const;
 
+    /** Widgets used by the interactive tutorial. */
+    QWidget *addButtonWidget() const;
+    QWidget *editPropertiesWidget() const;
+    QWidget *editDeleteWidget() const;
+
 protected:
     /** Initialize actions */
     void initActions();

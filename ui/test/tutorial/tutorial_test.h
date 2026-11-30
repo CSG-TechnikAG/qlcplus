@@ -31,11 +31,13 @@ private slots:
     void deterministicNames();
 
     void progressRoundTrip();
+    void progressMigration();
     void progressCorruptFile();
     void progressReset();
 
     void fixtureFactory();
     void deletionGuard();
+    void sceneHelpers();
     void liveBeamState();
     void startDialogCards();
     void startDialogLightButtons();

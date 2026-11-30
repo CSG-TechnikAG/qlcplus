@@ -222,6 +222,10 @@ signals:
     /** Signal emitted when the button has actually changed the graphic state */
     void stateChanged(int state);
 
+    /** Emitted when the user triggers the button (including Stop All and
+     *  Blackout actions, which do not necessarily change the button state). */
+    void triggered();
+
 protected:
     ButtonState m_state;
     bool m_ledStyle;
