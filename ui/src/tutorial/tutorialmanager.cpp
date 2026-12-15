@@ -2291,40 +2291,29 @@ QString TutorialManager::validateAddFixtureDialog(AddFixture *dialog) const
     const QString expectedBrand = TutorialFixtureFactory::definitionManufacturer(m_expectedKind);
     const QString expectedModel = TutorialFixtureFactory::definitionModel(m_expectedKind);
     const QString expectedMode = TutorialFixtureFactory::definitionModeName(m_expectedKind);
-    QStringList problems;
 
+    /* A completely wrong fixture definition is handled the original way:
+     * let the dialog close, create the lamp and have slotFixtureAdded remove
+     * it again with the "wrong fixture" warning. The inline correction hint
+     * is reserved for the right definition with a wrong name/mode/address. */
     if (dialog->selectedManufacturer().compare(expectedBrand, Qt::CaseInsensitive) != 0
         || dialog->selectedModel().compare(expectedModel, Qt::CaseInsensitive) != 0)
-    {
-        problems << ui(QStringLiteral("Choose manufacturer “%1” and model “%2”.")
-                           .arg(expectedBrand, expectedModel),
-                       QStringLiteral("Wähle den Hersteller „%1“ und das Modell „%2“.")
-                           .arg(expectedBrand, expectedModel));
-    }
+        return QString();
 
+    QStringList problems;
+    bool modeOk = true;
     if (expectedMode.isEmpty() == false
         && dialog->selectedModeName().compare(expectedMode, Qt::CaseInsensitive) != 0)
     {
+        modeOk = false;
         problems << ui(QStringLiteral("Set the mode to “%1”.").arg(expectedMode),
                        QStringLiteral("Stelle den Modus auf „%1“ ein.").arg(expectedMode));
     }
 
-    if (dialog->amount() != 1)
-    {
-        problems << ui(QStringLiteral("Set the quantity to 1."),
-                       QStringLiteral("Stelle die Menge auf 1."));
-    }
-
-    if (int(dialog->channels()) != m_expectedChannels)
+    if (int(dialog->channels()) != m_expectedChannels && (expectedMode.isEmpty() || modeOk))
     {
         problems << ui(QStringLiteral("Set the channel count to %1.").arg(m_expectedChannels),
                        QStringLiteral("Stelle die Kanalanzahl auf %1.").arg(m_expectedChannels));
-    }
-
-    if (dialog->universe() != 0)
-    {
-        problems << ui(QStringLiteral("Keep universe 1."),
-                       QStringLiteral("Behalte Universum 1."));
     }
 
     if (dialog->address() != m_expectedAddress)
@@ -3695,12 +3684,98 @@ void TutorialManager::slotFixtureAdded(quint32 id)
         }
     }
 
-    /* Never delete a newly added lamp when it does not match the tutorial
-     * task (e.g. a misspelled name). The Add Fixture dialog validates before
-     * accepting, and the tutorial status explains how to fix the fixture via
-     * Properties if one slipped through another path. */
-    if (m_active == true && m_repairingState == false)
+    /* A wrong fixture model/type is rejected after creation the original way:
+     * remove the lamp again and show the "wrong fixture" hint. A misspelled
+     * name or wrong mode/address is already caught inside the Add Fixture
+     * dialog and never reaches this point. */
+    Step *step = currentStep();
+    if (m_repairingState == false && m_active == true && step != NULL
+        && step->validator == Validator::FixtureAdded
+        && step->params.value("kind").toString().isEmpty() == false)
+    {
+        const bool kindOk = tutorialFixture == true && fixtureKind == m_expectedKind;
+        QString actualBrand;
+        QString actualModel;
+        if (fixture->fixtureDef() != NULL)
+        {
+            actualBrand = fixture->fixtureDef()->manufacturer();
+            actualModel = fixture->fixtureDef()->model();
+        }
+        else if (fixtureKind == FixtureKind::Dimmer)
+        {
+            actualBrand = QStringLiteral("Generic");
+            actualModel = QStringLiteral("Generic");
+        }
+        const QString expectedBrand = TutorialFixtureFactory::definitionManufacturer(m_expectedKind);
+        const QString expectedModel = TutorialFixtureFactory::definitionModel(m_expectedKind);
+        const bool modelOk = actualBrand.compare(expectedBrand, Qt::CaseInsensitive) == 0
+                          && actualModel.compare(expectedModel, Qt::CaseInsensitive) == 0;
+
+        if (kindOk == false || modelOk == false)
+        {
+            QStringList problems;
+            if (kindOk == false)
+            {
+                problems << ui(
+                    QStringLiteral("Fixture type: wrong device for this task. Expected “%1” (%2 · %3).")
+                        .arg(m_expectedSlotName, expectedBrand, expectedModel),
+                    QStringLiteral("Gerätetyp: falsches Gerät für diese Aufgabe. Erwartet „%1“ (%2 · %3).")
+                        .arg(m_expectedSlotName, expectedBrand, expectedModel));
+            }
+            else
+            {
+                problems << ui(
+                    QStringLiteral("Model: “%1 · %2” — expected “%3 · %4”.")
+                        .arg(actualBrand, actualModel, expectedBrand, expectedModel),
+                    QStringLiteral("Modell: „%1 · %2“ — erwartet „%3 · %4“.")
+                        .arg(actualBrand, actualModel, expectedBrand, expectedModel));
+            }
+
+            m_invalidFixtureMessage = ui(
+                QStringLiteral("The fixture was removed because it does not match the tutorial task:\n"),
+                QStringLiteral("Das Gerät wurde entfernt, weil es nicht zur Tutorial-Aufgabe passt:\n"))
+                + problems.join(QStringLiteral("\n"));
+
+            if (m_shell != NULL)
+                m_shell->showToast(m_invalidFixtureMessage, true);
+
+            const QString popupMessage = m_invalidFixtureMessage;
+            QTimer::singleShot(0, this, [this, id, popupMessage]()
+            {
+                if (m_doc != NULL && m_doc->fixture(id) != NULL)
+                {
+                    m_suppressDeletionWarning = true;
+                    m_doc->deleteFixture(id);
+                    m_suppressDeletionWarning = false;
+                }
+                if (FixtureManager::instance() != NULL)
+                    FixtureManager::instance()->updateView();
+                updateOverlay(true);
+
+                if (m_app != NULL)
+                {
+                    QMessageBox box(m_app);
+                    box.setWindowTitle(ui(QStringLiteral("Wrong fixture"),
+                                          QStringLiteral("Falsches Gerät")));
+                    box.setIcon(QMessageBox::Warning);
+                    box.setText(ui(QStringLiteral("This fixture does not match the tutorial task."),
+                                   QStringLiteral("Dieses Gerät passt nicht zur Tutorial-Aufgabe.")));
+                    box.setInformativeText(popupMessage + QStringLiteral("\n\n")
+                        + ui(QStringLiteral("Please try again."),
+                             QStringLiteral("Bitte versuche es erneut.")));
+                    box.setStandardButtons(QMessageBox::Ok);
+                    if (box.button(QMessageBox::Ok) != NULL)
+                        box.button(QMessageBox::Ok)->setText(
+                            ui(QStringLiteral("Try again"), QStringLiteral("Erneut versuchen")));
+                    box.exec();
+                }
+            });
+
+            return;
+        }
+
         m_invalidFixtureMessage.clear();
+    }
 
     if (tutorialFixture == false)
         return;

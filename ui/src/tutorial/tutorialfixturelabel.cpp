@@ -11,18 +11,23 @@
 #include <QPainter>
 #include <QFontMetrics>
 #include <QPainterPath>
+#include <QVBoxLayout>
 
 #include "tutorialfixturelabel.h"
 #include "tutorialcontent.h"
 #include "theme.h"
+
+#define FIXTURE_MODEL_HEIGHT 32
+#define FIXTURE_LABEL_HEIGHT 82
 
 TutorialFixtureLabel::TutorialFixtureLabel(QWidget *parent)
     : QWidget(parent)
     , m_channels(0)
     , m_address(0)
     , m_valid(false)
+    , m_embedded(false)
 {
-    setMinimumHeight(82);
+    setMinimumHeight(FIXTURE_LABEL_HEIGHT);
     setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
 }
 
@@ -40,14 +45,25 @@ void TutorialFixtureLabel::setData(const QString &name, int channels, int addres
     update();
 }
 
+void TutorialFixtureLabel::setEmbedded(bool embedded)
+{
+    m_embedded = embedded;
+    update();
+}
+
+bool TutorialFixtureLabel::isEmbedded() const
+{
+    return m_embedded;
+}
+
 QSize TutorialFixtureLabel::sizeHint() const
 {
-    return QSize(400, 82);
+    return QSize(400, FIXTURE_LABEL_HEIGHT);
 }
 
 QSize TutorialFixtureLabel::minimumSizeHint() const
 {
-    return QSize(250, 82);
+    return QSize(250, FIXTURE_LABEL_HEIGHT);
 }
 
 void TutorialFixtureLabel::paintEvent(QPaintEvent *event)
@@ -58,24 +74,28 @@ void TutorialFixtureLabel::paintEvent(QPaintEvent *event)
     QPainter painter(this);
     painter.setRenderHint(QPainter::Antialiasing, true);
 
-    const QRectF card = rect().adjusted(1, 1, -1, -1);
+    const QRectF card = m_embedded ? QRectF(rect())
+                                   : QRectF(rect().adjusted(1, 1, -1, -1));
     const QColor background = theme->color(Theme::SurfaceRaised);
     const QColor text = theme->color(Theme::Text);
     const QColor textDim = theme->color(Theme::TextDim);
     const QColor border = m_valid ? theme->color(Theme::Success) : theme->accent();
     const QColor accent = theme->accent();
 
-    QPainterPath path;
-    path.addRoundedRect(card, 10, 10);
-    painter.fillPath(path, background);
-    painter.setPen(QPen(border, m_valid ? 2 : 2));
-    painter.drawPath(path);
+    if (m_embedded == false)
+    {
+        QPainterPath path;
+        path.addRoundedRect(card, 10, 10);
+        painter.fillPath(path, background);
+        painter.setPen(QPen(border, 2));
+        painter.drawPath(path);
 
-    /* Label-maker tape tab on the left */
-    painter.save();
-    painter.setClipPath(path);
-    painter.fillRect(QRectF(card.left(), card.top(), 8, card.height()), accent);
-    painter.restore();
+        /* Label-maker tape tab on the left */
+        painter.save();
+        painter.setClipPath(path);
+        painter.fillRect(QRectF(card.left(), card.top(), 8, card.height()), accent);
+        painter.restore();
+    }
 
     const int left = int(card.left()) + 20;
     const int right = int(card.right()) - 16;
@@ -118,13 +138,14 @@ void TutorialFixtureLabel::paintEvent(QPaintEvent *event)
 }
 
 /* ------------------------------------------------------------------ */
-/* Fixture definition header (brand and model)                        */
+/* Fixture definition header (brand and model, single row)            */
 /* ------------------------------------------------------------------ */
 
 TutorialFixtureModelLabel::TutorialFixtureModelLabel(QWidget *parent)
     : QWidget(parent)
+    , m_embedded(false)
 {
-    setMinimumHeight(54);
+    setMinimumHeight(FIXTURE_MODEL_HEIGHT);
     setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
 }
 
@@ -145,14 +166,25 @@ QString TutorialFixtureModelLabel::model() const
     return m_model;
 }
 
+void TutorialFixtureModelLabel::setEmbedded(bool embedded)
+{
+    m_embedded = embedded;
+    update();
+}
+
+bool TutorialFixtureModelLabel::isEmbedded() const
+{
+    return m_embedded;
+}
+
 QSize TutorialFixtureModelLabel::sizeHint() const
 {
-    return QSize(400, 54);
+    return QSize(400, FIXTURE_MODEL_HEIGHT);
 }
 
 QSize TutorialFixtureModelLabel::minimumSizeHint() const
 {
-    return QSize(250, 54);
+    return QSize(250, FIXTURE_MODEL_HEIGHT);
 }
 
 void TutorialFixtureModelLabel::paintEvent(QPaintEvent *event)
@@ -163,60 +195,191 @@ void TutorialFixtureModelLabel::paintEvent(QPaintEvent *event)
     QPainter painter(this);
     painter.setRenderHint(QPainter::Antialiasing, true);
 
-    const QRectF card = rect().adjusted(1, 1, -1, -1);
-    const QColor background = theme->color(Theme::Surface);
-    const QColor border = theme->color(Theme::Border);
-    const QColor accent = theme->accent();
+    const QRectF card = m_embedded ? QRectF(rect())
+                                   : QRectF(rect().adjusted(1, 1, -1, -1));
     const QColor text = theme->color(Theme::Text);
     const QColor textDim = theme->color(Theme::TextDim);
 
-    QPainterPath path;
-    path.addRoundedRect(card, 8, 8);
-    painter.fillPath(path, background);
-    painter.setPen(QPen(border, 1));
-    painter.drawPath(path);
-
-    /* Small accent tab matching the fixture label below. */
-    painter.save();
-    painter.setClipPath(path);
-    painter.fillRect(QRectF(card.left(), card.top(), 4, card.height()), accent);
-    painter.restore();
+    if (m_embedded == false)
+    {
+        QPainterPath path;
+        path.addRoundedRect(card, 10, 10);
+        painter.fillPath(path, theme->color(Theme::SurfaceRaised));
+        painter.setPen(QPen(theme->accent(), 2));
+        painter.drawPath(path);
+        painter.save();
+        painter.setClipPath(path);
+        painter.fillRect(QRectF(card.left(), card.top(), 8, card.height()), theme->accent());
+        painter.restore();
+    }
 
     const bool german = TutorialContent::isGermanLanguage();
-    const int left = int(card.left()) + 14;
-    const int right = int(card.right()) - 12;
-    const int labelWidth = 54;
+    const int left = int(card.left()) + 20;
+    const int right = int(card.right()) - 16;
 
     QFont captionFont = font();
     captionFont.setPixelSize(11);
-    painter.setFont(captionFont);
-
     QFont valueFont = font();
     valueFont.setPixelSize(13);
     valueFont.setWeight(QFont::DemiBold);
+    const QFontMetrics captionMetrics(captionFont);
+    const QFontMetrics valueMetrics(valueFont);
 
-    const int rowHeight = 20;
-    const int top = int(card.top()) + 6;
+    const QString brandCaption = german ? QStringLiteral("Marke:") : QStringLiteral("Brand:");
+    const QString modelCaption = german ? QStringLiteral("Modell:") : QStringLiteral("Model:");
+    const QString separator = QStringLiteral("  ·  ");
 
-    const QString brandCaption = german ? QStringLiteral("Marke") : QStringLiteral("Brand");
-    const QString modelCaption = german ? QStringLiteral("Modell") : QStringLiteral("Model");
-
+    painter.setFont(captionFont);
     painter.setPen(textDim);
-    painter.drawText(QRect(left, top, labelWidth, rowHeight),
+    painter.drawText(QRectF(left, 0, right - left, height()),
                      Qt::AlignLeft | Qt::AlignVCenter, brandCaption);
-    painter.drawText(QRect(left, top + rowHeight, labelWidth, rowHeight),
-                     Qt::AlignLeft | Qt::AlignVCenter, modelCaption);
 
+    int x = left + captionMetrics.horizontalAdvance(brandCaption) + 4;
     painter.setFont(valueFont);
     painter.setPen(text);
-    const QFontMetrics metrics(valueFont);
-    const QString brand = metrics.elidedText(m_brand, Qt::ElideRight,
-                                             right - (left + labelWidth));
-    const QString model = metrics.elidedText(m_model, Qt::ElideRight,
-                                             right - (left + labelWidth));
-    painter.drawText(QRect(left + labelWidth, top, right - (left + labelWidth), rowHeight),
+    const int brandAvailable = qMax(0, right - x - 20);
+    const QString brand = valueMetrics.elidedText(m_brand, Qt::ElideRight, brandAvailable);
+    painter.drawText(QRectF(x, 0, brandAvailable, height()),
                      Qt::AlignLeft | Qt::AlignVCenter, brand);
-    painter.drawText(QRect(left + labelWidth, top + rowHeight,
-                           right - (left + labelWidth), rowHeight),
-                     Qt::AlignLeft | Qt::AlignVCenter, model);
+    x += valueMetrics.horizontalAdvance(brand);
+
+    const int separatorWidth = captionMetrics.horizontalAdvance(separator);
+    if (x + separatorWidth + 40 <= right)
+    {
+        painter.setFont(captionFont);
+        painter.setPen(textDim);
+        painter.drawText(QRectF(x, 0, separatorWidth, height()),
+                         Qt::AlignHCenter | Qt::AlignVCenter, separator.trimmed());
+        x += separatorWidth;
+
+        painter.drawText(QRectF(x, 0, right - x, height()),
+                         Qt::AlignLeft | Qt::AlignVCenter, modelCaption);
+        x += captionMetrics.horizontalAdvance(modelCaption) + 4;
+
+        painter.setFont(valueFont);
+        painter.setPen(text);
+        const int modelAvailable = qMax(0, right - x);
+        const QString model = valueMetrics.elidedText(m_model, Qt::ElideRight, modelAvailable);
+        painter.drawText(QRectF(x, 0, modelAvailable, height()),
+                         Qt::AlignLeft | Qt::AlignVCenter, model);
+    }
+}
+
+/* ------------------------------------------------------------------ */
+/* Connected fixture card                                             */
+/* ------------------------------------------------------------------ */
+
+TutorialFixtureCard::TutorialFixtureCard(QWidget *parent)
+    : QWidget(parent)
+    , m_modelLabel(NULL)
+    , m_fixtureLabel(NULL)
+    , m_showModel(false)
+    , m_showLabel(false)
+    , m_valid(false)
+{
+    m_modelLabel = new TutorialFixtureModelLabel(this);
+    m_modelLabel->setEmbedded(true);
+    m_modelLabel->setFixedHeight(FIXTURE_MODEL_HEIGHT);
+    m_modelLabel->setAttribute(Qt::WA_TransparentForMouseEvents, true);
+    m_modelLabel->hide();
+
+    m_fixtureLabel = new TutorialFixtureLabel(this);
+    m_fixtureLabel->setEmbedded(true);
+    m_fixtureLabel->setFixedHeight(FIXTURE_LABEL_HEIGHT);
+    m_fixtureLabel->setAttribute(Qt::WA_TransparentForMouseEvents, true);
+    m_fixtureLabel->hide();
+
+    QVBoxLayout *layout = new QVBoxLayout(this);
+    layout->setContentsMargins(1, 1, 1, 1);
+    layout->setSpacing(0);
+    layout->addWidget(m_modelLabel);
+    layout->addWidget(m_fixtureLabel);
+
+    setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+}
+
+void TutorialFixtureCard::setModelData(const QString &brand, const QString &model)
+{
+    m_modelLabel->setData(brand, model);
+}
+
+void TutorialFixtureCard::setLabelData(const QString &name, int channels, int address, bool valid)
+{
+    m_valid = valid;
+    m_fixtureLabel->setData(name, channels, address, valid);
+    update();
+}
+
+void TutorialFixtureCard::setShowModel(bool show)
+{
+    m_showModel = show;
+    m_modelLabel->setVisible(show);
+    updateGeometry();
+    update();
+}
+
+void TutorialFixtureCard::setShowLabel(bool show)
+{
+    m_showLabel = show;
+    m_fixtureLabel->setVisible(show);
+    updateGeometry();
+    update();
+}
+
+QString TutorialFixtureCard::brand() const
+{
+    return m_modelLabel->brand();
+}
+
+QString TutorialFixtureCard::model() const
+{
+    return m_modelLabel->model();
+}
+
+QSize TutorialFixtureCard::sizeHint() const
+{
+    const int height = 2
+        + (m_showModel ? FIXTURE_MODEL_HEIGHT : 0)
+        + (m_showLabel ? FIXTURE_LABEL_HEIGHT : 0);
+    return QSize(400, height);
+}
+
+QSize TutorialFixtureCard::minimumSizeHint() const
+{
+    const int height = 2
+        + (m_showModel ? FIXTURE_MODEL_HEIGHT : 0)
+        + (m_showLabel ? FIXTURE_LABEL_HEIGHT : 0);
+    return QSize(250, height);
+}
+
+void TutorialFixtureCard::paintEvent(QPaintEvent *event)
+{
+    Q_UNUSED(event)
+
+    Theme *theme = Theme::instance();
+    QPainter painter(this);
+    painter.setRenderHint(QPainter::Antialiasing, true);
+
+    const QRectF card = QRectF(rect()).adjusted(1, 1, -1, -1);
+    const QColor accent = theme->accent();
+    const QColor border = m_valid ? theme->color(Theme::Success) : accent;
+
+    QPainterPath path;
+    path.addRoundedRect(card, 10, 10);
+    painter.fillPath(path, theme->color(Theme::SurfaceRaised));
+    painter.setPen(QPen(border, 2));
+    painter.drawPath(path);
+
+    painter.save();
+    painter.setClipPath(path);
+    painter.fillRect(QRectF(card.left(), card.top(), 8, card.height()), accent);
+    painter.restore();
+
+    if (m_showModel && m_showLabel)
+    {
+        const int dividerY = int(card.top()) + FIXTURE_MODEL_HEIGHT;
+        painter.setPen(QPen(theme->color(Theme::Border), 1));
+        painter.drawLine(int(card.left()) + 20, dividerY,
+                         int(card.right()) - 16, dividerY);
+    }
 }

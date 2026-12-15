@@ -28,8 +28,7 @@ class QToolButton;
 class QMenu;
 class QAction;
 class QVBoxLayout;
-class TutorialFixtureLabel;
-class TutorialFixtureModelLabel;
+class TutorialFixtureCard;
 class QMouseEvent;
 
 struct TutorialOverlayData
@@ -122,8 +121,7 @@ private:
     QLabel *m_stepLabel;
     QLabel *m_title;
     QLabel *m_body;
-    TutorialFixtureModelLabel *m_fixtureModelLabel;
-    TutorialFixtureLabel *m_fixtureLabel;
+    TutorialFixtureCard *m_fixtureCard;
     QLabel *m_status;
     QLabel *m_progressLabel;
     QProgressBar *m_progress;

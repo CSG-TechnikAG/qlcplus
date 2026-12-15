@@ -312,6 +312,20 @@ void Tutorial_Test::fixtureModelLabel()
     QVERIFY(image.isNull() == false);
     QVERIFY(image.width() > 0 && image.height() > 0);
 
+    TutorialFixtureCard card;
+    card.setModelData("Varytec", "Hero Spot 90");
+    card.setLabelData("Front Moving Head 1", 16, 8, false);
+    card.setShowModel(true);
+    card.setShowLabel(true);
+    QCOMPARE(card.brand(), QString("Varytec"));
+    QCOMPARE(card.model(), QString("Hero Spot 90"));
+    const int connectedHeight = card.sizeHint().height();
+    QVERIFY(connectedHeight > 100);
+    card.resize(400, connectedHeight);
+    QVERIFY(card.grab().toImage().isNull() == false);
+    card.setShowModel(false);
+    QVERIFY(card.sizeHint().height() < connectedHeight);
+
     TutorialOverlayData data;
     data.showFixtureModel = true;
     data.fixtureBrand = "Varytec";

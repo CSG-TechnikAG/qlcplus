@@ -133,8 +133,7 @@ TutorialPanel::TutorialPanel(QWidget *parent)
     , m_stepLabel(NULL)
     , m_title(NULL)
     , m_body(NULL)
-    , m_fixtureModelLabel(NULL)
-    , m_fixtureLabel(NULL)
+    , m_fixtureCard(NULL)
     , m_status(NULL)
     , m_progressLabel(NULL)
     , m_progress(NULL)
@@ -206,15 +205,10 @@ TutorialPanel::TutorialPanel(QWidget *parent)
     m_body->setAttribute(Qt::WA_TransparentForMouseEvents, true);
     layout->addWidget(m_body);
 
-    m_fixtureModelLabel = new TutorialFixtureModelLabel(this);
-    m_fixtureModelLabel->setAttribute(Qt::WA_TransparentForMouseEvents, true);
-    m_fixtureModelLabel->hide();
-    layout->addWidget(m_fixtureModelLabel);
-
-    m_fixtureLabel = new TutorialFixtureLabel(this);
-    m_fixtureLabel->setAttribute(Qt::WA_TransparentForMouseEvents, true);
-    m_fixtureLabel->hide();
-    layout->addWidget(m_fixtureLabel);
+    m_fixtureCard = new TutorialFixtureCard(this);
+    m_fixtureCard->setAttribute(Qt::WA_TransparentForMouseEvents, true);
+    m_fixtureCard->hide();
+    layout->addWidget(m_fixtureCard);
 
     m_status = new QLabel(this);
     m_status->setObjectName("tutorialStatus");
@@ -313,14 +307,20 @@ void TutorialPanel::updateTexts()
     m_title->setText(m_data.stepTitle);
     m_body->setText(m_data.stepBody);
 
-    m_fixtureModelLabel->setVisible(m_data.showFixtureModel);
-    if (m_data.showFixtureModel == true)
-        m_fixtureModelLabel->setData(m_data.fixtureBrand, m_data.fixtureModel);
-
-    m_fixtureLabel->setVisible(m_data.showFixtureLabel);
-    if (m_data.showFixtureLabel == true)
-        m_fixtureLabel->setData(m_data.fixtureLabelName, m_data.fixtureLabelChannels,
-                                m_data.fixtureLabelAddress, m_data.fixtureLabelValid);
+    const bool showFixtureCard = m_data.showFixtureModel || m_data.showFixtureLabel;
+    m_fixtureCard->setVisible(showFixtureCard);
+    if (showFixtureCard == true)
+    {
+        if (m_data.showFixtureModel == true)
+            m_fixtureCard->setModelData(m_data.fixtureBrand, m_data.fixtureModel);
+        if (m_data.showFixtureLabel == true)
+        {
+            m_fixtureCard->setLabelData(m_data.fixtureLabelName, m_data.fixtureLabelChannels,
+                                        m_data.fixtureLabelAddress, m_data.fixtureLabelValid);
+        }
+        m_fixtureCard->setShowModel(m_data.showFixtureModel);
+        m_fixtureCard->setShowLabel(m_data.showFixtureLabel);
+    }
 
     m_status->setText(m_data.status);
     m_status->setVisible(m_data.status.isEmpty() == false);
