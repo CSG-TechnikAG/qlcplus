@@ -41,6 +41,9 @@ private slots:
     void selectionNothing();
     void selectionGeneric();
 
+    void selectedDefinitionNames();
+    void tutorialValidator();
+
     void rememberExpanded();
 
 private:

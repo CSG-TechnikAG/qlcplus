@@ -29,6 +29,9 @@
 #include <QComboBox>
 #include <QSpinBox>
 #include <QLabel>
+#include <QVBoxLayout>
+#include <QPainter>
+#include <QPainterPath>
 #include <QDebug>
 #include <QAction>
 
@@ -39,6 +42,7 @@
 #include "addresstool.h"
 #include "addfixture.h"
 #include "apputil.h"
+#include "theme.h"
 #include "doc.h"
 
 #define SETTINGS_GEOMETRY "addfixture/geometry"
@@ -59,9 +63,40 @@ AddFixture::AddFixture(QWidget* parent, const Doc* doc, const Fixture* fxi)
     m_fxiCount = 0;
     m_fixtureID = Fixture::invalidId();
     m_invalidAddressFlag = false;
+    m_tutorialHighlight = false;
+    m_tutorialBox = NULL;
+    m_tutorialHint = NULL;
+    m_tutorialError = NULL;
 
     setupUi(this);
     m_addrErrorLabel->hide();
+
+    /* Interactive tutorial hint banner and inline validation error. */
+    m_tutorialBox = new QWidget(this);
+    QVBoxLayout *tutorialLayout = new QVBoxLayout(m_tutorialBox);
+    tutorialLayout->setContentsMargins(0, 0, 0, 0);
+    tutorialLayout->setSpacing(4);
+
+    m_tutorialHint = new QLabel(m_tutorialBox);
+    m_tutorialHint->setWordWrap(true);
+    m_tutorialHint->setTextFormat(Qt::PlainText);
+    tutorialLayout->addWidget(m_tutorialHint);
+
+    m_tutorialError = new QLabel(m_tutorialBox);
+    m_tutorialError->setWordWrap(true);
+    m_tutorialError->setTextFormat(Qt::PlainText);
+    m_tutorialError->hide();
+    tutorialLayout->addWidget(m_tutorialError);
+
+    if (gridLayout_3 != NULL)
+        gridLayout_3->addWidget(m_tutorialBox, 3, 0, 1, 3);
+    m_tutorialBox->hide();
+
+    connect(Theme::instance(), &Theme::changed, this, [this]()
+    {
+        updateTutorialStyles();
+        update();
+    });
 
     QAction* action = new QAction(this);
     action->setShortcut(QKeySequence(QKeySequence::Close));
@@ -218,6 +253,136 @@ quint32 AddFixture::channels() const
 bool AddFixture::invalidAddress() const
 {
     return m_invalidAddressFlag;
+}
+
+QString AddFixture::selectedManufacturer() const
+{
+    return m_selectedManufacturer;
+}
+
+QString AddFixture::selectedModel() const
+{
+    return m_selectedModel;
+}
+
+QString AddFixture::selectedModeName() const
+{
+    return m_mode != NULL ? m_mode->name() : QString();
+}
+
+void AddFixture::setTutorialMode(bool enabled, const QString &hintText)
+{
+    m_tutorialHighlight = enabled;
+    if (m_tutorialHint != NULL)
+    {
+        if (hintText.isEmpty() == false)
+            m_tutorialHint->setText(hintText);
+        m_tutorialHint->setVisible(enabled && m_tutorialHint->text().isEmpty() == false);
+    }
+    if (m_tutorialBox != NULL)
+    {
+        m_tutorialBox->setVisible(enabled);
+        m_tutorialBox->adjustSize();
+    }
+    updateTutorialStyles();
+    update();
+}
+
+bool AddFixture::tutorialHighlighted() const
+{
+    return m_tutorialHighlight;
+}
+
+QString AddFixture::tutorialHintText() const
+{
+    return m_tutorialHint != NULL ? m_tutorialHint->text() : QString();
+}
+
+QString AddFixture::tutorialErrorText() const
+{
+    return m_tutorialError != NULL ? m_tutorialError->text() : QString();
+}
+
+void AddFixture::setAcceptValidator(const std::function<QString()> &validator)
+{
+    m_acceptValidator = validator;
+}
+
+void AddFixture::clearAcceptValidator()
+{
+    m_acceptValidator = std::function<QString()>();
+}
+
+void AddFixture::updateTutorialStyles()
+{
+    if (m_tutorialHint == NULL || m_tutorialError == NULL)
+        return;
+
+    Theme *theme = Theme::instance();
+    m_tutorialHint->setStyleSheet(
+        QString("QLabel { color: %1; background-color: %2; border: 1px solid %3; "
+                "border-radius: 6px; padding: 6px 8px; }")
+            .arg(theme->color(Theme::Text).name())
+            .arg(theme->color(Theme::SurfaceRaised).name())
+            .arg(theme->accent().name()));
+    m_tutorialError->setStyleSheet(
+        QString("QLabel { color: %1; background-color: %2; border: 1px solid %1; "
+                "border-radius: 6px; padding: 6px 8px; font-weight: 600; }")
+            .arg(theme->color(Theme::Danger).name())
+            .arg(theme->color(Theme::SurfaceRaised).name()));
+}
+
+void AddFixture::accept()
+{
+    if (m_acceptValidator)
+    {
+        const QString problem = m_acceptValidator();
+        if (problem.isEmpty() == false)
+        {
+            if (m_tutorialError != NULL)
+            {
+                m_tutorialError->setText(problem);
+                m_tutorialError->show();
+            }
+            if (m_tutorialBox != NULL)
+                m_tutorialBox->show();
+            updateTutorialStyles();
+            if (layout() != NULL)
+                layout()->activate();
+            return;
+        }
+    }
+
+    if (m_tutorialError != NULL)
+    {
+        m_tutorialError->clear();
+        m_tutorialError->hide();
+    }
+    QDialog::accept();
+}
+
+void AddFixture::paintEvent(QPaintEvent *event)
+{
+    QDialog::paintEvent(event);
+
+    if (m_tutorialHighlight == false)
+        return;
+
+    QPainter painter(this);
+    painter.setRenderHint(QPainter::Antialiasing, true);
+    const QColor accent = Theme::instance()->accent();
+    const QRectF frame = QRectF(rect()).adjusted(3, 3, -3, -3);
+
+    QPen glow(QColor(accent.red(), accent.green(), accent.blue(), 55));
+    glow.setWidth(8);
+    painter.setPen(glow);
+    painter.setBrush(Qt::NoBrush);
+    painter.drawRoundedRect(frame, 10, 10);
+
+    QPen border(accent);
+    border.setWidth(2);
+    painter.setPen(border);
+    painter.drawRoundedRect(frame, 8, 8);
 }
 
 /*****************************************************************************
@@ -564,6 +729,8 @@ void AddFixture::slotSelectionChanged()
     {
         /* Reset the selected fixture pointer */
         m_fixtureDef = NULL;
+        m_selectedManufacturer.clear();
+        m_selectedModel.clear();
 
         /* Since there is no m_fixtureDef, mode combo is cleared */
         fillModeCombo();
@@ -595,6 +762,8 @@ void AddFixture::slotSelectionChanged()
     /* Item & its parent should be valid here */
     QString manuf(item->parent()->text(KColumnName));
     QString model(item->text(KColumnName));
+    m_selectedManufacturer = manuf;
+    m_selectedModel = model;
     if (manuf == KXMLFixtureGeneric && model == KXMLFixtureGeneric)
     {
         /* Generic dimmer selected. User enters number of channels. */

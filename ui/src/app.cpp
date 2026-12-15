@@ -353,6 +353,15 @@ void App::init()
 
     w = new SimpleDesk(m_tab, m_doc);
     w->setProperty("qlcNavIcon", "simple-desk");
+    connect(static_cast<SimpleDesk *>(w), &SimpleDesk::controlAttemptedWithoutOperate,
+            this, [this]()
+    {
+        if (m_shell != NULL)
+        {
+            m_shell->showToast(tr("Operate mode is not active. "
+                                  "Switch to Operate mode to control the lamps."), true);
+        }
+    });
     m_tab->addTab(w, AppIcons::icon("simple-desk", 20), tr("Simple Desk"));
 
     w = new StageGeometry(m_tab, m_doc);

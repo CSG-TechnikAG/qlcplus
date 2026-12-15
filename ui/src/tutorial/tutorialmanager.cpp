@@ -31,6 +31,7 @@
 #include "mainshell.h"
 #include "fixture.h"
 #include "fixturemanager.h"
+#include "addfixture.h"
 #include "functionmanager.h"
 #include "fixtureconsole.h"
 #include "consolechannel.h"
@@ -45,6 +46,7 @@
 #include "inputoutputmap.h"
 #include "mastertimer.h"
 #include "qlcfixturedef.h"
+#include "qlcfixturemode.h"
 #include "qlcchannel.h"
 #include "scene.h"
 #include "scenevalue.h"
@@ -61,6 +63,13 @@ using namespace Tutorial;
 using namespace TutorialUtils;
 
 #define TUTORIAL_POLL_INTERVAL 120
+
+static TutorialManager *s_instance = NULL;
+
+TutorialManager *TutorialManager::instance()
+{
+    return s_instance;
+}
 
 static FixtureKind fixtureKindFromId(const QString &id)
 {
@@ -177,6 +186,7 @@ TutorialManager::TutorialManager(App *app, Doc *doc, MainShell *shell, QObject *
     , m_expectedAddress(0)
     , m_expectedKind(FixtureKind::Dimmer)
     , m_operateVisited(false)
+    , m_operateWarning(false)
     , m_projectSaved(false)
     , m_cameraMoved(false)
     , m_manualActionDone(false)
@@ -191,6 +201,7 @@ TutorialManager::TutorialManager(App *app, Doc *doc, MainShell *shell, QObject *
     , m_stopAllClicked(false)
     , m_anySceneRunningSeen(false)
 {
+    s_instance = this;
     m_workspacePath = tutorialWorkspacePath();
     if (m_progress.load() == false)
     {
@@ -254,12 +265,21 @@ TutorialManager::TutorialManager(App *app, Doc *doc, MainShell *shell, QObject *
         });
     }
 
+    if (SimpleDesk::instance() != NULL)
+    {
+        connect(SimpleDesk::instance(), &SimpleDesk::controlAttemptedWithoutOperate,
+                this, &TutorialManager::slotControlAttemptedWithoutOperate);
+    }
+
     if (m_app != NULL)
         connect(m_app, &App::projectSaved, this, &TutorialManager::slotProjectSaved);
 }
 
 TutorialManager::~TutorialManager()
 {
+    if (s_instance == this)
+        s_instance = NULL;
+
     if (m_doc != NULL)
         m_doc->setFixtureDeletionGuard(Doc::FixtureDeletionGuard());
 
@@ -1283,6 +1303,7 @@ bool TutorialManager::startChapter(const QString &chapterId, bool restart, int s
                  && effective.isStepCompleted(chapter.steps.at(m_stepIndex).id));
 
     m_operateVisited = false;
+    m_operateWarning = false;
     m_projectSaved = false;
     m_cameraMoved = false;
     m_manualActionDone = false;
@@ -1611,6 +1632,7 @@ void TutorialManager::enterStep()
     m_overlayTargets.clear();
     m_invalidFixtureMessage.clear();
     m_stepStartValues.clear();
+    m_operateWarning = false;
 
     m_playbackActiveSeen = false;
     m_playbackStoppedSeen = false;
@@ -1971,6 +1993,8 @@ bool TutorialManager::validatorSatisfied()
     case Validator::SimpleDeskEquals:
     case Validator::SimpleDeskReset:
     {
+        if (m_doc == NULL || m_doc->mode() != Doc::Operate)
+            return false;
         Fixture *fixture = trackedFixture(kind);
         SimpleDesk *desk = SimpleDesk::instance();
         if (fixture == NULL || desk == NULL)
@@ -2004,6 +2028,8 @@ bool TutorialManager::validatorSatisfied()
 
     case Validator::LedColours:
     {
+        if (m_doc == NULL || m_doc->mode() != Doc::Operate)
+            return false;
         Fixture *led = trackedFixture(FixtureKind::LED);
         SimpleDesk *desk = SimpleDesk::instance();
         return led != NULL && desk != NULL
@@ -2012,9 +2038,13 @@ bool TutorialManager::validatorSatisfied()
     }
 
     case Validator::MovingHeadMoves:
+        if (m_doc == NULL || m_doc->mode() != Doc::Operate)
+            return false;
         return m_movingHeadStates.count() >= step->params.value("count", 3).toInt();
 
     case Validator::AllChannelsReset:
+        if (m_doc == NULL || m_doc->mode() != Doc::Operate)
+            return false;
         return allTrackedChannelsReset();
 
     case Validator::FixtureCount:
@@ -2226,6 +2256,95 @@ QString TutorialManager::nextFreeSlotName(FixtureKind kind) const
     return names.isEmpty() ? QString() : names.first();
 }
 
+void TutorialManager::prepareAddFixtureDialog(AddFixture *dialog)
+{
+    if (dialog == NULL || m_active == false)
+        return;
+
+    Step *step = currentStep();
+    if (step == NULL || step->validator != Validator::FixtureAdded
+        || step->params.value("kind").toString().isEmpty())
+        return;
+
+    const QString brand = TutorialFixtureFactory::definitionManufacturer(m_expectedKind);
+    const QString model = TutorialFixtureFactory::definitionModel(m_expectedKind);
+
+    dialog->setTutorialMode(true, ui(
+        QStringLiteral("Use the search bar to find the fixture definition. "
+                       "The folders in the list are the brands — expand the right brand folder "
+                       "to find the model. For this step, look for %1 · %2.").arg(brand, model),
+        QStringLiteral("Nutze die Suchleiste, um die Gerätedefinition zu finden. "
+                       "Die Ordner in der Liste sind die Marken — klappe den richtigen Marken-Ordner "
+                       "auf, um das Modell zu finden. Suche für diesen Schritt nach %1 · %2.")
+            .arg(brand, model)));
+    dialog->setAcceptValidator([this, dialog]()
+    {
+        return validateAddFixtureDialog(dialog);
+    });
+}
+
+QString TutorialManager::validateAddFixtureDialog(AddFixture *dialog) const
+{
+    if (dialog == NULL)
+        return QString();
+
+    const QString expectedBrand = TutorialFixtureFactory::definitionManufacturer(m_expectedKind);
+    const QString expectedModel = TutorialFixtureFactory::definitionModel(m_expectedKind);
+    const QString expectedMode = TutorialFixtureFactory::definitionModeName(m_expectedKind);
+    QStringList problems;
+
+    if (dialog->selectedManufacturer().compare(expectedBrand, Qt::CaseInsensitive) != 0
+        || dialog->selectedModel().compare(expectedModel, Qt::CaseInsensitive) != 0)
+    {
+        problems << ui(QStringLiteral("Choose manufacturer “%1” and model “%2”.")
+                           .arg(expectedBrand, expectedModel),
+                       QStringLiteral("Wähle den Hersteller „%1“ und das Modell „%2“.")
+                           .arg(expectedBrand, expectedModel));
+    }
+
+    if (expectedMode.isEmpty() == false
+        && dialog->selectedModeName().compare(expectedMode, Qt::CaseInsensitive) != 0)
+    {
+        problems << ui(QStringLiteral("Set the mode to “%1”.").arg(expectedMode),
+                       QStringLiteral("Stelle den Modus auf „%1“ ein.").arg(expectedMode));
+    }
+
+    if (dialog->amount() != 1)
+    {
+        problems << ui(QStringLiteral("Set the quantity to 1."),
+                       QStringLiteral("Stelle die Menge auf 1."));
+    }
+
+    if (int(dialog->channels()) != m_expectedChannels)
+    {
+        problems << ui(QStringLiteral("Set the channel count to %1.").arg(m_expectedChannels),
+                       QStringLiteral("Stelle die Kanalanzahl auf %1.").arg(m_expectedChannels));
+    }
+
+    if (dialog->universe() != 0)
+    {
+        problems << ui(QStringLiteral("Keep universe 1."),
+                       QStringLiteral("Behalte Universum 1."));
+    }
+
+    if (dialog->address() != m_expectedAddress)
+    {
+        const QString address = QString::number(m_expectedAddress + 1).rightJustified(3, QChar('0'));
+        problems << ui(QStringLiteral("Set the DMX address to %1.").arg(address),
+                       QStringLiteral("Stelle die DMX-Adresse auf %1.").arg(address));
+    }
+
+    if (dialog->name().compare(m_expectedSlotName, Qt::CaseInsensitive) != 0)
+    {
+        problems << ui(QStringLiteral("Set the name to “%1” — you can fix it right here "
+                                      "without closing the window.").arg(m_expectedSlotName),
+                       QStringLiteral("Setze den Namen auf „%1“ — du kannst ihn hier direkt "
+                                      "korrigieren, ohne das Fenster zu schließen.").arg(m_expectedSlotName));
+    }
+
+    return problems.join(QLatin1Char('\n'));
+}
+
 QString TutorialManager::fixtureValidationProblem() const
 {
     Fixture *fixture = trackedFixture(m_expectedKind);
@@ -2234,8 +2353,40 @@ QString TutorialManager::fixtureValidationProblem() const
                   QStringLiteral("Warte auf das neue Gerät…"));
 
     if (fixture->name().compare(m_expectedSlotName, Qt::CaseInsensitive) != 0)
-        return ui(QStringLiteral("Set the name to “%1”.").arg(m_expectedSlotName),
-                  QStringLiteral("Setze den Namen auf „%1“.").arg(m_expectedSlotName));
+        return ui(QStringLiteral("Set the name to “%1”. Select the fixture in the list and open "
+                                 "Properties... to rename it.").arg(m_expectedSlotName),
+                  QStringLiteral("Setze den Namen auf „%1“. Wähle das Gerät in der Liste aus und öffne "
+                                 "Eigenschaften..., um es umzubenennen.").arg(m_expectedSlotName));
+
+    const QString expectedBrand = TutorialFixtureFactory::definitionManufacturer(m_expectedKind);
+    const QString expectedModel = TutorialFixtureFactory::definitionModel(m_expectedKind);
+    QString actualBrand = expectedBrand;
+    QString actualModel = expectedModel;
+    if (fixture->fixtureDef() != NULL)
+    {
+        actualBrand = fixture->fixtureDef()->manufacturer();
+        actualModel = fixture->fixtureDef()->model();
+    }
+    if (actualBrand.compare(expectedBrand, Qt::CaseInsensitive) != 0
+        || actualModel.compare(expectedModel, Qt::CaseInsensitive) != 0)
+    {
+        return ui(QStringLiteral("Use manufacturer “%1” and model “%2”. Select the fixture in the "
+                                 "list and open Properties... to change it.")
+                      .arg(expectedBrand, expectedModel),
+                  QStringLiteral("Wähle den Hersteller „%1“ und das Modell „%2“. Wähle das Gerät in "
+                                 "der Liste aus und öffne Eigenschaften..., um es zu ändern.")
+                      .arg(expectedBrand, expectedModel));
+    }
+
+    const QString expectedMode = TutorialFixtureFactory::definitionModeName(m_expectedKind);
+    if (expectedMode.isEmpty() == false && fixture->fixtureMode() != NULL
+        && fixture->fixtureMode()->name().compare(expectedMode, Qt::CaseInsensitive) != 0)
+    {
+        return ui(QStringLiteral("Set the mode to “%1”. Select the fixture in the list and open "
+                                 "Properties... to change it.").arg(expectedMode),
+                  QStringLiteral("Stelle den Modus auf „%1“ ein. Wähle das Gerät in der Liste aus "
+                                 "und öffne Eigenschaften..., um ihn zu ändern.").arg(expectedMode));
+    }
 
     if (int(fixture->channels()) != m_expectedChannels)
         return ui(QStringLiteral("Set the channel count to %1.").arg(m_expectedChannels),
@@ -2619,6 +2770,10 @@ TutorialOverlayData TutorialManager::buildOverlayData(bool &canContinue)
             data.fixtureLabelChannels = m_expectedChannels;
             data.fixtureLabelAddress = m_expectedAddress;
             data.fixtureLabelValid = false;
+
+            data.showFixtureModel = true;
+            data.fixtureBrand = TutorialFixtureFactory::definitionManufacturer(m_expectedKind);
+            data.fixtureModel = TutorialFixtureFactory::definitionModel(m_expectedKind);
         }
         else if (step->params.value("showFixtureLabel", false).toBool() == true)
         {
@@ -2630,6 +2785,18 @@ TutorialOverlayData TutorialManager::buildOverlayData(bool &canContinue)
                 data.fixtureLabelChannels = int(fixture->channels());
                 data.fixtureLabelAddress = fixture->address();
                 data.fixtureLabelValid = true;
+
+                data.showFixtureModel = true;
+                if (fixture->fixtureDef() != NULL)
+                {
+                    data.fixtureBrand = fixture->fixtureDef()->manufacturer();
+                    data.fixtureModel = fixture->fixtureDef()->model();
+                }
+                else
+                {
+                    data.fixtureBrand = TutorialFixtureFactory::definitionManufacturer(labelKind);
+                    data.fixtureModel = TutorialFixtureFactory::definitionModel(labelKind);
+                }
             }
         }
     }
@@ -2659,6 +2826,13 @@ TutorialOverlayData TutorialManager::buildOverlayData(bool &canContinue)
     else
         data.status = statusText();
 
+    if (m_operateWarning == true && data.completion == false)
+    {
+        data.status = ui(QStringLiteral("Operate mode is not active. Switch to Operate mode to control the lamps."),
+                         QStringLiteral("Der Bedienungsmodus ist nicht aktiv. Wechsle in den Bedienungsmodus, "
+                                        "um die Lampen zu steuern."));
+    }
+
     if (m_manualActionDone == true)
     {
         data.showAction = false;
@@ -2673,6 +2847,25 @@ QString TutorialManager::statusText()
     Step *step = currentStep();
     if (step == NULL)
         return QString();
+
+    if (m_doc != NULL && m_doc->mode() != Doc::Operate)
+    {
+        switch (step->validator)
+        {
+        case Validator::SimpleDeskAbove:
+        case Validator::SimpleDeskChanged:
+        case Validator::SimpleDeskEquals:
+        case Validator::SimpleDeskReset:
+        case Validator::LedColours:
+        case Validator::MovingHeadMoves:
+        case Validator::AllChannelsReset:
+            return ui(QStringLiteral("Operate mode is not active. Switch to Operate mode to control the lamps."),
+                      QStringLiteral("Der Bedienungsmodus ist nicht aktiv. Wechsle in den Bedienungsmodus, "
+                                     "um die Lampen zu steuern."));
+        default:
+            break;
+        }
+    }
 
     switch (step->validator)
     {
@@ -3502,96 +3695,12 @@ void TutorialManager::slotFixtureAdded(quint32 id)
         }
     }
 
-    /* While the user is adding a fixture for a tutorial task, reject devices
-     * that do not match the label (kind, name, channels and address). The
-     * device is removed again so an invalid lamp never becomes part of the
-     * show. */
-    Step *step = currentStep();
-    if (m_repairingState == false && m_active == true && step != NULL
-        && step->validator == Validator::FixtureAdded)
-    {
-        const bool kindOk = tutorialFixture == true && fixtureKind == m_expectedKind;
-        const bool nameOk = fixture->name().compare(m_expectedSlotName, Qt::CaseInsensitive) == 0;
-        const bool channelsOk = int(fixture->channels()) == m_expectedChannels;
-        const bool addressOk = fixture->address() == m_expectedAddress;
-
-        if (kindOk == false || nameOk == false || channelsOk == false || addressOk == false)
-        {
-            QStringList problems;
-            if (kindOk == false)
-            {
-                problems << ui(
-                    QStringLiteral("Fixture type: wrong device for this task. Expected “%1”.")
-                        .arg(m_expectedSlotName),
-                    QStringLiteral("Gerätetyp: falsches Gerät für diese Aufgabe. Erwartet „%1“.")
-                        .arg(m_expectedSlotName));
-            }
-            else
-            {
-                if (nameOk == false)
-                    problems << ui(QStringLiteral("Name: “%1” — expected “%2”.")
-                                      .arg(fixture->name(), m_expectedSlotName),
-                                  QStringLiteral("Name: „%1“ — erwartet „%2“.")
-                                      .arg(fixture->name(), m_expectedSlotName));
-                if (channelsOk == false)
-                    problems << ui(QStringLiteral("Channels: %1 — expected %2.")
-                                      .arg(fixture->channels()).arg(m_expectedChannels),
-                                  QStringLiteral("Kanäle: %1 — erwartet %2.")
-                                      .arg(fixture->channels()).arg(m_expectedChannels));
-                if (addressOk == false)
-                    problems << ui(QStringLiteral("Address: %1 — expected %2.")
-                                      .arg(QString::number(fixture->address() + 1).rightJustified(3, QChar('0')),
-                                           QString::number(m_expectedAddress + 1).rightJustified(3, QChar('0'))),
-                                  QStringLiteral("Adresse: %1 — erwartet %2.")
-                                      .arg(QString::number(fixture->address() + 1).rightJustified(3, QChar('0')),
-                                           QString::number(m_expectedAddress + 1).rightJustified(3, QChar('0'))));
-            }
-
-            m_invalidFixtureMessage = ui(
-                QStringLiteral("The fixture was removed because it does not match the label:\n"),
-                QStringLiteral("Das Gerät wurde entfernt, weil es nicht zum Label passt:\n"))
-                + problems.join(QStringLiteral("\n"));
-
-            if (m_shell != NULL)
-                m_shell->showToast(m_invalidFixtureMessage, true);
-
-            const QString popupMessage = m_invalidFixtureMessage;
-            QTimer::singleShot(0, this, [this, id, popupMessage]()
-            {
-                if (m_doc != NULL && m_doc->fixture(id) != NULL)
-                {
-                    m_suppressDeletionWarning = true;
-                    m_doc->deleteFixture(id);
-                    m_suppressDeletionWarning = false;
-                }
-                if (FixtureManager::instance() != NULL)
-                    FixtureManager::instance()->updateView();
-                updateOverlay(true);
-
-                if (m_app != NULL)
-                {
-                    QMessageBox box(m_app);
-                    box.setWindowTitle(ui(QStringLiteral("Wrong fixture"),
-                                          QStringLiteral("Falsches Gerät")));
-                    box.setIcon(QMessageBox::Warning);
-                    box.setText(ui(QStringLiteral("This fixture does not match the tutorial task."),
-                                   QStringLiteral("Dieses Gerät passt nicht zur Tutorial-Aufgabe.")));
-                    box.setInformativeText(popupMessage + QStringLiteral("\n\n")
-                        + ui(QStringLiteral("Please try again."),
-                             QStringLiteral("Bitte versuche es erneut.")));
-                    box.setStandardButtons(QMessageBox::Ok);
-                    if (box.button(QMessageBox::Ok) != NULL)
-                        box.button(QMessageBox::Ok)->setText(
-                            ui(QStringLiteral("Try again"), QStringLiteral("Erneut versuchen")));
-                    box.exec();
-                }
-            });
-
-            return;
-        }
-
+    /* Never delete a newly added lamp when it does not match the tutorial
+     * task (e.g. a misspelled name). The Add Fixture dialog validates before
+     * accepting, and the tutorial status explains how to fix the fixture via
+     * Properties if one slipped through another path. */
+    if (m_active == true && m_repairingState == false)
         m_invalidFixtureMessage.clear();
-    }
 
     if (tutorialFixture == false)
         return;
@@ -3656,6 +3765,18 @@ void TutorialManager::slotModeChanged(int mode)
         && m_doc->mode() == Doc::Operate)
         m_operateVisited = true;
 
+    if (m_doc->mode() == Doc::Operate)
+        m_operateWarning = false;
+
+    updateOverlay();
+}
+
+void TutorialManager::slotControlAttemptedWithoutOperate()
+{
+    if (m_active == false || m_operateWarning == true)
+        return;
+
+    m_operateWarning = true;
     updateOverlay();
 }
 

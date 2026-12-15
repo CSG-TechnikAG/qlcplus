@@ -23,6 +23,47 @@
 namespace TutorialFixtureFactory
 {
 
+QString definitionManufacturer(TutorialUtils::FixtureKind kind)
+{
+    switch (kind)
+    {
+    case TutorialUtils::FixtureKind::LED:
+    case TutorialUtils::FixtureKind::MovingHead:
+        return QStringLiteral("Varytec");
+    case TutorialUtils::FixtureKind::Dimmer:
+    default:
+        return QStringLiteral("Generic");
+    }
+}
+
+QString definitionModel(TutorialUtils::FixtureKind kind)
+{
+    switch (kind)
+    {
+    case TutorialUtils::FixtureKind::LED:
+        return QStringLiteral("LED Typhoon PAR Outdoor (12x10)");
+    case TutorialUtils::FixtureKind::MovingHead:
+        return QStringLiteral("Hero Spot 90");
+    case TutorialUtils::FixtureKind::Dimmer:
+    default:
+        return QStringLiteral("Generic");
+    }
+}
+
+QString definitionModeName(TutorialUtils::FixtureKind kind)
+{
+    switch (kind)
+    {
+    case TutorialUtils::FixtureKind::LED:
+        return QStringLiteral("8 channel");
+    case TutorialUtils::FixtureKind::MovingHead:
+        return QStringLiteral("16 Channel");
+    case TutorialUtils::FixtureKind::Dimmer:
+    default:
+        return QString();
+    }
+}
+
 bool definitionForKind(Doc *doc, TutorialUtils::FixtureKind kind,
                        QLCFixtureDef **def, QLCFixtureMode **mode,
                        QString *modeName)
@@ -37,26 +78,12 @@ bool definitionForKind(Doc *doc, TutorialUtils::FixtureKind kind,
     if (doc == NULL || doc->fixtureDefCache() == NULL)
         return false;
 
-    QString manufacturer;
-    QString model;
-    QString wantedMode;
-
-    switch (kind)
-    {
-    case TutorialUtils::FixtureKind::LED:
-        manufacturer = QStringLiteral("Varytec");
-        model = QStringLiteral("LED Typhoon PAR Outdoor (12x10)");
-        wantedMode = QStringLiteral("8 channel");
-        break;
-    case TutorialUtils::FixtureKind::MovingHead:
-        manufacturer = QStringLiteral("Varytec");
-        model = QStringLiteral("Hero Spot 90");
-        wantedMode = QStringLiteral("16 Channel");
-        break;
-    case TutorialUtils::FixtureKind::Dimmer:
-    default:
+    if (kind == TutorialUtils::FixtureKind::Dimmer)
         return false; // generic dimmers are generated on the fly
-    }
+
+    const QString manufacturer = definitionManufacturer(kind);
+    const QString model = definitionModel(kind);
+    const QString wantedMode = definitionModeName(kind);
 
     QLCFixtureDef *fixtureDef = doc->fixtureDefCache()->fixtureDef(manufacturer, model);
     if (fixtureDef == NULL)

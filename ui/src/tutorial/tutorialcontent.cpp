@@ -261,15 +261,23 @@ QList<Step> chapter1Steps()
         Text("Task: add a dimmer",
              "Aufgabe: Füge einen Dimmer hinzu"),
         Text("Let's add your first lamp — a dimmer called <b>{{dimmer}}</b>.\n\n"
+             "A <b>dimmer</b> is the simplest kind of lamp: it has one channel that controls "
+             "brightness from <b>0</b> (off) to <b>255</b> (full). It cannot move or change colour, "
+             "but it is perfect for learning the basics.\n\n"
              "1. Click <b>Add fixture</b>.<br>"
-             "2. Choose the manufacturer <b>Generic</b> and the model <b>Generic Dimmer</b>.<br>"
+             "2. Use the <b>search bar</b> to find the fixture definition. The <b>folders</b> in the "
+             "list are the <b>brands</b> — expand <b>Generic</b> and choose model <b>Generic</b>.<br>"
              "3. Set the number of channels to <b>1</b>.<br>"
              "4. Enter the name <b>{{dimmer}}</b> and keep the suggested DMX address shown on the label.<br><br>"
              "All three values are checked: name, channel count and address. "
              "QLC+ will place the lamp on the stage for you as soon as it is added.",
              "Fügen wir deine erste Lampe hinzu — einen Dimmer namens <b>{{dimmer}}</b>.\n\n"
+             "Ein <b>Dimmer</b> ist die einfachste Art von Lampe: Er hat einen Kanal, der die Helligkeit "
+             "von <b>0</b> (aus) bis <b>255</b> (voll) steuert. Er kann weder die Farbe wechseln noch sich "
+             "bewegen, ist aber perfekt für die ersten Schritte.\n\n"
              "1. Klicke auf <b>Gerät hinzufügen</b>.<br>"
-             "2. Wähle den Hersteller <b>Generic</b> und das Modell <b>Generic Dimmer</b>.<br>"
+             "2. Nutze die <b>Suchleiste</b>, um die Gerätedefinition zu finden. Die <b>Ordner</b> in der "
+             "Liste sind die <b>Marken</b> — klappe <b>Generic</b> auf und wähle das Modell <b>Generic</b>.<br>"
              "3. Stelle die Anzahl der Kanäle auf <b>1</b>.<br>"
              "4. Gib den Namen <b>{{dimmer}}</b> ein und übernimm die vorgeschlagene DMX-Adresse vom Label.<br><br>"
              "Alle drei Werte werden geprüft: Name, Kanalanzahl und Adresse. "
@@ -411,14 +419,22 @@ QList<Step> chapter1Steps()
         Text("Task: add an LED",
              "Aufgabe: Füge eine LED hinzu"),
         Text("Now add a colour-changing LED called <b>{{led}}</b>.\n\n"
+             "An <b>LED</b> is a lamp with separate colour channels. This one has red, green, blue, "
+             "white, amber and UV plus a master dimmer: mix the colours for any shade and use the "
+             "dimmer for the overall brightness.\n\n"
              "1. Go to <b>Fixtures</b> and click <b>Add fixture</b>.<br>"
-             "2. Choose manufacturer <b>Varytec</b> and model <b>LED Typhoon PAR Outdoor (12x10)</b>.<br>"
+             "2. Use the <b>search bar</b> to find the fixture definition. The <b>folders</b> in the "
+             "list are the <b>brands</b> — expand <b>Varytec</b> and choose <b>LED Typhoon PAR Outdoor (12x10)</b>.<br>"
              "3. Switch the <b>mode</b> to <b>8 channel</b>. A fixture mode defines which channels the lamp uses — this one has red, green, blue, white, amber and UV.<br>"
              "4. Enter the name <b>{{led}}</b> and keep the suggested DMX address from the label.<br><br>"
              "The label checks all three values: name, 8 channels and address.",
              "Füge jetzt eine farbwechselnde LED namens <b>{{led}}</b> hinzu.\n\n"
+             "Eine <b>LED</b> ist eine Lampe mit eigenen Farbkanälen. Diese hier hat Rot, Grün, Blau, "
+             "Weiß, Amber und UV sowie einen Master-Dimmer: Mische die Farben für jeden Ton und nutze "
+             "den Dimmer für die Gesamthelligkeit.\n\n"
              "1. Gehe zu <b>Geräte</b> und klicke auf <b>Gerät hinzufügen</b>.<br>"
-             "2. Wähle Hersteller <b>Varytec</b> und Modell <b>LED Typhoon PAR Outdoor (12x10)</b>.<br>"
+             "2. Nutze die <b>Suchleiste</b>, um die Gerätedefinition zu finden. Die <b>Ordner</b> in der "
+             "Liste sind die <b>Marken</b> — klappe <b>Varytec</b> auf und wähle <b>LED Typhoon PAR Outdoor (12x10)</b>.<br>"
              "3. Wechsle den <b>Modus</b> auf <b>8 channel</b>. Ein Gerätemodus legt fest, welche Kanäle die Lampe nutzt — dieser hat Rot, Grün, Blau, Weiß, Amber und UV.<br>"
              "4. Gib den Namen <b>{{led}}</b> ein und übernimm die vorgeschlagene DMX-Adresse vom Label.<br><br>"
              "Das Label prüft alle drei Werte: Name, 8 Kanäle und Adresse."),
@@ -550,12 +566,27 @@ QList<Step> chapter1Steps()
     step = makeStep("add-movinghead",
         Text("Task: add a moving head",
              "Aufgabe: Füge einen Moving Head hinzu"),
-        Text("<b>Varytec</b> · <b>Hero Spot 90</b> · Mode <b>16 Channel</b>\n\n"
-             "The label shows the name, channel count and address to use. "
-             "There is nothing else to configure for this step.",
-             "<b>Varytec</b> · <b>Hero Spot 90</b> · Modus <b>16 Channel</b>\n\n"
-             "Das Label zeigt Name, Kanalanzahl und Adresse. "
-             "Für diesen Schritt ist sonst nichts weiter einzustellen."),
+        Text("Add a moving head called <b>{{movingHead}}</b>.\n\n"
+             "A <b>moving head</b> is a motorised lamp that can aim its beam anywhere on stage: "
+             "<b>Pan</b> turns it left/right and <b>Tilt</b> moves it up/down. It also has a dimmer, "
+             "a shutter and colour/gobo wheels, so one lamp can create many looks.\n\n"
+             "1. Go to <b>Fixtures</b> and click <b>Add fixture</b>.<br>"
+             "2. Use the <b>search bar</b> to find the fixture definition. The <b>folders</b> in the "
+             "list are the <b>brands</b> — expand <b>Varytec</b> and choose <b>Hero Spot 90</b>.<br>"
+             "3. Switch the <b>mode</b> to <b>16 Channel</b>.<br>"
+             "4. Enter the name <b>{{movingHead}}</b> and keep the suggested DMX address from the label.<br><br>"
+             "The label checks name, 16 channels and address.",
+             "Füge einen Moving Head namens <b>{{movingHead}}</b> hinzu.\n\n"
+             "Ein <b>Moving Head</b> ist eine motorisierte Lampe, die ihren Lichtkegel überall auf die "
+             "Bühne richten kann: <b>Pan</b> dreht sie nach links/rechts und <b>Tilt</b> bewegt sie nach "
+             "oben/unten. Außerdem hat er einen Dimmer, einen Shutter und Farb-/Gobo-Räder, sodass eine "
+             "Lampe viele Looks erzeugen kann.\n\n"
+             "1. Gehe zu <b>Geräte</b> und klicke auf <b>Gerät hinzufügen</b>.<br>"
+             "2. Nutze die <b>Suchleiste</b>, um die Gerätedefinition zu finden. Die <b>Ordner</b> in der "
+             "Liste sind die <b>Marken</b> — klappe <b>Varytec</b> auf und wähle <b>Hero Spot 90</b>.<br>"
+             "3. Wechsle den <b>Modus</b> auf <b>16 Channel</b>.<br>"
+             "4. Gib den Namen <b>{{movingHead}}</b> ein und übernimm die vorgeschlagene DMX-Adresse vom Label.<br><br>"
+             "Das Label prüft Name, 16 Kanäle und Adresse."),
         "addFixtureButton", Validator::FixtureAdded);
     step.params.insert("kind", "movingHead");
     step.enter = EnterAction::SwitchPage;

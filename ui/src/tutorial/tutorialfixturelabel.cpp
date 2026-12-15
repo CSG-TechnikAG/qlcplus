@@ -116,3 +116,107 @@ void TutorialFixtureLabel::paintEvent(QPaintEvent *event)
                          Qt::AlignRight | Qt::AlignVCenter, QStringLiteral("✓"));
     }
 }
+
+/* ------------------------------------------------------------------ */
+/* Fixture definition header (brand and model)                        */
+/* ------------------------------------------------------------------ */
+
+TutorialFixtureModelLabel::TutorialFixtureModelLabel(QWidget *parent)
+    : QWidget(parent)
+{
+    setMinimumHeight(54);
+    setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+}
+
+void TutorialFixtureModelLabel::setData(const QString &brand, const QString &model)
+{
+    m_brand = brand;
+    m_model = model;
+    update();
+}
+
+QString TutorialFixtureModelLabel::brand() const
+{
+    return m_brand;
+}
+
+QString TutorialFixtureModelLabel::model() const
+{
+    return m_model;
+}
+
+QSize TutorialFixtureModelLabel::sizeHint() const
+{
+    return QSize(400, 54);
+}
+
+QSize TutorialFixtureModelLabel::minimumSizeHint() const
+{
+    return QSize(250, 54);
+}
+
+void TutorialFixtureModelLabel::paintEvent(QPaintEvent *event)
+{
+    Q_UNUSED(event)
+
+    Theme *theme = Theme::instance();
+    QPainter painter(this);
+    painter.setRenderHint(QPainter::Antialiasing, true);
+
+    const QRectF card = rect().adjusted(1, 1, -1, -1);
+    const QColor background = theme->color(Theme::Surface);
+    const QColor border = theme->color(Theme::Border);
+    const QColor accent = theme->accent();
+    const QColor text = theme->color(Theme::Text);
+    const QColor textDim = theme->color(Theme::TextDim);
+
+    QPainterPath path;
+    path.addRoundedRect(card, 8, 8);
+    painter.fillPath(path, background);
+    painter.setPen(QPen(border, 1));
+    painter.drawPath(path);
+
+    /* Small accent tab matching the fixture label below. */
+    painter.save();
+    painter.setClipPath(path);
+    painter.fillRect(QRectF(card.left(), card.top(), 4, card.height()), accent);
+    painter.restore();
+
+    const bool german = TutorialContent::isGermanLanguage();
+    const int left = int(card.left()) + 14;
+    const int right = int(card.right()) - 12;
+    const int labelWidth = 54;
+
+    QFont captionFont = font();
+    captionFont.setPixelSize(11);
+    painter.setFont(captionFont);
+
+    QFont valueFont = font();
+    valueFont.setPixelSize(13);
+    valueFont.setWeight(QFont::DemiBold);
+
+    const int rowHeight = 20;
+    const int top = int(card.top()) + 6;
+
+    const QString brandCaption = german ? QStringLiteral("Marke") : QStringLiteral("Brand");
+    const QString modelCaption = german ? QStringLiteral("Modell") : QStringLiteral("Model");
+
+    painter.setPen(textDim);
+    painter.drawText(QRect(left, top, labelWidth, rowHeight),
+                     Qt::AlignLeft | Qt::AlignVCenter, brandCaption);
+    painter.drawText(QRect(left, top + rowHeight, labelWidth, rowHeight),
+                     Qt::AlignLeft | Qt::AlignVCenter, modelCaption);
+
+    painter.setFont(valueFont);
+    painter.setPen(text);
+    const QFontMetrics metrics(valueFont);
+    const QString brand = metrics.elidedText(m_brand, Qt::ElideRight,
+                                             right - (left + labelWidth));
+    const QString model = metrics.elidedText(m_model, Qt::ElideRight,
+                                             right - (left + labelWidth));
+    painter.drawText(QRect(left + labelWidth, top, right - (left + labelWidth), rowHeight),
+                     Qt::AlignLeft | Qt::AlignVCenter, brand);
+    painter.drawText(QRect(left + labelWidth, top + rowHeight,
+                           right - (left + labelWidth), rowHeight),
+                     Qt::AlignLeft | Qt::AlignVCenter, model);
+}

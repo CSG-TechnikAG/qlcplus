@@ -29,6 +29,8 @@ private slots:
     void chapterContent();
     void languageSelection();
     void deterministicNames();
+    void fixtureDefinitions();
+    void fixtureModelLabel();
 
     void progressRoundTrip();
     void progressMigration();

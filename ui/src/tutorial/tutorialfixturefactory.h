@@ -27,6 +27,12 @@ class Doc;
 namespace TutorialFixtureFactory
 {
 
+/** Brand/manufacturer and model of the fixture definition a tutorial family
+ *  uses. The generic dimmer is the special definition "Generic / Generic". */
+QString definitionManufacturer(TutorialUtils::FixtureKind kind);
+QString definitionModel(TutorialUtils::FixtureKind kind);
+QString definitionModeName(TutorialUtils::FixtureKind kind);
+
 /** Find the fixture definition/mode used for the given tutorial family.
  *  Returns false if the definition is not installed. */
 bool definitionForKind(Doc *doc, TutorialUtils::FixtureKind kind,

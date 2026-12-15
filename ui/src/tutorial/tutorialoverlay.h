@@ -29,6 +29,7 @@ class QMenu;
 class QAction;
 class QVBoxLayout;
 class TutorialFixtureLabel;
+class TutorialFixtureModelLabel;
 class QMouseEvent;
 
 struct TutorialOverlayData
@@ -56,6 +57,10 @@ struct TutorialOverlayData
     QString fixtureLabelName;
     int fixtureLabelChannels = 0;
     int fixtureLabelAddress = 0;    // zero-based DMX address
+
+    bool showFixtureModel = false;
+    QString fixtureBrand;
+    QString fixtureModel;
 };
 
 /** Full-window dimmer with holes around the highlighted widgets. */
@@ -117,6 +122,7 @@ private:
     QLabel *m_stepLabel;
     QLabel *m_title;
     QLabel *m_body;
+    TutorialFixtureModelLabel *m_fixtureModelLabel;
     TutorialFixtureLabel *m_fixtureLabel;
     QLabel *m_status;
     QLabel *m_progressLabel;

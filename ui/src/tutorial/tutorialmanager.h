@@ -32,6 +32,7 @@ class TutorialOverlay;
 class Tutorial3DPanel;
 class TutorialStartDialog;
 class TutorialOverlayData;
+class AddFixture;
 class MainShell;
 class QTimer;
 class App;
@@ -50,8 +51,15 @@ public:
     TutorialManager(App *app, Doc *doc, MainShell *shell, QObject *parent = NULL);
     ~TutorialManager();
 
+    /** The active tutorial controller, if any. */
+    static TutorialManager *instance();
+
     /** Open the chapter/level selection dialog. */
     void showStartDialog();
+
+    /** Decorate the Add Fixture dialog and install tutorial validation while
+     *  the current step asks the user to create a specific lamp. */
+    void prepareAddFixtureDialog(AddFixture *dialog);
 
     /** Start (or resume) a chapter by id. Returns false if the user cancelled
      *  the save prompt or the chapter is not implemented. */
@@ -102,6 +110,7 @@ private slots:
     void slotFunctionStarted(quint32 id);
     void slotFunctionStopped(quint32 id);
     void slotBlackoutChanged(bool state);
+    void slotControlAttemptedWithoutOperate();
 
 private:
     bool prepareWorkspace(bool restart);
@@ -128,6 +137,7 @@ private:
     QString nextFreeSlotName(TutorialUtils::FixtureKind kind) const;
     bool slotNameUsed(const QString &name) const;
     QString fixtureValidationProblem() const;
+    QString validateAddFixtureDialog(AddFixture *dialog) const;
     void captureFixtureNames();
     void normalizeTutorialFixtures();
     void layoutTutorialFixtures();
@@ -214,6 +224,7 @@ private:
     TutorialUtils::FixtureKind m_expectedKind;
 
     bool m_operateVisited;
+    bool m_operateWarning;
     bool m_projectSaved;
     bool m_cameraMoved;
     bool m_manualActionDone;

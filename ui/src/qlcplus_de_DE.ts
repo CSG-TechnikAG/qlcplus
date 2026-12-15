@@ -537,7 +537,7 @@
     <message>
         <location filename="app.cpp" line="399"/>
         <source>Cannot exit in Operate mode</source>
-        <translation>Im Betriebsmodus kann das Programm nicht beendet werden</translation>
+        <translation>Im Bedienungsmodus kann das Programm nicht beendet werden</translation>
     </message>
     <message>
         <location filename="app.cpp" line="287"/>
@@ -629,13 +629,13 @@ Willst du die wirklich stoppen und in den Entwicklungsmodus wechseln?</translati
     <message>
         <location filename="app.cpp" line="670"/>
         <source>Operate</source>
-        <translation>Betrieb</translation>
+        <translation>Bedienung</translation>
     </message>
     <message>
         <location filename="app.cpp" line="671"/>
         <location filename="app.cpp" line="699"/>
         <source>Switch to operate mode</source>
-        <translation>In den Betriebsmodus wechseln</translation>
+        <translation>In den Bedienungsmodus wechseln</translation>
     </message>
     <message>
         <location filename="app.cpp" line="682"/>
@@ -660,7 +660,11 @@ Willst du die wirklich stoppen und in den Entwicklungsmodus wechseln?</translati
     <message>
         <location filename="app.cpp" line="698"/>
         <source>&amp;Operate</source>
-        <translation>&amp;Betrieb</translation>
+        <translation>&amp;Bedienung</translation>
+    </message>
+    <message>
+        <source>Operate mode is not active. Switch to Operate mode to control the lamps.</source>
+        <translation>Der Bedienungsmodus ist nicht aktiv. Wechsle in den Bedienungsmodus, um die Lampen zu steuern.</translation>
     </message>
     <message>
         <location filename="app.cpp" line="719"/>
@@ -4559,6 +4563,14 @@ Der Assistent kennt keinen Unterschied zwischen einem Schalter und einem Regler,
     </message>
 </context>
 <context>
+    <name>MainShell</name>
+    <message>
+        <location filename="mainshell.cpp" line="1184"/>
+        <source>Operate</source>
+        <translation>Bedienung</translation>
+    </message>
+</context>
+<context>
     <name>PositionTool</name>
     <message>
         <location filename="positiontool.ui" line="33"/>
@@ -4571,7 +4583,7 @@ Der Assistent kennt keinen Unterschied zwischen einem Schalter und einem Regler,
     <message>
         <location filename="app.cpp" line="93"/>
         <source>Operate</source>
-        <translation>Betrieb</translation>
+        <translation>Bedienung</translation>
     </message>
     <message>
         <location filename="app.cpp" line="94"/>

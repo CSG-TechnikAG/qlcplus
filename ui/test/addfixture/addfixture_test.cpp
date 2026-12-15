@@ -490,6 +490,68 @@ void AddFixture_Test::selectionGeneric()
 }
 
 
+void AddFixture_Test::selectedDefinitionNames()
+{
+    AddFixture af(NULL, m_doc);
+    QCOMPARE(af.selectedManufacturer(), QString("Generic"));
+    QCOMPARE(af.selectedModel(), QString("Generic"));
+    QVERIFY(af.selectedModeName().isEmpty());
+
+    QTreeWidgetItem *varytec = NULL;
+    for (int i = 0; i < af.m_tree->topLevelItemCount(); ++i)
+    {
+        if (af.m_tree->topLevelItem(i)->text(0) == QString("Varytec"))
+        {
+            varytec = af.m_tree->topLevelItem(i);
+            break;
+        }
+    }
+    QVERIFY(varytec != NULL);
+    QTreeWidgetItem *hero = NULL;
+    for (int i = 0; i < varytec->childCount(); ++i)
+    {
+        if (varytec->child(i)->text(0) == QString("Hero Spot 90"))
+        {
+            hero = varytec->child(i);
+            break;
+        }
+    }
+    QVERIFY(hero != NULL);
+    af.m_tree->setCurrentItem(hero);
+    QCOMPARE(af.selectedManufacturer(), QString("Varytec"));
+    QCOMPARE(af.selectedModel(), QString("Hero Spot 90"));
+    QVERIFY(af.selectedModeName().isEmpty() == false);
+}
+
+void AddFixture_Test::tutorialValidator()
+{
+    AddFixture af(NULL, m_doc);
+    QVERIFY(af.tutorialHighlighted() == false);
+    af.setTutorialMode(true, "Use the search bar to find the fixture definition.");
+    QVERIFY(af.tutorialHighlighted() == true);
+    QCOMPARE(af.tutorialHintText(),
+             QString("Use the search bar to find the fixture definition."));
+
+    int calls = 0;
+    QString message = "Set the name to “Front Dimmer 1” — you can fix it right here.";
+    af.setAcceptValidator([&calls, &message]()
+    {
+        calls++;
+        return message;
+    });
+    af.accept();
+    QCOMPARE(calls, 1);
+    QVERIFY(af.result() != QDialog::Accepted);
+    QCOMPARE(af.tutorialErrorText(), message);
+
+    message.clear();
+    af.accept();
+    QCOMPARE(calls, 2);
+    QCOMPARE(af.result(), int(QDialog::Accepted));
+    QVERIFY(af.tutorialErrorText().isEmpty());
+    af.clearAcceptValidator();
+}
+
 void AddFixture_Test::rememberExpanded()
 {
     {

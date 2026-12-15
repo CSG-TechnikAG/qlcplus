@@ -58,6 +58,7 @@
 #include "fixtureremap.h"
 #include "addrgbpanel.h"
 #include "addfixture.h"
+#include "tutorial/tutorialmanager.h"
 #include "rdmmanager.h"
 #include "universe.h"
 #include "fixture.h"
@@ -1337,7 +1338,10 @@ void FixtureManager::initToolBar()
 }
 
 void FixtureManager::addFixture()
-{    AddFixture af(this, m_doc);
+{
+    AddFixture af(this, m_doc);
+    if (TutorialManager::instance() != NULL)
+        TutorialManager::instance()->prepareAddFixtureDialog(&af);
     if (af.exec() == QDialog::Rejected)
         return;
 

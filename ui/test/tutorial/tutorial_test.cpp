@@ -27,6 +27,7 @@
 #include "tutorialprogress.h"
 #include "tutorialstartdialog.h"
 #include "tutorialoverlay.h"
+#include "tutorialfixturelabel.h"
 #include "tutorialutils.h"
 #include "appcard.h"
 #include "theme.h"
@@ -90,6 +91,47 @@ void Tutorial_Test::chapterContent()
         QVERIFY2(step.body.de.isEmpty() == false, qPrintable("Missing German body: " + step.id));
         QVERIFY2(step.title.en.isEmpty() == false, qPrintable("Missing English title: " + step.id));
         QVERIFY2(step.body.en.isEmpty() == false, qPrintable("Missing English body: " + step.id));
+    }
+
+    /* The three fixture creation steps explain the lamp, the search bar and
+     * that the tree folders are the brands. The dimmer model is "Generic". */
+    for (const Step &step : chapter.steps)
+    {
+        if (step.id != "add-dimmer" && step.id != "add-led" && step.id != "add-movinghead")
+            continue;
+        QVERIFY2(step.body.en.contains("search bar", Qt::CaseInsensitive),
+                 qPrintable("Missing search bar hint: " + step.id));
+        QVERIFY2(step.body.en.contains("folders", Qt::CaseInsensitive),
+                 qPrintable("Missing brand folders hint: " + step.id));
+        QVERIFY2(step.body.en.contains("brands", Qt::CaseInsensitive),
+                 qPrintable("Missing brands hint: " + step.id));
+        QVERIFY2(step.body.de.contains("Suchleiste", Qt::CaseInsensitive),
+                 qPrintable("Missing German search hint: " + step.id));
+        QVERIFY2(step.body.de.contains("Ordner", Qt::CaseInsensitive),
+                 qPrintable("Missing German folders hint: " + step.id));
+        QVERIFY2(step.body.de.contains("Marken", Qt::CaseInsensitive),
+                 qPrintable("Missing German brands hint: " + step.id));
+    }
+    for (const Step &step : chapter.steps)
+    {
+        if (step.id == "add-dimmer")
+        {
+            QVERIFY(step.body.en.contains("model <b>Generic</b>"));
+            QVERIFY(step.body.en.contains("A <b>dimmer</b> is the simplest kind of lamp"));
+            QVERIFY(step.body.en.contains("Generic Dimmer") == false);
+            QVERIFY(step.body.de.contains("Generic Dimmer") == false);
+            QVERIFY(step.body.de.contains("Modell <b>Generic</b>"));
+        }
+        else if (step.id == "add-led")
+        {
+            QVERIFY(step.body.en.contains("An <b>LED</b> is a lamp with separate colour channels"));
+            QVERIFY(step.body.de.contains("Eine <b>LED</b> ist eine Lampe mit eigenen Farbkanälen"));
+        }
+        else if (step.id == "add-movinghead")
+        {
+            QVERIFY(step.body.en.contains("A <b>moving head</b> is a motorised lamp"));
+            QVERIFY(step.body.de.contains("Ein <b>Moving Head</b> ist eine motorisierte Lampe"));
+        }
     }
 
     /* The tasks from the goal document must all be represented. */
@@ -231,6 +273,56 @@ void Tutorial_Test::deterministicNames()
     QCOMPARE(heads.count(), 2);
     QCOMPARE(heads.last(), QString("Front Moving Head 2"));
     QCOMPARE(TutorialUtils::expectedChannels(FixtureKind::MovingHead), 16);
+}
+
+void Tutorial_Test::fixtureDefinitions()
+{
+    QCOMPARE(TutorialFixtureFactory::definitionManufacturer(FixtureKind::Dimmer),
+             QString("Generic"));
+    QCOMPARE(TutorialFixtureFactory::definitionModel(FixtureKind::Dimmer),
+             QString("Generic"));
+    QVERIFY(TutorialFixtureFactory::definitionModeName(FixtureKind::Dimmer).isEmpty());
+
+    QCOMPARE(TutorialFixtureFactory::definitionManufacturer(FixtureKind::LED),
+             QString("Varytec"));
+    QCOMPARE(TutorialFixtureFactory::definitionModel(FixtureKind::LED),
+             QString("LED Typhoon PAR Outdoor (12x10)"));
+    QCOMPARE(TutorialFixtureFactory::definitionModeName(FixtureKind::LED),
+             QString("8 channel"));
+
+    QCOMPARE(TutorialFixtureFactory::definitionManufacturer(FixtureKind::MovingHead),
+             QString("Varytec"));
+    QCOMPARE(TutorialFixtureFactory::definitionModel(FixtureKind::MovingHead),
+             QString("Hero Spot 90"));
+    QCOMPARE(TutorialFixtureFactory::definitionModeName(FixtureKind::MovingHead),
+             QString("16 Channel"));
+}
+
+void Tutorial_Test::fixtureModelLabel()
+{
+    TutorialFixtureModelLabel label;
+    label.resize(400, 60);
+    label.setData("Varytec", "Hero Spot 90");
+    QCOMPARE(label.brand(), QString("Varytec"));
+    QCOMPARE(label.model(), QString("Hero Spot 90"));
+    QVERIFY(label.sizeHint().width() > 0);
+    QVERIFY(label.sizeHint().height() > 0);
+
+    const QImage image = label.grab().toImage();
+    QVERIFY(image.isNull() == false);
+    QVERIFY(image.width() > 0 && image.height() > 0);
+
+    TutorialOverlayData data;
+    data.showFixtureModel = true;
+    data.fixtureBrand = "Varytec";
+    data.fixtureModel = "Hero Spot 90";
+    data.showFixtureLabel = true;
+    data.fixtureLabelName = "Front Moving Head 1";
+    data.fixtureLabelChannels = 16;
+    data.fixtureLabelAddress = 8;
+    QVERIFY(data.showFixtureModel == true);
+    QCOMPARE(data.fixtureBrand, QString("Varytec"));
+    QCOMPARE(data.fixtureModel, QString("Hero Spot 90"));
 }
 
 void Tutorial_Test::progressRoundTrip()

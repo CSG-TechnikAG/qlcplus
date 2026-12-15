@@ -133,6 +133,7 @@ TutorialPanel::TutorialPanel(QWidget *parent)
     , m_stepLabel(NULL)
     , m_title(NULL)
     , m_body(NULL)
+    , m_fixtureModelLabel(NULL)
     , m_fixtureLabel(NULL)
     , m_status(NULL)
     , m_progressLabel(NULL)
@@ -204,6 +205,11 @@ TutorialPanel::TutorialPanel(QWidget *parent)
     m_body->setTextFormat(Qt::RichText);
     m_body->setAttribute(Qt::WA_TransparentForMouseEvents, true);
     layout->addWidget(m_body);
+
+    m_fixtureModelLabel = new TutorialFixtureModelLabel(this);
+    m_fixtureModelLabel->setAttribute(Qt::WA_TransparentForMouseEvents, true);
+    m_fixtureModelLabel->hide();
+    layout->addWidget(m_fixtureModelLabel);
 
     m_fixtureLabel = new TutorialFixtureLabel(this);
     m_fixtureLabel->setAttribute(Qt::WA_TransparentForMouseEvents, true);
@@ -306,6 +312,10 @@ void TutorialPanel::updateTexts()
 
     m_title->setText(m_data.stepTitle);
     m_body->setText(m_data.stepBody);
+
+    m_fixtureModelLabel->setVisible(m_data.showFixtureModel);
+    if (m_data.showFixtureModel == true)
+        m_fixtureModelLabel->setData(m_data.fixtureBrand, m_data.fixtureModel);
 
     m_fixtureLabel->setVisible(m_data.showFixtureLabel);
     if (m_data.showFixtureLabel == true)

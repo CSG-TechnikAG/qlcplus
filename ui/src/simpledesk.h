@@ -138,6 +138,11 @@ public:
     uchar fixtureChannelValue(quint32 fixtureID, quint32 channelIndex) const;
     bool isFixtureChannelOverridden(quint32 fixtureID, quint32 channelIndex) const;
 
+signals:
+    /** Emitted when the user moves/resets a channel while QLC+ is not in
+     *  Operate mode. The UI uses this to explain why the lamps do not react. */
+    void controlAttemptedWithoutOperate();
+
 private:
     void initUniversesCombo();
     void initUniverseSliders();

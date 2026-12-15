@@ -22,6 +22,7 @@
 
 #include <QWidget>
 #include <QList>
+#include <functional>
 
 #include "ui_addfixture.h"
 #include "fixture.h"
@@ -30,6 +31,8 @@ class QLCFixtureDefCache;
 class QTreeWidgetItem;
 class QLCFixtureMode;
 class QLCFixtureDef;
+class QLabel;
+class QPaintEvent;
 class OutputMap;
 class QString;
 class Doc;
@@ -91,6 +94,32 @@ public:
     /** Get if the entered address is valid or not */
     bool invalidAddress() const;
 
+    /** Currently selected manufacturer/model/mode names. For the generic
+     *  dimmer manufacturer and model are both "Generic". */
+    QString selectedManufacturer() const;
+    QString selectedModel() const;
+    QString selectedModeName() const;
+
+    /** Interactive tutorial support: draw the accent border and show a hint
+     *  banner inside the dialog while the user picks a fixture. */
+    void setTutorialMode(bool enabled, const QString &hintText = QString());
+    bool tutorialHighlighted() const;
+    QString tutorialHintText() const;
+    QString tutorialErrorText() const;
+
+    /** Optional validation callback invoked when OK is pressed. Returning a
+     *  non-empty string keeps the dialog open and displays the message. */
+    void setAcceptValidator(const std::function<QString()> &validator);
+    void clearAcceptValidator();
+
+public slots:
+    /** @reimp */
+    void accept() override;
+
+protected:
+    void paintEvent(QPaintEvent *event) override;
+    void updateTutorialStyles();
+
 protected:
     const Doc* m_doc;
     QLCFixtureDef* m_fixtureDef;
@@ -105,6 +134,15 @@ protected:
     quint32 m_gapValue;
     quint32 m_channelsValue;
     bool m_invalidAddressFlag;
+
+    QString m_selectedManufacturer;
+    QString m_selectedModel;
+
+    bool m_tutorialHighlight;
+    QWidget *m_tutorialBox;
+    QLabel *m_tutorialHint;
+    QLabel *m_tutorialError;
+    std::function<QString()> m_acceptValidator;
 
     /*********************************************************************
      * Fillers

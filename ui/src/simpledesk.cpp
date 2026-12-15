@@ -1058,6 +1058,8 @@ void SimpleDesk::slotUniversePageChanged(int page)
 void SimpleDesk::slotUniverseResetClicked()
 {
     qDebug() << Q_FUNC_INFO;
+    if (m_doc != NULL && m_doc->mode() != Doc::Operate)
+        emit controlAttemptedWithoutOperate();
     m_engine->resetUniverse(m_currentUniverse);
     m_universePageSpin->setValue(1);
     if (m_viewModeButton->isChecked() == false)
@@ -1080,6 +1082,9 @@ void SimpleDesk::slotUniverseResetClicked()
 
 void SimpleDesk::slotChannelResetClicked(quint32 fxID, quint32 channel)
 {
+    if (m_doc != NULL && m_doc->mode() != Doc::Operate)
+        emit controlAttemptedWithoutOperate();
+
     if (fxID != Fixture::invalidId())
     {
         Fixture *fixture = m_doc->fixture(fxID);
@@ -1176,6 +1181,9 @@ void SimpleDesk::slotAliasChanged()
 
 void SimpleDesk::slotUniverseSliderValueChanged(quint32 fid, quint32 chan, uchar value)
 {
+    if (m_doc != NULL && m_doc->mode() != Doc::Operate)
+        emit controlAttemptedWithoutOperate();
+
     QVariant var(sender()->property(PROP_ADDRESS));
     if (var.isValid()) // Not true with disabled sliders
     {
@@ -1416,6 +1424,9 @@ void SimpleDesk::slotPlaybackValueChanged(uchar value)
 
 void SimpleDesk::slotGroupValueChanged(quint32 groupID, uchar value)
 {
+    if (m_doc != NULL && m_doc->mode() != Doc::Operate)
+        emit controlAttemptedWithoutOperate();
+
     ChannelsGroup *group = m_doc->channelsGroup(groupID);
     if (group == NULL)
         return;
