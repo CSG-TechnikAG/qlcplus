@@ -29,6 +29,7 @@ class QSlider;
 class QLabel;
 class QPushButton;
 class QSpinBox;
+class QDoubleSpinBox;
 class Doc;
 
 /** @addtogroup ui_vc_props
@@ -114,6 +115,8 @@ private:
     QSpinBox *m_fixtureMovement;
     QCheckBox *m_invertPan;
     QCheckBox *m_invertTilt;
+    QDoubleSpinBox *m_maxStrobeSpin;
+    QDoubleSpinBox *m_maxFogSpin;
 
     InputSelectionWidget *m_enableInput;
     InputSelectionWidget *m_presetInput;

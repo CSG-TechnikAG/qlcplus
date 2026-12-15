@@ -145,6 +145,12 @@ bool VCLiveMusicPreset::loadXML(QXmlStreamReader &root)
                 m_settings.primaryColor = QColor(primary);
             if (secondary.isEmpty() == false)
                 m_settings.secondaryColor = QColor(secondary);
+            if (sAttrs.hasAttribute(KXMLQLCVCLiveMusicMaxStrobe))
+                m_settings.maxStrobeSeconds = qBound(0.0,
+                        sAttrs.value(KXMLQLCVCLiveMusicMaxStrobe).toString().toDouble(), 60.0);
+            if (sAttrs.hasAttribute(KXMLQLCVCLiveMusicMaxFog))
+                m_settings.maxFogSeconds = qBound(0.0,
+                        sAttrs.value(KXMLQLCVCLiveMusicMaxFog).toString().toDouble(), 60.0);
             root.skipCurrentElement();
         }
         else if (root.name() == KXMLQLCVCWidgetInput)
@@ -222,6 +228,10 @@ bool VCLiveMusicPreset::saveXML(QXmlStreamWriter *doc) const
         doc->writeAttribute(KXMLQLCVCLiveMusicPrimaryColor, m_settings.primaryColor.name());
     if (m_settings.secondaryColor.isValid())
         doc->writeAttribute(KXMLQLCVCLiveMusicSecondaryColor, m_settings.secondaryColor.name());
+    doc->writeAttribute(KXMLQLCVCLiveMusicMaxStrobe,
+                        QString::number(m_settings.maxStrobeSeconds, 'f', 2));
+    doc->writeAttribute(KXMLQLCVCLiveMusicMaxFog,
+                        QString::number(m_settings.maxFogSeconds, 'f', 2));
     doc->writeEndElement();
 
     if (m_inputSource.isNull() == false && m_inputSource->isValid())

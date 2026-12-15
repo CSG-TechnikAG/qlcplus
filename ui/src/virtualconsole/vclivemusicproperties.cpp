@@ -22,6 +22,7 @@
 #include <QSet>
 #include <QSlider>
 #include <QSpinBox>
+#include <QDoubleSpinBox>
 #include <QSplitter>
 #include <QTabWidget>
 #include <QTreeWidget>
@@ -135,13 +136,9 @@ void VCLiveMusicProperties::buildUi()
     QGroupBox *colorGroup = new QGroupBox(tr("Colour"), showTab);
     QFormLayout *colorForm = new QFormLayout(colorGroup);
     m_colorModeCombo = new QComboBox(colorGroup);
-    m_colorModeCombo->addItem(LiveMusic::colorModeName(LiveMusic::ColorAuto), LiveMusic::ColorAuto);
-    m_colorModeCombo->addItem(LiveMusic::colorModeName(LiveMusic::ColorRainbow), LiveMusic::ColorRainbow);
-    m_colorModeCombo->addItem(LiveMusic::colorModeName(LiveMusic::ColorDuotone), LiveMusic::ColorDuotone);
-    m_colorModeCombo->addItem(LiveMusic::colorModeName(LiveMusic::ColorWarm), LiveMusic::ColorWarm);
-    m_colorModeCombo->addItem(LiveMusic::colorModeName(LiveMusic::ColorCool), LiveMusic::ColorCool);
-    m_colorModeCombo->addItem(LiveMusic::colorModeName(LiveMusic::ColorSingle), LiveMusic::ColorSingle);
-    colorForm->addRow(tr("Colour mode"), m_colorModeCombo);
+    for (int mode = LiveMusic::ColorAuto; mode <= LiveMusic::ColorOcean; mode++)
+        m_colorModeCombo->addItem(LiveMusic::colorModeName(mode), mode);
+    colorForm->addRow(tr("Colour scheme"), m_colorModeCombo);
 
     QWidget *colorRow = new QWidget(colorGroup);
     QHBoxLayout *colorLayout = new QHBoxLayout(colorRow);
@@ -201,6 +198,26 @@ void VCLiveMusicProperties::buildUi()
     effectsLayout->addWidget(m_allowBeam, 1, 0);
     effectsLayout->addWidget(m_allowSmoke, 1, 1);
     showLayout->addWidget(effectsGroup);
+
+    QGroupBox *safetyGroup = new QGroupBox(tr("Safety limits"), showTab);
+    QFormLayout *safetyForm = new QFormLayout(safetyGroup);
+    m_maxStrobeSpin = new QDoubleSpinBox(safetyGroup);
+    m_maxStrobeSpin->setRange(0.0, 30.0);
+    m_maxStrobeSpin->setDecimals(1);
+    m_maxStrobeSpin->setSingleStep(0.5);
+    m_maxStrobeSpin->setSuffix(" s");
+    m_maxStrobeSpin->setValue(3.0);
+    m_maxStrobeSpin->setToolTip(tr("Hard limit for strobe output per effect rendition (0 disables strobe)"));
+    m_maxFogSpin = new QDoubleSpinBox(safetyGroup);
+    m_maxFogSpin->setRange(0.0, 30.0);
+    m_maxFogSpin->setDecimals(1);
+    m_maxFogSpin->setSingleStep(0.5);
+    m_maxFogSpin->setSuffix(" s");
+    m_maxFogSpin->setValue(3.0);
+    m_maxFogSpin->setToolTip(tr("Hard limit for total fog/haze output per song (0 disables fog)"));
+    safetyForm->addRow(tr("Max strobe per effect"), m_maxStrobeSpin);
+    safetyForm->addRow(tr("Max fog per song"), m_maxFogSpin);
+    showLayout->addWidget(safetyGroup);
 
     QGroupBox *limitGroup = new QGroupBox(tr("Boundaries"), showTab);
     QFormLayout *limitForm = new QFormLayout(limitGroup);
@@ -316,6 +333,10 @@ void VCLiveMusicProperties::buildUi()
     connect(m_allowPrism, &QCheckBox::toggled, this, &VCLiveMusicProperties::slotGeneralChanged);
     connect(m_allowBeam, &QCheckBox::toggled, this, &VCLiveMusicProperties::slotGeneralChanged);
     connect(m_allowSmoke, &QCheckBox::toggled, this, &VCLiveMusicProperties::slotGeneralChanged);
+    connect(m_maxStrobeSpin, static_cast<void (QDoubleSpinBox::*)(double)>(&QDoubleSpinBox::valueChanged),
+            this, &VCLiveMusicProperties::slotGeneralChanged);
+    connect(m_maxFogSpin, static_cast<void (QDoubleSpinBox::*)(double)>(&QDoubleSpinBox::valueChanged),
+            this, &VCLiveMusicProperties::slotGeneralChanged);
     connect(m_primaryButton, &QPushButton::clicked, this, &VCLiveMusicProperties::slotPrimaryColorClicked);
     connect(m_secondaryButton, &QPushButton::clicked, this, &VCLiveMusicProperties::slotSecondaryColorClicked);
     connect(primaryAuto, &QPushButton::clicked, this, &VCLiveMusicProperties::slotPrimaryClearClicked);
@@ -435,6 +456,8 @@ void VCLiveMusicProperties::loadPresetEditor()
     m_allowPrism->setChecked(preset->m_settings.allowPrism);
     m_allowBeam->setChecked(preset->m_settings.allowBeam);
     m_allowSmoke->setChecked(preset->m_settings.allowSmoke);
+    m_maxStrobeSpin->setValue(preset->m_settings.maxStrobeSeconds);
+    m_maxFogSpin->setValue(preset->m_settings.maxFogSeconds);
     m_energyLabel->setText(QString::number(preset->m_settings.energy) + "%");
     m_intensityLabel->setText(QString::number(preset->m_settings.intensityLimit) + "%");
     m_movementRangeLabel->setText(QString::number(preset->m_settings.movementRange) + "%");
@@ -471,6 +494,8 @@ void VCLiveMusicProperties::savePresetEditor()
     preset->m_settings.allowPrism = m_allowPrism->isChecked();
     preset->m_settings.allowBeam = m_allowBeam->isChecked();
     preset->m_settings.allowSmoke = m_allowSmoke->isChecked();
+    preset->m_settings.maxStrobeSeconds = m_maxStrobeSpin->value();
+    preset->m_settings.maxFogSeconds = m_maxFogSpin->value();
     preset->m_inputSource = m_presetInput->inputSource();
     preset->m_keySequence = m_presetInput->keySequence();
 

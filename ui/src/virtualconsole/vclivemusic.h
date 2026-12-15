@@ -30,9 +30,13 @@ class QLabel;
 class QToolButton;
 class QPushButton;
 class QProgressBar;
+class QSlider;
 class QTimer;
 class FlowLayout;
 class VCLiveMusicProperties;
+class AppSwitch;
+class ThumbnailWidget;
+class QImage;
 
 /** @addtogroup ui_vc_widgets
  * @{
@@ -140,12 +144,20 @@ private slots:
     void slotSongAnalysisReady(const QString &songKey, const LiveMusic::Song &song);
     void slotEnableClicked(bool checked);
     void slotPresetClicked();
+    void slotPrevClicked();
+    void slotPlayClicked();
+    void slotNextClicked();
+    void slotVolumeButtonClicked();
+    void slotVolumeSliderChanged(int value);
+    void slotVolumeDebounce();
+    void slotThumbnailReady(const QString &songKey, const QImage &thumbnail);
 
 private:
     void startTracking();
     void stopTrackingIfUnused();
     void updateUI(const LiveMusic::FrameInfo &info);
     void clearOutput();
+    void updatePlaybackControls();
 
     static int s_widgetCount;
 
@@ -162,12 +174,23 @@ private:
     bool m_outputActive;
     qint64 m_lastUIUpdate;
     QKeySequence m_enableKeySequence;
+    bool m_syncingControls;
+    double m_lastVolumeBeforeMute;
+    int m_pendingVolume;
+    QTimer *m_volumeDebounce;
 
     /*********************************************************************
      * Widgets
      *********************************************************************/
 private:
-    QToolButton *m_enableButton;
+    AppSwitch *m_enableSwitch;
+    QLabel *m_liveLabel;
+    ThumbnailWidget *m_thumbnail;
+    QToolButton *m_prevButton;
+    QToolButton *m_playButton;
+    QToolButton *m_nextButton;
+    QToolButton *m_volumeButton;
+    QSlider *m_volumeSlider;
     QLabel *m_songLabel;
     QLabel *m_infoLabel;
     QLabel *m_sceneLabel;

@@ -9,6 +9,9 @@
 */
 
 #include <QtMath>
+#include <QPointF>
+#include <QStringList>
+#include <climits>
 
 #include <algorithm>
 #include <cmath>
@@ -16,9 +19,11 @@
 #include "livemusicengine.h"
 #include "qlccapability.h"
 #include "qlcfixturedef.h"
+#include "qlcfixturehead.h"
 #include "qlcfixturemode.h"
 #include "qlcphysical.h"
 #include "fixture.h"
+#include "monitorproperties.h"
 #include "doc.h"
 
 namespace LiveMusic
@@ -43,6 +48,14 @@ static double smoothStep(double t)
 {
     t = clamp01(t);
     return t * t * (3.0 - 2.0 * t);
+}
+
+static QColor mixColor(const QColor &a, const QColor &b, double t)
+{
+    t = clamp01(t);
+    return QColor(int(lerp(a.red(), b.red(), t)),
+                  int(lerp(a.green(), b.green(), t)),
+                  int(lerp(a.blue(), b.blue(), t)));
 }
 
 static quint32 hashString(const QString &text)
@@ -121,6 +134,31 @@ QString sceneName(int scene)
     case SceneBuild: return QObject::tr("Build Up");
     case SceneWhiteOut: return QObject::tr("White Out");
     case SceneBallyhoo: return QObject::tr("Ballyhoo");
+    case SceneMarquee: return QObject::tr("Marquee");
+    case SceneAlternating: return QObject::tr("Alternating");
+    case SceneColorWave: return QObject::tr("Colour Wave");
+    case SceneRipple: return QObject::tr("Ripple");
+    case SceneSparkle: return QObject::tr("Sparkle");
+    case SceneTwinkle: return QObject::tr("Twinkle");
+    case SceneComet: return QObject::tr("Comet");
+    case SceneScannerSweep: return QObject::tr("Scanner Sweep");
+    case SceneColorWipe: return QObject::tr("Colour Wipe");
+    case ScenePinwheel: return QObject::tr("Pinwheel");
+    case SceneSplitChase: return QObject::tr("Split Chase");
+    case SceneStrobeChase: return QObject::tr("Strobe Chase");
+    case SceneBreathe: return QObject::tr("Breathe");
+    case SceneHeartbeat: return QObject::tr("Heartbeat");
+    case SceneBlink: return QObject::tr("Blink");
+    case SceneChecker: return QObject::tr("Checkerboard");
+    case SceneVULevels: return QObject::tr("Level Meter");
+    case SceneFireflies: return QObject::tr("Fireflies");
+    case SceneAmbientGlow: return QObject::tr("Ambient Glow");
+    case SceneColorFade: return QObject::tr("Colour Fade");
+    case SceneSoftChase: return QObject::tr("Soft Chase");
+    case SceneMoonlight: return QObject::tr("Moonlight");
+    case SceneSunrise: return QObject::tr("Sunrise");
+    case SceneDrift: return QObject::tr("Drift");
+    case SceneRoomWash: return QObject::tr("Room Wash");
     default: return QObject::tr("Auto");
     }
 }
@@ -134,6 +172,12 @@ QString colorModeName(int mode)
     case ColorWarm: return QObject::tr("Warm");
     case ColorCool: return QObject::tr("Cool");
     case ColorSingle: return QObject::tr("Single colour");
+    case ColorFiery: return QObject::tr("Fiery");
+    case ColorElectric: return QObject::tr("Electric");
+    case ColorNature: return QObject::tr("Nature");
+    case ColorNeon: return QObject::tr("Neon");
+    case ColorSunset: return QObject::tr("Sunset");
+    case ColorOcean: return QObject::tr("Ocean");
     case ColorAuto:
     default: return QObject::tr("Auto");
     }
@@ -154,55 +198,309 @@ QString movementStyleName(int style)
     }
 }
 
+/*****************************************************************************
+ * Colour palettes
+ *****************************************************************************/
+
 static QList<QColor> paletteForStyle(int style)
 {
     QList<QColor> palette;
     switch (style)
     {
     case StyleParty:
-        palette << QColor("#FF2DAF") << QColor("#00E5FF") << QColor("#FFE600")
-                << QColor("#00FF66") << QColor("#FF7A00") << QColor("#FFFFFF")
-                << QColor("#8A2BE2") << QColor("#FF2020");
+        palette << QColor("#FF2D8D") << QColor("#00D8FF") << QColor("#FFD000")
+                << QColor("#39FF14") << QColor("#FF5A00") << QColor("#8A2BFF");
         break;
     case StyleEDM:
-        palette << QColor("#00BFFF") << QColor("#FF00FF") << QColor("#00FF80")
-                << QColor("#FFFFFF") << QColor("#7B2CFF") << QColor("#FF3300");
+        palette << QColor("#00B8FF") << QColor("#FF00C8") << QColor("#7A00FF")
+                << QColor("#00FF7F") << QColor("#FF4D00") << QColor("#FFE000");
         break;
     case StyleRock:
-        palette << QColor("#FF2000") << QColor("#FF8000") << QColor("#FFFFFF")
-                << QColor("#FFD000") << QColor("#FF0040");
+        palette << QColor("#FF1A00") << QColor("#FF6A00") << QColor("#FFB000")
+                << QColor("#003CFF") << QColor("#B00020");
         break;
     case StylePop:
-        palette << QColor("#FF2DAF") << QColor("#00E5FF") << QColor("#FFE600")
-                << QColor("#A65CFF") << QColor("#FFFFFF");
+        palette << QColor("#FF3DA5") << QColor("#00D4FF") << QColor("#FFD400")
+                << QColor("#9B30FF") << QColor("#FF5C00");
         break;
     case StyleHipHop:
-        palette << QColor("#00FF66") << QColor("#9D00FF") << QColor("#FFD000")
-                << QColor("#FFFFFF") << QColor("#FF4000");
+        palette << QColor("#00FF66") << QColor("#9B00FF") << QColor("#FFD000")
+                << QColor("#FF4D00") << QColor("#00B8FF");
         break;
     case StyleMetal:
-        palette << QColor("#FF0000") << QColor("#FFFFFF") << QColor("#4000FF")
-                << QColor("#FF8000") << QColor("#202020");
+        palette << QColor("#FF0000") << QColor("#FF4D00") << QColor("#6A00FF")
+                << QColor("#B8003C") << QColor("#FFB000");
         break;
     case StyleJazz:
-        palette << QColor("#FFB347") << QColor("#3A5FCD") << QColor("#FFE4B5")
-                << QColor("#6A5ACD") << QColor("#FF8C69");
+        palette << QColor("#FF9A00") << QColor("#1F4BFF") << QColor("#00A6A6")
+                << QColor("#D0006A") << QColor("#7A4DFF");
         break;
     case StyleReggae:
         palette << QColor("#E60000") << QColor("#FFD700") << QColor("#00A650")
-                << QColor("#FFFFFF");
+                << QColor("#00C8FF");
         break;
     case StyleAcoustic:
-        palette << QColor("#FFDAB9") << QColor("#FFA07A") << QColor("#FFF8DC")
-                << QColor("#87CEEB") << QColor("#DDA0DD");
+        palette << QColor("#FF9E2C") << QColor("#00808A") << QColor("#FF5C5C")
+                << QColor("#6A4C93") << QColor("#C8A165");
         break;
     case StyleUnknown:
     default:
-        palette << QColor("#FFFFFF") << QColor("#FF3030") << QColor("#30FF60")
-                << QColor("#3060FF") << QColor("#FF30E0");
+        palette << QColor("#FF2020") << QColor("#20FF50") << QColor("#2050FF")
+                << QColor("#FF20C0") << QColor("#FFB000");
         break;
     }
     return palette;
+}
+
+static QList<QColor> paletteForMode(int mode)
+{
+    QList<QColor> palette;
+    switch (mode)
+    {
+    case ColorWarm:
+        palette << QColor("#FF2000") << QColor("#FF5A00") << QColor("#FF9500")
+                << QColor("#FFD000");
+        break;
+    case ColorCool:
+        palette << QColor("#0040FF") << QColor("#00A8FF") << QColor("#00FFD0")
+                << QColor("#6A00FF");
+        break;
+    case ColorFiery:
+        palette << QColor("#FF0000") << QColor("#FF3C00") << QColor("#FF7A00")
+                << QColor("#FFB000");
+        break;
+    case ColorElectric:
+        palette << QColor("#00E5FF") << QColor("#0066FF") << QColor("#FF00D4")
+                << QColor("#FFE600");
+        break;
+    case ColorNature:
+        palette << QColor("#00A650") << QColor("#39FF14") << QColor("#FFD000")
+                << QColor("#FF8A00") << QColor("#00C8A0");
+        break;
+    case ColorNeon:
+        palette << QColor("#FF00E6") << QColor("#00FFFF") << QColor("#7CFF00")
+                << QColor("#FFE600") << QColor("#FF0066");
+        break;
+    case ColorSunset:
+        palette << QColor("#FF3D00") << QColor("#FF2D8D") << QColor("#8A2BFF")
+                << QColor("#FFB000");
+        break;
+    case ColorOcean:
+        palette << QColor("#003CFF") << QColor("#0090FF") << QColor("#00D8FF")
+                << QColor("#00FFD0") << QColor("#1F2A8A");
+        break;
+    default:
+        break;
+    }
+    return palette;
+}
+
+static int capabilityMatchingName(const QLCChannel *channel,
+                                  const QStringList &needles, int fallback)
+{
+    if (channel == NULL)
+        return fallback;
+    foreach (QLCCapability *cap, channel->capabilities())
+    {
+        const QString name = cap->name().toLower();
+        foreach (const QString &needle, needles)
+        {
+            if (name.contains(needle))
+                return cap->middle();
+        }
+    }
+    return fallback;
+}
+
+static int slowRotationValue(const QLCChannel *channel, double strength)
+{
+    if (channel == NULL)
+        return 140;
+    foreach (QLCCapability *cap, channel->capabilities())
+    {
+        const QString name = cap->name().toLower();
+        if (name.contains("rotation") || name.contains("rotate"))
+        {
+            const double t = clamp01(0.10 + 0.18 * clamp01(strength));
+            return int(lerp(cap->min(), cap->max(), t));
+        }
+    }
+    return int(lerp(132.0, 155.0, clamp01(strength)));
+}
+
+static int shutterOpenValue(const QLCChannel *channel)
+{
+    if (channel == NULL)
+        return 0;
+    foreach (QLCCapability *cap, channel->capabilities())
+    {
+        if (cap->preset() == QLCCapability::ShutterOpen)
+            return cap->min();
+    }
+    const QStringList needles = QStringList() << "open" << "no function"
+                                               << "on" << "no";
+    foreach (QLCCapability *cap, channel->capabilities())
+    {
+        const QString name = cap->name().trimmed().toLower();
+        foreach (const QString &needle, needles)
+        {
+            if (name == needle || name.startsWith(needle + " ")
+                    || name.contains(needle))
+            {
+                // A pure strobe channel's neutral value is usually its
+                // lowest range (strobe off).
+                return cap->min();
+            }
+        }
+    }
+    return 0;
+}
+
+static int shutterCloseValue(const QLCChannel *channel)
+{
+    if (channel == NULL)
+        return 0;
+    foreach (QLCCapability *cap, channel->capabilities())
+    {
+        if (cap->preset() == QLCCapability::ShutterClose)
+            return cap->min();
+    }
+    foreach (QLCCapability *cap, channel->capabilities())
+    {
+        const QString name = cap->name().trimmed().toLower();
+        if (name.contains("close") || name.contains("off")
+                || name.contains("blackout"))
+            return cap->min();
+    }
+    return 0;
+}
+
+static int strobeValueForHz(const QLCChannel *channel, double hz)
+{
+    if (channel == NULL)
+        return 0;
+    hz = qBound(0.0, hz, 30.0);
+    const double t = clamp01(hz / 20.0);
+    foreach (QLCCapability *cap, channel->capabilities())
+    {
+        if (cap->preset() == QLCCapability::StrobeSlowToFast
+                || cap->preset() == QLCCapability::StrobeFrequency
+                || cap->preset() == QLCCapability::StrobeFreqRange)
+        {
+            return int(lerp(cap->min(), cap->max(), t));
+        }
+        if (cap->preset() == QLCCapability::StrobeFastToSlow)
+        {
+            return int(lerp(cap->max(), cap->min(), t));
+        }
+        if (cap->preset() == QLCCapability::StrobeRandom
+                || cap->preset() == QLCCapability::StrobeRandomSlowToFast
+                || cap->preset() == QLCCapability::StrobeRandomFastToSlow)
+        {
+            return int(lerp(cap->min(), cap->max(), t));
+        }
+    }
+
+    // Preset-defined strobe channels often have a single synthetic 0..255
+    // capability ("Strobe (Slow to fast)").
+    if (channel->preset() == QLCChannel::ShutterStrobeSlowFast
+            || channel->preset() == QLCChannel::ShutterStrobeFastSlow)
+    {
+        const bool fastFirst = channel->preset() == QLCChannel::ShutterStrobeFastSlow;
+        const QList<QLCCapability *> caps = channel->capabilities();
+        const int minValue = caps.isEmpty() ? 0 : caps.first()->min();
+        const int maxValue = caps.isEmpty() ? 255 : caps.first()->max();
+        return fastFirst ? int(lerp(maxValue, minValue, t))
+                         : int(lerp(minValue, maxValue, t));
+    }
+
+    return int(lerp(0.0, 255.0, t));
+}
+
+static int goboRotationValue(const QLCChannel *channel, bool rotating)
+{
+    if (channel == NULL)
+        return 0;
+    foreach (QLCCapability *cap, channel->capabilities())
+    {
+        if (cap->preset() == QLCCapability::RotationStop)
+            continue;
+        if (rotating)
+        {
+            const QString name = cap->name().toLower();
+            const bool clockwise = name.contains("clockwise")
+                    && name.contains("counter") == false;
+            if (cap->preset() == QLCCapability::RotationClockwiseFastToSlow
+                    || (clockwise && name.contains("fast to slow")))
+                return int(lerp(cap->min(), cap->max(), 0.80));
+            if (cap->preset() == QLCCapability::RotationClockwiseSlowToFast
+                    || (clockwise && name.contains("slow to fast")))
+                return int(lerp(cap->min(), cap->max(), 0.20));
+            if (cap->preset() == QLCCapability::RotationCounterClockwiseSlowToFast
+                    || (name.contains("counterclockwise") && name.contains("slow to fast")))
+                return int(lerp(cap->min(), cap->max(), 0.20));
+            if (cap->preset() == QLCCapability::RotationCounterClockwiseFastToSlow
+                    || (name.contains("counterclockwise") && name.contains("fast to slow")))
+                return int(lerp(cap->min(), cap->max(), 0.80));
+            if (name.contains("rotate") || name.contains("rotation")
+                    || name.contains("spin"))
+                return cap->middle();
+        }
+    }
+    foreach (QLCCapability *cap, channel->capabilities())
+    {
+        if (cap->preset() == QLCCapability::RotationStop)
+            return cap->middle();
+        const QString name = cap->name().trimmed().toLower();
+        if (name.contains("stop") || name.contains("off") || name == "no function")
+            return cap->middle();
+    }
+    return 0;
+}
+
+static int colorWheelOffValue(const QLCChannel *channel, bool allowWhite)
+{
+    if (channel == NULL)
+        return 0;
+    foreach (QLCCapability *cap, channel->capabilities())
+    {
+        const QString name = cap->name().trimmed().toLower();
+        if (name == "no" || name.startsWith("no ")
+                || name.contains("no function") || name.contains("off")
+                || name.contains("blackout") || name == "none"
+                || name.startsWith("none "))
+            return cap->middle();
+    }
+    if (allowWhite)
+    {
+        foreach (QLCCapability *cap, channel->capabilities())
+        {
+            const QString name = cap->name().trimmed().toLower();
+            if (name.contains("open") || name.contains("white"))
+                return cap->middle();
+        }
+    }
+    return 0;
+}
+
+static double movementAmplitudeForSection(int section, double calmness,
+                                          int energySetting)
+{
+    double sectionMovement = 0.6;
+    switch (section)
+    {
+    case SectionIntro: sectionMovement = 0.40; break;
+    case SectionVerse: sectionMovement = 0.62; break;
+    case SectionBuild: sectionMovement = 0.78; break;
+    case SectionChorus: sectionMovement = 0.90; break;
+    case SectionDrop: sectionMovement = 1.0; break;
+    case SectionBreakdown: sectionMovement = 0.32; break;
+    case SectionOutro: sectionMovement = 0.40; break;
+    default: break;
+    }
+    return sectionMovement
+            * (0.65 + (1.0 - calmness) * 0.35)
+            * (0.78 + energySetting / 100.0 * 0.22);
 }
 
 static bool styleAvoidsStrobe(int style)
@@ -255,41 +553,272 @@ static double dbToEnergy(double db)
     return clamp01((db + 45.0) / 42.0);
 }
 
+/*****************************************************************************
+ * Genre / style detection
+ *****************************************************************************/
+
+static QString normaliseStyleText(const QString &text)
+{
+    QString out = text.toLower();
+    out.replace('&', ' ');
+    out.replace('/', ' ');
+    out.replace('-', ' ');
+    out.replace('_', ' ');
+    out.replace('\'', ' ');
+    QString clean;
+    clean.reserve(out.size());
+    for (int i = 0; i < out.size(); i++)
+    {
+        const QChar ch = out.at(i);
+        if (ch.isLetterOrNumber())
+            clean.append(ch);
+        else
+            clean.append(' ');
+    }
+    while (clean.contains("  "))
+        clean.replace("  ", " ");
+    return clean.trimmed();
+}
+
+struct StyleKeyword
+{
+    int style;
+    const char *keyword;
+    int weight;
+};
+
+static int scoreStyleKeywords(const QString &rawText, int style)
+{
+    static const StyleKeyword keywords[] = {
+        // Metal
+        { StyleMetal, "metal", 4 }, { StyleMetal, "metalcore", 5 },
+        { StyleMetal, "deathcore", 5 }, { StyleMetal, "grindcore", 5 },
+        { StyleMetal, "heavy metal", 5 }, { StyleMetal, "black metal", 5 },
+        { StyleMetal, "thrash", 4 }, { StyleMetal, "djent", 4 },
+        { StyleMetal, "hardcore", 2 }, { StyleMetal, "scream", 2 },
+        { StyleMetal, "nu metal", 4 },
+        // Reggae
+        { StyleReggae, "reggae", 5 }, { StyleReggae, "dancehall", 4 },
+        { StyleReggae, "rocksteady", 5 }, { StyleReggae, "ska", 3 },
+        { StyleReggae, "ragga", 4 }, { StyleReggae, "dub", 2 },
+        // Jazz / Blues
+        { StyleJazz, "jazz", 5 }, { StyleJazz, "blues", 5 },
+        { StyleJazz, "swing", 3 }, { StyleJazz, "bebop", 4 },
+        { StyleJazz, "big band", 4 }, { StyleJazz, "bossa nova", 4 },
+        { StyleJazz, "fusion", 2 }, { StyleJazz, "soul", 2 },
+        { StyleJazz, "funk", 2 },
+        // Acoustic / Ballad
+        { StyleAcoustic, "classical", 5 }, { StyleAcoustic, "acoustic", 5 },
+        { StyleAcoustic, "piano", 2 }, { StyleAcoustic, "ballad", 4 },
+        { StyleAcoustic, "folk", 4 }, { StyleAcoustic, "unplugged", 4 },
+        { StyleAcoustic, "singer songwriter", 4 }, { StyleAcoustic, "orchestra", 4 },
+        { StyleAcoustic, "orchestral", 4 }, { StyleAcoustic, "chamber", 3 },
+        { StyleAcoustic, "ambient", 2 }, { StyleAcoustic, "chill", 2 },
+        { StyleAcoustic, "akustik", 4 }, { StyleAcoustic, "klassik", 4 },
+        { StyleAcoustic, "klassisch", 4 }, { StyleAcoustic, "ballade", 4 },
+        // Hip Hop
+        { StyleHipHop, "hip hop", 5 }, { StyleHipHop, "hiphop", 5 },
+        { StyleHipHop, "rap", 4 }, { StyleHipHop, "trap", 4 },
+        { StyleHipHop, "drill", 4 }, { StyleHipHop, "grime", 3 },
+        { StyleHipHop, "phonk", 4 }, { StyleHipHop, "boom bap", 5 },
+        { StyleHipHop, "deutschrap", 5 }, { StyleHipHop, "crunk", 4 },
+        { StyleHipHop, "r b", 3 }, { StyleHipHop, "rnb", 3 },
+        // Rock
+        { StyleRock, "rock", 4 }, { StyleRock, "punk", 4 },
+        { StyleRock, "grunge", 4 }, { StyleRock, "alternative", 2 },
+        { StyleRock, "indie", 2 }, { StyleRock, "emo", 3 },
+        { StyleRock, "post rock", 5 }, { StyleRock, "rockabilly", 4 },
+        { StyleRock, "garage rock", 4 }, { StyleRock, "classic rock", 5 },
+        { StyleRock, "hard rock", 5 }, { StyleRock, "pop punk", 5 },
+        // EDM
+        { StyleEDM, "edm", 5 }, { StyleEDM, "house", 4 },
+        { StyleEDM, "techno", 5 }, { StyleEDM, "trance", 5 },
+        { StyleEDM, "dubstep", 5 }, { StyleEDM, "electro", 4 },
+        { StyleEDM, "electronic", 4 }, { StyleEDM, "hardstyle", 5 },
+        { StyleEDM, "hard dance", 4 }, { StyleEDM, "drum and bass", 5 },
+        { StyleEDM, "drum n bass", 5 }, { StyleEDM, "dnb", 4 },
+        { StyleEDM, "d b", 1 }, { StyleEDM, "jungle", 3 },
+        { StyleEDM, "breakbeat", 4 }, { StyleEDM, "bassline", 3 },
+        { StyleEDM, "synthwave", 4 }, { StyleEDM, "vaporwave", 3 },
+        { StyleEDM, "future bass", 5 }, { StyleEDM, "big room", 5 },
+        { StyleEDM, "progressive house", 5 }, { StyleEDM, "deep house", 5 },
+        { StyleEDM, "tech house", 5 }, { StyleEDM, "rave", 4 },
+        { StyleEDM, "club mix", 4 }, { StyleEDM, "2 unlimited", 4 },
+        { StyleEDM, "remix", 1 },
+        // Party / Dance / Schlager
+        { StyleParty, "party", 4 }, { StyleParty, "dance", 3 },
+        { StyleParty, "disco", 4 }, { StyleParty, "eurodance", 5 },
+        { StyleParty, "euro", 2 }, { StyleParty, "hampster", 5 },
+        { StyleParty, "hampsterdance", 5 }, { StyleParty, "schlager", 4 },
+        { StyleParty, "volksmusik", 4 }, { StyleParty, "blasmusik", 4 },
+        { StyleParty, "fasching", 4 }, { StyleParty, "karneval", 4 },
+        { StyleParty, "ballermann", 5 }, { StyleParty, "apres ski", 5 },
+        { StyleParty, "medley", 3 }, { StyleParty, "mashup", 3 },
+        { StyleParty, "cover", 1 }, { StyleParty, "tanzmusik", 4 },
+        // Pop
+        { StylePop, "pop", 4 }, { StylePop, "charts", 4 },
+        { StylePop, "chart", 3 }, { StylePop, "radio", 2 },
+        { StylePop, "k pop", 5 }, { StylePop, "j pop", 5 },
+        { StylePop, "dance pop", 5 }, { StylePop, "synth pop", 5 },
+        { StylePop, "top 40", 4 }, { StylePop, "mainstream", 3 },
+        { StylePop, "boy band", 3 }, { StylePop, "girl group", 3 }
+    };
+
+    int score = 0;
+    const QString text = " " + rawText + " ";
+    for (size_t i = 0; i < sizeof(keywords) / sizeof(keywords[0]); i++)
+    {
+        if (keywords[i].style != style)
+            continue;
+        const QString key = QString::fromLatin1(keywords[i].keyword);
+        if (text.contains(" " + key + " ") || text.contains(" " + key + "s "))
+            score += keywords[i].weight;
+    }
+    return score;
+}
+
 int LiveMusicEngine::detectStyle(const Song &song)
 {
-    const QString text = (song.genre + " " + song.artist + " " + song.title).toLower();
+    const QString genre = normaliseStyleText(song.genre);
+    const QString title = normaliseStyleText(song.title);
+    const QString artist = normaliseStyleText(song.artist);
 
-    if (text.contains("metal") || text.contains("hardcore") || text.contains("scream"))
-        return StyleMetal;
-    if (text.contains("reggae") || text.contains("dancehall") || text.contains("ska"))
-        return StyleReggae;
-    if (text.contains("jazz") || text.contains("blues") || text.contains("swing"))
-        return StyleJazz;
-    if (text.contains("classical") || text.contains("acoustic") || text.contains("piano")
-            || text.contains("ballad") || text.contains("folk"))
-        return StyleAcoustic;
-    if (text.contains("hip hop") || text.contains("hip-hop") || text.contains("rap")
-            || text.contains("trap") || text.contains("drill"))
-        return StyleHipHop;
-    if (text.contains("rock") || text.contains("punk") || text.contains("grunge"))
-        return StyleRock;
-    if (text.contains("edm") || text.contains("house") || text.contains("techno")
-            || text.contains("trance") || text.contains("dubstep") || text.contains("electro")
-            || text.contains("eurodance") || text.contains("rave") || text.contains("club mix")
-            || text.contains("2 unlimited"))
-        return StyleEDM;
-    if (text.contains("hampster") || text.contains("dance") || text.contains("party")
-            || text.contains("disco") || text.contains("euro"))
-        return StyleParty;
-    if (text.contains("pop") || text.contains("charts") || text.contains("radio"))
-        return StylePop;
+    // Weighted text score: the genre tag is the strongest signal, followed by
+    // the title and finally the artist name.
+    int textScores[StyleUnknown];
+    for (int i = StyleAuto; i < StyleUnknown; i++)
+        textScores[i] = scoreStyleKeywords(genre, i) * 4
+                      + scoreStyleKeywords(title, i) * 2
+                      + scoreStyleKeywords(artist, i);
 
-    return StyleUnknown;
+    int textBest = StyleUnknown;
+    int textBestScore = 0;
+    for (int i = StyleParty; i < StyleUnknown; i++)
+    {
+        if (textScores[i] > textBestScore)
+        {
+            textBestScore = textScores[i];
+            textBest = i;
+        }
+    }
+
+    if (textBestScore >= 2)
+        return textBest;
+
+    // No usable genre tag (very common for YouTube/send-in-list entries).
+    // Infer from the audio analysis instead of returning "Unknown".
+    const bool hasAudio = song.bpm > 20.0 || song.timeline.isEmpty() == false
+            || song.parts.isEmpty() == false || song.drops.isEmpty() == false;
+    if (hasAudio == false)
+        return textBestScore > 0 ? textBest : StyleUnknown;
+
+    double energy = 0.0;
+    double low = 0.0;
+    double mid = 0.0;
+    double high = 0.0;
+    if (song.timeline.isEmpty() == false)
+    {
+        int count = 0;
+        for (int i = 0; i < song.timeline.size(); i += qMax(1, song.timeline.size() / 200))
+        {
+            const TimelinePoint &p = song.timeline.at(i);
+            if (p.rmsDb < -90.0)
+                continue;
+            energy += dbToEnergy(p.rmsDb);
+            low += clamp01(p.low);
+            mid += clamp01(p.mid);
+            high += clamp01(p.high);
+            count++;
+        }
+        if (count > 0)
+        {
+            energy /= count;
+            low /= count;
+            mid /= count;
+            high /= count;
+        }
+    }
+    if (energy <= 0.0)
+        energy = clamp01((song.loudness + 26.0) / 22.0);
+
+    const double bpm = song.bpm > 20.0 ? song.bpm : 0.0;
+    const double lufs = song.loudness;
+    const double dynamics = song.dynamicRange;
+    const bool compressed = dynamics > 0.0 && dynamics < 8.0;
+    const bool loudMaster = lufs > -13.0;
+    const bool brightMaster = high > mid && high > 0.25;
+
+    double audioScores[StyleUnknown];
+    for (int i = StyleAuto; i < StyleUnknown; i++)
+        audioScores[i] = 0.0;
+
+    if (bpm > 0.0)
+    {
+        // Tempo windows
+        auto tempoScore = [bpm](double centre, double spread) -> double
+        {
+            const double d = (bpm - centre) / spread;
+            return std::exp(-0.5 * d * d);
+        };
+        audioScores[StyleEDM] += tempoScore(128.0, 18.0) * 3.0;
+        audioScores[StyleEDM] += tempoScore(150.0, 16.0) * 1.6; // hardstyle / trap-ish fast
+        audioScores[StyleParty] += tempoScore(128.0, 22.0) * 2.4;
+        audioScores[StylePop] += tempoScore(112.0, 20.0) * 2.0;
+        audioScores[StyleRock] += tempoScore(132.0, 26.0) * 2.2;
+        audioScores[StyleMetal] += tempoScore(155.0, 32.0) * 2.4;
+        audioScores[StyleHipHop] += tempoScore(88.0, 18.0) * 3.2;
+        audioScores[StyleHipHop] += tempoScore(142.0, 14.0) * 1.0;
+        audioScores[StyleJazz] += tempoScore(105.0, 40.0) * 1.4;
+        audioScores[StyleReggae] += tempoScore(78.0, 16.0) * 3.0;
+        audioScores[StyleAcoustic] += tempoScore(88.0, 30.0) * 1.2;
+    }
+
+    // Energy / density / dynamics fingerprints
+    audioScores[StyleEDM] += energy * 1.8 + low * 1.2 + (compressed ? 0.8 : 0.0);
+    audioScores[StyleParty] += energy * 1.4 + (compressed ? 0.5 : 0.0);
+    audioScores[StylePop] += energy * 1.1 + (brightMaster ? 0.9 : 0.0)
+            + (compressed ? 0.5 : 0.0);
+    audioScores[StyleRock] += energy * 1.0 + mid * 1.2 + high * 0.6;
+    audioScores[StyleMetal] += energy * 1.8 + low * 0.8 + mid * 0.9
+            + (loudMaster ? 1.4 : 0.0);
+    audioScores[StyleHipHop] += low * 2.2 + energy * 0.8;
+    audioScores[StyleJazz] += (dynamics > 9.0 ? 1.6 : 0.0)
+            + (energy < 0.60 ? 0.8 : 0.0) + mid * 0.6;
+    audioScores[StyleReggae] += low * 1.4 + mid * 0.8 + (bpm > 60.0 && bpm < 100.0 ? 0.8 : 0.0);
+    audioScores[StyleAcoustic] += (dynamics > 10.0 ? 2.0 : 0.0)
+            + (energy < 0.50 ? 1.4 : 0.0) + (low < 0.45 ? 0.6 : 0.0);
+
+    if (song.drops.size() >= 2 && energy > 0.55)
+        audioScores[StyleEDM] += 0.8;
+    if (song.drops.size() >= 4)
+        audioScores[StyleParty] += 0.6;
+
+    int best = StyleUnknown;
+    double bestScore = 0.0;
+    for (int i = StyleParty; i < StyleUnknown; i++)
+    {
+        // Blend in a weak textual hint as a tie breaker.
+        audioScores[i] += textScores[i] * 0.25;
+        if (audioScores[i] > bestScore)
+        {
+            bestScore = audioScores[i];
+            best = i;
+        }
+    }
+
+    if (bestScore < 0.35)
+        return textBestScore > 0 ? textBest : StyleUnknown;
+    return best;
 }
+
+/*****************************************************************************
+ * LiveMusicEngine basic state
+ *****************************************************************************/
 
 LiveMusicEngine::LiveMusicEngine(Doc *doc)
     : m_doc(doc)
     , m_dirty(true)
+    , m_fogDirty(true)
 {
 }
 
@@ -318,6 +847,7 @@ QList<FixtureConfig> LiveMusicEngine::fixtures() const
 void LiveMusicEngine::setSettings(const ShowSettings &settings)
 {
     m_settings = settings;
+    m_fogDirty = true;
 }
 
 ShowSettings LiveMusicEngine::settings() const
@@ -328,7 +858,13 @@ ShowSettings LiveMusicEngine::settings() const
 void LiveMusicEngine::setSong(const Song &song)
 {
     m_song = song;
+    std::sort(m_song.bpmSegments.begin(), m_song.bpmSegments.end(),
+              [](const BpmSegment &a, const BpmSegment &b)
+    {
+        return a.start < b.start;
+    });
     m_dirty = true;
+    m_fogDirty = true;
 }
 
 Song LiveMusicEngine::song() const
@@ -349,9 +885,15 @@ Playback LiveMusicEngine::playback() const
 void LiveMusicEngine::invalidate()
 {
     m_dirty = true;
+    m_fogDirty = true;
 }
 
-void LiveMusicEngine::classifyChannel(Profile &profile, quint32 index) const
+/*****************************************************************************
+ * Fixture profiles and heads / segments
+ *****************************************************************************/
+
+void LiveMusicEngine::classifyChannel(Profile &profile, int headIndex,
+                                       quint32 index) const
 {
     if (profile.fixture == NULL)
         return;
@@ -371,6 +913,10 @@ void LiveMusicEngine::classifyChannel(Profile &profile, quint32 index) const
     pc.colour = channel->colour();
     pc.preset = channel->preset();
     profile.channels.append(pc);
+
+    ProfileHead *head = NULL;
+    if (headIndex >= 0 && headIndex < profile.heads.size())
+        head = &profile.heads[headIndex];
 
     const QString name = channel->name().toLower();
     const bool isFine = channel->controlByte() == QLCChannel::LSB;
@@ -394,42 +940,6 @@ void LiveMusicEngine::classifyChannel(Profile &profile, quint32 index) const
 
     switch (channel->preset())
     {
-    case QLCChannel::IntensityRed:
-    case QLCChannel::IntensityRedFine:
-        profile.red.append(index);
-        return;
-    case QLCChannel::IntensityGreen:
-    case QLCChannel::IntensityGreenFine:
-        profile.green.append(index);
-        return;
-    case QLCChannel::IntensityBlue:
-    case QLCChannel::IntensityBlueFine:
-        profile.blue.append(index);
-        return;
-    case QLCChannel::IntensityCyan:
-    case QLCChannel::IntensityCyanFine:
-        profile.cyan.append(index);
-        return;
-    case QLCChannel::IntensityMagenta:
-    case QLCChannel::IntensityMagentaFine:
-        profile.magenta.append(index);
-        return;
-    case QLCChannel::IntensityYellow:
-    case QLCChannel::IntensityYellowFine:
-        profile.yellow.append(index);
-        return;
-    case QLCChannel::IntensityWhite:
-    case QLCChannel::IntensityWhiteFine:
-        profile.white.append(index);
-        return;
-    case QLCChannel::IntensityAmber:
-    case QLCChannel::IntensityAmberFine:
-        profile.amber.append(index);
-        return;
-    case QLCChannel::IntensityUV:
-    case QLCChannel::IntensityUVFine:
-        profile.uv.append(index);
-        return;
     case QLCChannel::ColorWheel:
     case QLCChannel::ColorWheelFine:
     case QLCChannel::ColorMacro:
@@ -457,8 +967,6 @@ void LiveMusicEngine::classifyChannel(Profile &profile, quint32 index) const
     case QLCChannel::BeamFocusNearFar:
     case QLCChannel::BeamFocusFarNear:
     case QLCChannel::BeamFocusFine:
-        profile.beamFocus.append(index);
-        return;
     case QLCChannel::ShutterIrisMinToMax:
     case QLCChannel::ShutterIrisMaxToMin:
     case QLCChannel::ShutterIrisFine:
@@ -468,23 +976,33 @@ void LiveMusicEngine::classifyChannel(Profile &profile, quint32 index) const
         break;
     }
 
+    auto appendColour = [&head, index](QLCChannel::PrimaryColour colour) -> bool
+    {
+        if (head == NULL)
+            return false;
+        switch (colour)
+        {
+        case QLCChannel::Red: head->red.append(index); break;
+        case QLCChannel::Green: head->green.append(index); break;
+        case QLCChannel::Blue: head->blue.append(index); break;
+        case QLCChannel::Cyan: head->cyan.append(index); break;
+        case QLCChannel::Magenta: head->magenta.append(index); break;
+        case QLCChannel::Yellow: head->yellow.append(index); break;
+        case QLCChannel::White: head->white.append(index); break;
+        case QLCChannel::Amber: head->amber.append(index); break;
+        case QLCChannel::UV: head->uv.append(index); break;
+        default:
+            return false;
+        }
+        return true;
+    };
+
     if (channel->group() == QLCChannel::Colour)
     {
         if (channel->colour() != QLCChannel::NoColour)
         {
-            switch (channel->colour())
-            {
-            case QLCChannel::Red: profile.red.append(index); break;
-            case QLCChannel::Green: profile.green.append(index); break;
-            case QLCChannel::Blue: profile.blue.append(index); break;
-            case QLCChannel::Cyan: profile.cyan.append(index); break;
-            case QLCChannel::Magenta: profile.magenta.append(index); break;
-            case QLCChannel::Yellow: profile.yellow.append(index); break;
-            case QLCChannel::White: profile.white.append(index); break;
-            case QLCChannel::Amber: profile.amber.append(index); break;
-            case QLCChannel::UV: profile.uv.append(index); break;
-            default: profile.colorWheel.append(index); break;
-            }
+            if (appendColour(channel->colour()) == false)
+                profile.colorWheel.append(index);
         }
         else
             profile.colorWheel.append(index);
@@ -493,7 +1011,24 @@ void LiveMusicEngine::classifyChannel(Profile &profile, quint32 index) const
 
     if (channel->group() == QLCChannel::Gobo)
     {
-        profile.gobo.append(index);
+        bool rotation = name.contains("rotation") || name.contains("rotate")
+                || name.contains("spin");
+        foreach (QLCCapability *cap, channel->capabilities())
+        {
+            if (cap->preset() == QLCCapability::RotationStop
+                    || cap->preset() == QLCCapability::RotationClockwiseFastToSlow
+                    || cap->preset() == QLCCapability::RotationClockwiseSlowToFast
+                    || cap->preset() == QLCCapability::RotationCounterClockwiseFastToSlow
+                    || cap->preset() == QLCCapability::RotationCounterClockwiseSlowToFast)
+            {
+                rotation = true;
+                break;
+            }
+        }
+        if (rotation)
+            profile.goboRotation.append(index);
+        else
+            profile.gobo.append(index);
         return;
     }
     if (channel->group() == QLCChannel::Prism)
@@ -507,8 +1042,29 @@ void LiveMusicEngine::classifyChannel(Profile &profile, quint32 index) const
     }
     if (channel->group() == QLCChannel::Shutter)
     {
-        if (channel->preset() == QLCChannel::ShutterStrobeSlowFast
-                || channel->preset() == QLCChannel::ShutterStrobeFastSlow)
+        bool isStrobe = (channel->preset() == QLCChannel::ShutterStrobeSlowFast
+                || channel->preset() == QLCChannel::ShutterStrobeFastSlow);
+        if (name.contains("strobe") == true)
+            isStrobe = true;
+        if (isStrobe == false)
+        {
+            foreach (QLCCapability *cap, channel->capabilities())
+            {
+                if (cap->preset() == QLCCapability::StrobeSlowToFast
+                        || cap->preset() == QLCCapability::StrobeFastToSlow
+                        || cap->preset() == QLCCapability::StrobeRandom
+                        || cap->preset() == QLCCapability::StrobeFrequency
+                        || cap->preset() == QLCCapability::StrobeFreqRange
+                        || cap->preset() == QLCCapability::StrobeRandomSlowToFast
+                        || cap->preset() == QLCCapability::StrobeRandomFastToSlow
+                        || cap->name().toLower().contains("strobe"))
+                {
+                    isStrobe = true;
+                    break;
+                }
+            }
+        }
+        if (isStrobe)
             profile.strobe.append(index);
         else
             profile.shutter.append(index);
@@ -525,22 +1081,33 @@ void LiveMusicEngine::classifyChannel(Profile &profile, quint32 index) const
         return;
     }
 
+    if (channel->group() == QLCChannel::Effect)
+    {
+        if (profile.isSmoke || profile.isHazer)
+        {
+            profile.smoke.append(index);
+            return;
+        }
+        if (name.contains("motor") || name.contains("rotation")
+                || name.contains("speed") || name.contains("index"))
+            profile.motor.append(index);
+        else
+            profile.effectMode.append(index);
+        return;
+    }
+
     if (channel->group() == QLCChannel::Intensity)
     {
         if (channel->colour() != QLCChannel::NoColour)
         {
-            switch (channel->colour())
+            if (appendColour(channel->colour()) == false && head == NULL)
             {
-            case QLCChannel::Red: profile.red.append(index); break;
-            case QLCChannel::Green: profile.green.append(index); break;
-            case QLCChannel::Blue: profile.blue.append(index); break;
-            case QLCChannel::Cyan: profile.cyan.append(index); break;
-            case QLCChannel::Magenta: profile.magenta.append(index); break;
-            case QLCChannel::Yellow: profile.yellow.append(index); break;
-            case QLCChannel::White: profile.white.append(index); break;
-            case QLCChannel::Amber: profile.amber.append(index); break;
-            case QLCChannel::UV: profile.uv.append(index); break;
-            default: break;
+                // Last-resort fallback: attach to the first head.
+                if (profile.heads.isEmpty() == false)
+                {
+                    head = &profile.heads[0];
+                    appendColour(channel->colour());
+                }
             }
             return;
         }
@@ -555,12 +1122,35 @@ void LiveMusicEngine::classifyChannel(Profile &profile, quint32 index) const
                 break;
             }
         }
+
         if (lampChannel)
-            profile.lamp.append(index);
-        else if (isFine)
-            profile.dimmerFine.append(index);
+        {
+            if (head != NULL)
+                head->lamp.append(index);
+            else
+                profile.lamp.append(index);
+        }
         else
-            profile.dimmer.append(index);
+        {
+            // Channels not belonging to any fixture head are global/master
+            // dimmers (e.g. the 15ch Eurolite CLS-18 dimmer controller).
+            if (head != NULL)
+            {
+                if (isFine)
+                    head->dimmerFine.append(index);
+                else
+                    head->dimmer.append(index);
+                head->hasDimmer = true;
+            }
+            else
+            {
+                if (isFine)
+                    profile.dimmerFine.append(index);
+                else
+                    profile.dimmer.append(index);
+                profile.hasDimmer = true;
+            }
+        }
         return;
     }
 
@@ -597,6 +1187,10 @@ void LiveMusicEngine::rebuildProfiles()
     }
 
     int index = 0;
+    MonitorProperties *monitor = m_doc->monitorProperties();
+    double fallbackX = 0.0;
+    double fallbackY = 0.0;
+
     foreach (const FixtureConfig &config, sorted)
     {
         Fixture *fixture = m_doc->fixture(config.fixtureId);
@@ -610,20 +1204,181 @@ void LiveMusicEngine::rebuildProfiles()
         profile.count = qMax(1, count);
         profile.isSmoke = fixture->type() == QLCFixtureDef::Smoke;
         profile.isHazer = fixture->type() == QLCFixtureDef::Hazer;
+        const QLCFixtureDef::FixtureType fixtureType = fixture->type();
+        profile.isEffectFixture = (fixtureType == QLCFixtureDef::Effect
+                || fixtureType == QLCFixtureDef::Laser
+                || fixtureType == QLCFixtureDef::Flower
+                || fixtureType == QLCFixtureDef::Scanner);
 
-        if (fixture->fixtureMode() != NULL)
+        QLCFixtureMode *mode = fixture->fixtureMode();
+        QSize physicalSize(300, 200);
+        if (mode != NULL)
         {
-            const QLCPhysical physical = fixture->fixtureMode()->physical();
+            const QLCPhysical physical = mode->physical();
             profile.panMax = physical.focusPanMax() > 0 ? physical.focusPanMax() : 540;
             profile.tiltMax = physical.focusTiltMax() > 0 ? physical.focusTiltMax() : 270;
+            if (physical.width() > 0)
+                physicalSize.setWidth(physical.width());
+            if (physical.height() > 0)
+                physicalSize.setHeight(physical.height());
+        }
+
+        int headCount = fixture->heads();
+        if (headCount <= 0)
+            headCount = 1;
+        for (int h = 0; h < headCount; h++)
+        {
+            ProfileHead head;
+            head.index = h;
+            profile.heads.append(head);
         }
 
         for (quint32 ch = 0; ch < fixture->channels(); ch++)
-            classifyChannel(profile, ch);
+        {
+            int headIndex = -1;
+            if (mode != NULL)
+                headIndex = mode->headForChannel(ch);
+            classifyChannel(profile, headIndex, ch);
+        }
 
-        profile.hasDimmer = (profile.dimmer.isEmpty() == false
-                             || profile.dimmerFine.isEmpty() == false);
+        // If a fixture only has head colour or head dimmer channels, the
+        // profile has "dimmer capability" through those heads.
+        bool anyHeadDimmer = false;
+        foreach (const ProfileHead &head, profile.heads)
+        {
+            if (head.hasDimmer)
+                anyHeadDimmer = true;
+        }
+        profile.hasDimmer = profile.hasDimmer || anyHeadDimmer;
+
+        // Compute the 2D stage position of the fixture and each of its heads.
+        bool hasMonitorPosition = (monitor != NULL && monitor->containsItem(fixture->id(), 0, 0));
+        QPointF base(fallbackX, fallbackY);
+        QVector3D rotation(0, 0, 0);
+        if (hasMonitorPosition)
+        {
+            const QVector3D p = monitor->fixturePosition(fixture->id(), 0, 0);
+            base = QPointF(p.x(), p.y());
+            rotation = monitor->fixtureRotation(fixture->id(), 0, 0);
+            fallbackX = qMax(fallbackX, base.x() + 500.0);
+            if (fallbackX < 500.0)
+                fallbackY = base.y();
+        }
+        else
+        {
+            fallbackX += 500.0;
+        }
+
+        const double rotationRad = qDegreesToRadians(rotation.y());
+        const double cosR = std::cos(rotationRad);
+        const double sinR = std::sin(rotationRad);
+
+        QSize layout(1, 1);
+        if (mode != NULL)
+        {
+            layout = mode->physical().layoutSize();
+            if (layout.width() <= 0) layout.setWidth(1);
+            if (layout.height() <= 0) layout.setHeight(1);
+        }
+        int cols = layout.width();
+        int rows = layout.height();
+        if (cols * rows != headCount)
+        {
+            cols = headCount;
+            rows = 1;
+        }
+
+        // The physical dimensions tell us whether a linear fixture is a
+        // horizontal bar or a vertical strip (e.g. Eurolite CLS-18).
+        bool verticalBar = (rows == 1 && cols > 1
+                            && physicalSize.height() > physicalSize.width() * 1.2);
+        if (verticalBar)
+        {
+            const int swap = cols;
+            cols = rows;
+            rows = swap;
+        }
+
+        const double width = physicalSize.width();
+        const double height = physicalSize.height();
+        for (int h = 0; h < headCount; h++)
+        {
+            double lx = 0.0;
+            double ly = 0.0;
+            if (headCount > 1)
+            {
+                const int col = h % cols;
+                const int row = h / cols;
+                if (verticalBar)
+                {
+                    lx = (cols > 1 ? ((row + 0.5) / rows - 0.5) : 0.0) * width;
+                    ly = (rows > 1 ? ((col + 0.5) / rows - 0.5) : 0.0) * height;
+                    // For a true vertical strip the long axis is Y.
+                    ly = ((h + 0.5) / headCount - 0.5) * height;
+                    lx = 0.0;
+                }
+                else
+                {
+                    lx = ((col + 0.5) / cols - 0.5) * width;
+                    ly = (rows > 1 ? ((row + 0.5) / rows - 0.5) * height : 0.0);
+                }
+            }
+            const double rx = lx * cosR - ly * sinR;
+            const double ry = lx * sinR + ly * cosR;
+
+            // Some fixtures have explicit per-head monitor items.
+            QPointF raw = base + QPointF(rx, ry);
+            if (monitor != NULL && h > 0 && monitor->containsItem(fixture->id(), h, 0))
+            {
+                const QVector3D hp = monitor->fixturePosition(fixture->id(), h, 0);
+                raw = QPointF(hp.x(), hp.y());
+            }
+            profile.heads[h].x = raw.x();
+            profile.heads[h].y = raw.y();
+        }
         m_profiles.append(profile);
+    }
+
+    // Normalise all head positions to 0..1 while preserving their 2D spread.
+    double minX = 1e30, maxX = -1e30, minY = 1e30, maxY = -1e30;
+    int totalHeads = 0;
+    foreach (const Profile &profile, m_profiles)
+    {
+        foreach (const ProfileHead &head, profile.heads)
+        {
+            minX = qMin(minX, head.x);
+            maxX = qMax(maxX, head.x);
+            minY = qMin(minY, head.y);
+            maxY = qMax(maxY, head.y);
+            totalHeads++;
+        }
+    }
+
+    const double spanX = maxX - minX;
+    const double spanY = maxY - minY;
+    int ordinal = 0;
+    for (int p = 0; p < m_profiles.size(); p++)
+    {
+        Profile &profile = m_profiles[p];
+        for (int h = 0; h < profile.heads.size(); h++)
+        {
+            ProfileHead &head = profile.heads[h];
+            if (spanX > 1.0)
+                head.x = (head.x - minX) / spanX;
+            else if (totalHeads > 1)
+                head.x = double(ordinal) / double(totalHeads - 1);
+            else
+                head.x = 0.5;
+
+            if (spanY > 1.0)
+                head.y = (head.y - minY) / spanY;
+            else
+                head.y = 0.5;
+
+            head.x = clamp01(head.x);
+            head.y = clamp01(head.y);
+            ordinal++;
+        }
     }
 
     m_dirty = false;
@@ -652,6 +1407,63 @@ void LiveMusicEngine::putList(QMap<QPair<quint32, quint32>, uchar> &frame,
     foreach (quint32 channel, channels)
         put(frame, profile, channel, value);
 }
+
+int LiveMusicEngine::dimmerValue(const QLCChannel *channel, double level) const
+{
+    level = clamp01(level);
+    if (channel == NULL)
+        return int(level * 255.0);
+
+    // Channels like the Eurolite CLS-18 "Dimmer Controller" use only a
+    // sub-range for dimming (0..169); the remaining values select speed or
+    // sensitivity modes. Find the capability that represents dimming.
+    foreach (QLCCapability *cap, channel->capabilities())
+    {
+        const QString name = cap->name().toLower();
+        if (name.contains("dimmer") || name.contains("intensity")
+                || cap->preset() == QLCCapability::LampOn)
+        {
+            return int(lerp(cap->min(), cap->max(), level));
+        }
+    }
+
+    // Fall back to the first capability range, or the full DMX range.
+    QList<QLCCapability *> caps = channel->capabilities();
+    if (caps.isEmpty() == false)
+    {
+        QLCCapability *first = caps.first();
+        return int(lerp(first->min(), first->max(), level));
+    }
+    return int(level * 255.0);
+}
+
+void LiveMusicEngine::addLampState(QMap<QPair<quint32, quint32>, uchar> &frame,
+                                   const Profile &profile,
+                                   const QList<quint32> &channels,
+                                   bool on) const
+{
+    foreach (quint32 channel, channels)
+    {
+        const QLCChannel *ch = profile.fixture->channel(channel);
+        if (ch == NULL)
+            continue;
+
+        int onValue = 255;
+        int offValue = 0;
+        foreach (QLCCapability *cap, ch->capabilities())
+        {
+            if (cap->preset() == QLCCapability::LampOn)
+                onValue = cap->middle();
+            else if (cap->preset() == QLCCapability::LampOff)
+                offValue = cap->middle();
+        }
+        put(frame, profile, channel, on ? onValue : offValue);
+    }
+}
+
+/*****************************************************************************
+ * Timeline analysis helpers
+ *****************************************************************************/
 
 double LiveMusicEngine::timelineEnergy(const Song &song, double position) const
 {
@@ -685,25 +1497,144 @@ double LiveMusicEngine::timelineEnergy(const Song &song, double position) const
     return clamp01(dbToEnergy(db) * 0.72 + band * 0.28);
 }
 
-int LiveMusicEngine::sectionAt(const Song &song, double position) const
+void LiveMusicEngine::timelineBands(const Song &song, double position,
+                                    double &low, double &mid, double &high) const
 {
-    // Drops are the strongest structural cue, so let them win over the
-    // (sometimes coarse) section labels from the analysis.
+    low = mid = high = 0.0;
+    if (song.timeline.isEmpty())
+        return;
+
+    int lo = 0;
+    int hi = song.timeline.size() - 1;
+    while (lo < hi)
+    {
+        const int m = (lo + hi) / 2;
+        if (song.timeline.at(m).time < position)
+            lo = m + 1;
+        else
+            hi = m;
+    }
+    const int i0 = qMax(0, lo - 1);
+    const int i1 = qMin(song.timeline.size() - 1, lo);
+    const TimelinePoint &a = song.timeline.at(i0);
+    const TimelinePoint &b = song.timeline.at(i1);
+    const double span = qMax(0.001, b.time - a.time);
+    const double t = clamp01((position - a.time) / span);
+    low = clamp01(lerp(a.low, b.low, t));
+    mid = clamp01(lerp(a.mid, b.mid, t));
+    high = clamp01(lerp(a.high, b.high, t));
+}
+
+static bool dropIsBuildLike(const Drop &drop)
+{
+    const QString text = (drop.type + " " + drop.label).toLower();
+    return text.contains("build") || text.contains("riser")
+            || text.contains("rise") || text.contains("pre-drop")
+            || text.contains("tension") || text.contains("uplift")
+            || text.contains("prechorus") || text.contains("pre-chorus");
+}
+
+static bool dropIsRealDrop(const Drop &drop)
+{
+    return dropIsBuildLike(drop) == false;
+}
+
+static double dropImpactSeconds(double bpm, double confidence)
+{
+    const double beatDuration = 60.0 / qMax(20.0, bpm);
+    const double bars = confidence >= 0.65 ? 4.0 : 3.0;
+    return qBound(3.0, bars * 4.0 * beatDuration, 9.0);
+}
+
+static double nextRealDropAfter(const Song &song, double time, double maxWait)
+{
+    double best = -1.0;
     foreach (const Drop &drop, song.drops)
     {
-        if (position >= drop.time - 0.2 && position < drop.time + 12.0)
-            return SectionDrop;
+        if (dropIsRealDrop(drop) == false || drop.confidence < 0.2)
+            continue;
+        if (drop.time <= time + 0.05 || drop.time > time + maxWait)
+            continue;
+        if (best < 0.0 || drop.time < best)
+            best = drop.time;
     }
+    return best;
+}
 
+static const Drop *activeBuildDrop(const Song &song, double position,
+                                   double *endTime = NULL)
+{
+    foreach (const Drop &drop, song.drops)
+    {
+        if (dropIsBuildLike(drop) == false)
+            continue;
+        double end = nextRealDropAfter(song, drop.time, 24.0);
+        if (end < 0.0)
+            end = drop.time + 6.0;
+        if (position >= drop.time - 0.25 && position < end)
+        {
+            if (endTime != NULL)
+                *endTime = end;
+            return &drop;
+        }
+    }
+    return NULL;
+}
+
+static const Drop *activeRealDrop(const Song &song, double position,
+                                  double bpm, double *endTime = NULL)
+{
+    foreach (const Drop &drop, song.drops)
+    {
+        if (dropIsRealDrop(drop) == false || drop.confidence < 0.2)
+            continue;
+        const double duration = dropImpactSeconds(bpm, drop.confidence);
+        if (position >= drop.time - 0.10 && position < drop.time + duration)
+        {
+            if (endTime != NULL)
+                *endTime = drop.time + duration;
+            return &drop;
+        }
+    }
+    return NULL;
+}
+
+int LiveMusicEngine::sectionAt(const Song &song, double position) const
+{
+    const double bpm = qMax(20.0, bpmAt(song, position));
+
+    // A dedicated build-up / riser marker takes precedence over the coarse
+    // song parts and lasts until the drop it leads into.
+    if (activeBuildDrop(song, position) != NULL)
+        return SectionBuild;
+
+    // Real drops (not build-up markers) own a short impact window of a few
+    // bars. After that the underlying song part takes over again so the
+    // post-drop groove is matched by the actual following section.
+    if (activeRealDrop(song, position, bpm) != NULL)
+        return SectionDrop;
+
+    int partSection = SectionUnknown;
     foreach (const Part &part, song.parts)
     {
         if (position >= part.start && position < part.end)
         {
-            int section = sectionFromName(part.type + " " + part.label);
-            if (section != SectionUnknown)
-                return section;
+            partSection = sectionFromName(part.type + " " + part.label);
+            break;
         }
     }
+
+    // Even without an explicit build-up marker, the last few seconds before
+    // a real drop are a riser. Match them with the build look instead of
+    // continuing the previous section's scene until the drop hits.
+    if (partSection != SectionUnknown && partSection != SectionOutro
+            && partSection != SectionBreakdown
+            && partSection != SectionBuild
+            && buildStrength(song, position) > 0.45
+            && nextRealDropAfter(song, position, 8.0) >= 0.0)
+        return SectionBuild;
+    if (partSection != SectionUnknown)
+        return partSection;
 
     // No useful parts: infer from track progress.
     if (song.duration > 0)
@@ -722,6 +1653,8 @@ double LiveMusicEngine::dropStrength(const Song &song, double position) const
     double strength = 0.0;
     foreach (const Drop &drop, song.drops)
     {
+        if (dropIsRealDrop(drop) == false || drop.confidence < 0.15)
+            continue;
         const double dt = position - drop.time;
         if (dt < 0.0 || dt > 4.0)
             continue;
@@ -736,15 +1669,142 @@ double LiveMusicEngine::dropStrength(const Song &song, double position) const
 double LiveMusicEngine::buildStrength(const Song &song, double position) const
 {
     double best = 0.0;
+
+    // Explicit build-up markers: ramp smoothly until the next real drop.
     foreach (const Drop &drop, song.drops)
     {
+        if (dropIsBuildLike(drop) == false)
+            continue;
+        double end = nextRealDropAfter(song, drop.time, 24.0);
+        if (end < 0.0)
+            end = drop.time + 6.0;
+        if (position < drop.time - 0.25 || position >= end)
+            continue;
+        const double span = qMax(1.5, end - drop.time);
+        const double progress = clamp01((position - drop.time + 0.25) / span);
+        best = qMax(best, smoothStep(progress));
+    }
+
+    // Normal anticipation before a real drop.
+    foreach (const Drop &drop, song.drops)
+    {
+        if (dropIsRealDrop(drop) == false || drop.confidence < 0.2)
+            continue;
         const double dt = drop.time - position;
         if (dt <= 0.0 || dt > 8.0)
             continue;
         const double s = 1.0 - smoothStep(dt / 8.0);
         best = qMax(best, s);
     }
+
+    // Song parts explicitly labelled pre-chorus / build / rise.
+    foreach (const Part &part, song.parts)
+    {
+        if (sectionFromName(part.type + " " + part.label) != SectionBuild)
+            continue;
+        if (position < part.start || position >= part.end)
+            continue;
+        const double span = qMax(1.0, part.end - part.start);
+        const double progress = clamp01((position - part.start) / span);
+        best = qMax(best, clamp01(0.10 + 0.90 * progress));
+    }
+
     return clamp01(best);
+}
+
+static bool sceneIsStrobeLike(int scene)
+{
+    return scene == SceneStrobeDrop || scene == SceneWhiteOut
+            || scene == SceneStrobeChase;
+}
+
+static bool sceneIsCalmScene(int scene)
+{
+    switch (scene)
+    {
+    case SceneAmbientGlow:
+    case SceneColorFade:
+    case SceneSoftChase:
+    case SceneMoonlight:
+    case SceneSunrise:
+    case SceneDrift:
+    case SceneRoomWash:
+    case SceneBreathe:
+    case SceneSmokeBreak:
+        return true;
+    default:
+        return false;
+    }
+}
+
+static bool sceneIsFlashyScene(int scene)
+{
+    switch (scene)
+    {
+    case SceneStrobeDrop:
+    case SceneWhiteOut:
+    case SceneStrobeChase:
+    case SceneSparkle:
+    case SceneBlink:
+    case SceneBallyhoo:
+    case ScenePrismRush:
+    case SceneGoboSpin:
+    case ScenePinwheel:
+    case SceneChecker:
+    case SceneAlternating:
+    case SceneHeartbeat:
+        return true;
+    default:
+        return false;
+    }
+}
+
+static double sceneEnergyScore(int scene)
+{
+    switch (scene)
+    {
+    // Ambient / calm looks
+    case SceneMoonlight: return 0.24;
+    case SceneAmbientGlow: return 0.28;
+    case SceneColorFade: return 0.32;
+    case SceneDrift: return 0.32;
+    case SceneSunrise: return 0.34;
+    case SceneRoomWash: return 0.38;
+    case SceneTwinkle: return 0.40;
+    case SceneSoftChase: return 0.42;
+    case SceneFireflies: return 0.42;
+    case SceneBreathe: return 0.44;
+    case SceneSmokeBreak: return 0.30;
+    // Rhythmic / mid-energy looks
+    case SceneScannerSweep: return 0.48;
+    case SceneDualTone: return 0.55;
+    case SceneColorWave: return 0.56;
+    case SceneRipple: return 0.56;
+    case ScenePulse: return 0.60;
+    case SceneVULevels: return 0.62;
+    case SceneColorChase: return 0.70;
+    case SceneComet: return 0.70;
+    case SceneSplitChase: return 0.72;
+    case SceneRainbowSweep: return 0.72;
+    case SceneColorWipe: return 0.74;
+    case SceneFanWave: return 0.74;
+    case SceneFigureEight: return 0.76;
+    case SceneGoboSpin: return 0.78;
+    case SceneBuild: return 0.78;
+    case SceneMarquee: return 0.80;
+    case SceneChecker: return 0.82;
+    case SceneHeartbeat: return 0.84;
+    case SceneSparkle: return 0.86;
+    case SceneBlink: return 0.86;
+    case SceneAlternating: return 0.88;
+    case ScenePrismRush: return 0.88;
+    case ScenePinwheel: return 0.90;
+    case SceneBallyhoo: return 0.92;
+    case SceneWhiteOut: return 0.95;
+    case SceneStrobeChase: return 0.95;
+    case SceneStrobeDrop: return 0.98;
+    default: return 0.58;
+    }
 }
 
 static int movementFromScene(int scene)
@@ -752,15 +1812,43 @@ static int movementFromScene(int scene)
     switch (scene)
     {
     case SceneGoboSpin:
-    case ScenePrismRush: return MoveCircle;
-    case SceneFanWave: return MoveFan;
-    case SceneFigureEight: return MoveFigure8;
-    case SceneBallyhoo: return MoveBallyhoo;
+    case ScenePrismRush:
+    case ScenePinwheel:
+    case SceneRipple:
+    case SceneSunrise:
+        return MoveCircle;
+    case SceneFanWave:
+    case SceneVULevels:
+        return MoveFan;
+    case SceneFigureEight:
+    case SceneColorWave:
+    case SceneColorWipe:
+    case SceneDrift:
+        return MoveFigure8;
+    case SceneBallyhoo:
+    case SceneAlternating:
+    case SceneChecker:
+        return MoveBallyhoo;
     case SceneSmokeBreak:
-    case SceneBuild: return MoveSweep;
+    case SceneBuild:
+    case SceneBreathe:
+    case SceneTwinkle:
+    case SceneFireflies:
+    case SceneAmbientGlow:
+    case SceneColorFade:
+    case SceneMoonlight:
+    case SceneRoomWash:
+        return MoveStatic;
     case SceneRainbowSweep:
-    case SceneColorChase: return MoveSweep;
-    default: return MoveFigure8;
+    case SceneColorChase:
+    case SceneMarquee:
+    case SceneComet:
+    case SceneScannerSweep:
+    case SceneSplitChase:
+    case SceneSoftChase:
+        return MoveSweep;
+    default:
+        return MoveFigure8;
     }
 }
 
@@ -779,134 +1867,1393 @@ int LiveMusicEngine::movementForScene(int scene, int style, int section) const
     return movementFromScene(scene);
 }
 
-int LiveMusicEngine::sceneAt(const FrameInfo &info) const
+double LiveMusicEngine::songCalmness(const FrameInfo &info) const
 {
-    QList<int> candidates;
+    double calm = 0.5;
+    switch (info.style)
+    {
+    case StyleAcoustic:
+        calm = 0.62;
+        break;
+    case StyleJazz:
+        calm = 0.58;
+        break;
+    case StyleReggae:
+        calm = 0.54;
+        break;
+    case StylePop:
+        calm = 0.48;
+        break;
+    case StyleRock:
+        calm = 0.46;
+        break;
+    case StyleParty:
+        calm = 0.34;
+        break;
+    case StyleHipHop:
+        calm = 0.34;
+        break;
+    case StyleEDM:
+        calm = 0.30;
+        break;
+    case StyleMetal:
+        calm = 0.24;
+        break;
+    default:
+        break;
+    }
+
+    const double bpm = info.bpm > 20.0 ? info.bpm : 120.0;
+    if (bpm < 95.0) calm += 0.08;
+    else if (bpm < 110.0) calm += 0.03;
+    else if (bpm > 145.0) calm -= 0.10;
+    else if (bpm > 125.0) calm -= 0.04;
+
+    const double measured = info.stableEnergy;
+    calm += (0.55 - measured) * 0.45;
+
+    if (m_song.dynamicRange > 10.0)
+        calm += 0.04;
+    int realDrops = 0;
+    foreach (const Drop &drop, m_song.drops)
+    {
+        if (dropIsRealDrop(drop))
+            realDrops++;
+    }
+    if (realDrops >= 3)
+        calm -= 0.04;
+
     switch (info.section)
     {
-    case SectionIntro:
-        candidates << ScenePulse << SceneRainbowSweep << SceneWhiteOut;
-        break;
-    case SectionVerse:
-        candidates << SceneColorChase << SceneDualTone << SceneFanWave << SceneGoboSpin;
-        break;
-    case SectionBuild:
-        candidates << SceneBuild << ScenePrismRush << SceneRainbowSweep << SceneGoboSpin;
-        break;
-    case SectionChorus:
-        candidates << ScenePulse << SceneColorChase << SceneRainbowSweep
-                   << SceneGoboSpin << ScenePrismRush << SceneFanWave
-                   << SceneFigureEight << SceneBallyhoo;
-        break;
-    case SectionDrop:
-        candidates << SceneStrobeDrop << SceneWhiteOut << ScenePrismRush
-                   << SceneBallyhoo << SceneColorChase;
-        break;
-    case SectionBreakdown:
-        candidates << ScenePulse << SceneDualTone << SceneSmokeBreak;
-        break;
-    case SectionOutro:
-        candidates << ScenePulse << SceneDualTone;
-        break;
-    case SectionUnknown:
-    default:
-        candidates << ScenePulse << SceneColorChase << SceneRainbowSweep
-                   << SceneDualTone << SceneFigureEight;
-        break;
+    case SectionIntro: calm += 0.05; break;
+    case SectionBuild: calm -= 0.05; break;
+    case SectionChorus: calm -= 0.04; break;
+    case SectionDrop: calm -= 0.06; break;
+    case SectionBreakdown: calm += 0.12; break;
+    case SectionOutro: calm += 0.10; break;
+    default: break;
     }
+    return clamp01(calm);
+}
 
-    if (styleAvoidsStrobe(info.style))
+int LiveMusicEngine::sceneAt(const FrameInfo &info) const
+{
+    double calmness = songCalmness(info);
+    const int section = info.section;
+    const double build = buildStrength(m_song, info.position);
+    const bool quietPassage = info.stableEnergy < 0.30
+            && section != SectionBuild && section != SectionDrop;
+    if (info.tempoStable == false)
+        calmness = clamp01(calmness + 0.14);
+    if (quietPassage)
+        calmness = clamp01(calmness + 0.10);
+    if (section == SectionBuild)
+        return SceneBuild;
+
+    double sectionTarget = 0.56;
+    switch (section)
     {
-        candidates.removeAll(SceneStrobeDrop);
-        candidates.removeAll(SceneWhiteOut);
+    case SectionIntro: sectionTarget = 0.34; break;
+    case SectionVerse: sectionTarget = 0.56; break;
+    case SectionBuild: sectionTarget = lerp(0.40, 0.86, clamp01(build)); break;
+    case SectionChorus: sectionTarget = 0.82; break;
+    case SectionDrop: sectionTarget = 0.95; break;
+    case SectionBreakdown: sectionTarget = 0.32; break;
+    case SectionOutro: sectionTarget = 0.34; break;
+    case SectionBridge: sectionTarget = 0.52; break;
+    default: sectionTarget = 0.56; break;
     }
-    if (styleLikesGobo(info.style) == false)
-        candidates.removeAll(SceneGoboSpin);
-    if (styleLikesPrism(info.style) == false)
-        candidates.removeAll(ScenePrismRush);
-    if (m_settings.allowStrobe == false)
-        candidates.removeAll(SceneStrobeDrop);
-    if (m_settings.allowSmoke == false)
-        candidates.removeAll(SceneSmokeBreak);
 
-    if (candidates.isEmpty())
-        candidates << ScenePulse;
+    // How hard the song/section drives the show right now. This is the main
+    // bridge between the audio analysis and the chosen scene energy.
+    double drive = 0.55 + 0.45 * (1.0 - calmness)
+            + (info.stableEnergy - 0.55) * 0.35
+            + (m_settings.energy - 65) / 100.0 * 0.35;
+    drive = clamp01(drive);
+    const double target = clamp01(sectionTarget * drive
+                                  + (info.stableEnergy - 0.60) * 0.35);
 
-    int changeBars = qBound(1, m_settings.changeBars, 16);
-    int phraseBars = qMax(1, changeBars);
-    int sceneSlot = info.bar / phraseBars;
+    QList<QPair<int, int> > pool;
+    for (int scene = 0; scene < int(SceneCount); scene++)
+    {
+        const bool strobe = sceneIsStrobeLike(scene);
+        const bool calmScene = sceneIsCalmScene(scene);
+        const bool flashy = sceneIsFlashyScene(scene);
+
+        if (scene == SceneGoboSpin && styleLikesGobo(info.style) == false)
+            continue;
+        if (scene == ScenePrismRush && styleLikesPrism(info.style) == false)
+            continue;
+        if (scene == SceneSmokeBreak && m_settings.allowSmoke == false)
+            continue;
+        if (strobe)
+        {
+            if (m_settings.allowStrobe == false || styleAvoidsStrobe(info.style)
+                    || calmness > 0.68 || info.tempoStable == false
+                    || quietPassage || section != SectionDrop)
+                continue;
+        }
+        if ((info.tempoStable == false || quietPassage)
+                && flashy && section != SectionDrop)
+            continue;
+        if (section == SectionIntro || section == SectionBreakdown
+                || section == SectionOutro)
+        {
+            if (strobe || flashy)
+                continue;
+            if (scene == SceneBuild && section != SectionOutro)
+                continue;
+        }
+        if (section == SectionDrop && scene == SceneSmokeBreak)
+            continue;
+
+        const double se = sceneEnergyScore(scene);
+        if (calmness > 0.68
+                && (section == SectionIntro || section == SectionVerse
+                    || section == SectionBreakdown || section == SectionOutro
+                    || section == SectionUnknown)
+                && se > 0.52)
+            continue;
+        const double diff = (se - target) / 0.17;
+        double weight = 10.0 * std::exp(-0.5 * diff * diff);
+
+        if (flashy)
+        {
+            if (section == SectionVerse)
+                weight *= 0.72;
+            else if (section == SectionDrop)
+                weight *= 1.08;
+            if (calmness > 0.62 && section != SectionChorus && section != SectionDrop)
+                weight *= 0.35;
+        }
+        if (calmScene)
+        {
+            if (section == SectionDrop)
+                weight *= 0.55;
+            else if (section == SectionChorus)
+                weight *= 0.72;
+            else if (calmness > 0.55 || info.tempoStable == false || quietPassage)
+                weight *= 1.35;
+            else if (section == SectionVerse && calmness < 0.35)
+                weight *= 0.80;
+        }
+        else if ((info.tempoStable == false || quietPassage)
+                 && section != SectionBuild && section != SectionDrop)
+        {
+            weight *= 0.55;
+        }
+        if (section == SectionBuild)
+        {
+            if (flashy && scene != ScenePrismRush)
+                weight *= 0.35;
+            if (scene == SceneBuild)
+                weight *= 2.5 + 2.5 * clamp01(build);
+            if (calmScene && build > 0.25)
+                weight *= 0.55;
+        }
+        if (scene == SceneBuild && section == SectionBuild)
+            weight *= 2.4;
+        if (strobe && section == SectionDrop)
+            weight *= 1.12;
+        if (weight > 0.01)
+            pool.append(QPair<int, int>(scene, qMax(1, int(weight * 100.0))));
+    }
+
+    if (pool.isEmpty())
+        pool.append(QPair<int, int>(SceneAmbientGlow, 100));
+
+    const quint32 songSeed = hashString(m_song.id + m_song.title + m_song.artist);
+    const quint32 roleSeed = hashMix(songSeed, quint32(section * 131 + 17));
+
+    // Pick a recurring scene set for each section role. Repeated verses,
+    // choruses, etc. draw from the same set instead of a random scene every
+    // time, while the four-scene rotation keeps the show varied.
+    const int setCount = (calmness > 0.66) ? 3 : 4;
+    QList<int> sceneSet;
+    QList<QPair<int, int> > remaining = pool;
+    for (int n = 0; n < setCount && remaining.isEmpty() == false; n++)
+    {
+        int total = 0;
+        for (int i = 0; i < remaining.size(); i++)
+            total += remaining.at(i).second;
+        if (total <= 0)
+            break;
+        const quint32 pick = hashMix(roleSeed, quint32(n * 53 + 7)) % quint32(total);
+        int chosen = -1;
+        int acc = 0;
+        for (int i = 0; i < remaining.size(); i++)
+        {
+            acc += remaining.at(i).second;
+            if (int(pick) < acc)
+            {
+                chosen = remaining.at(i).first;
+                remaining.removeAt(i);
+                break;
+            }
+        }
+        if (chosen < 0)
+        {
+            chosen = remaining.first().first;
+            remaining.removeFirst();
+        }
+        sceneSet.append(chosen);
+    }
+
+    if (sceneSet.isEmpty())
+        return SceneAmbientGlow;
+
+    // A riser should always have its dedicated rising scene available.
+    if (section == SectionBuild && build > 0.10)
+    {
+        if (sceneSet.contains(SceneBuild) == false)
+        {
+            int bestBuild = -1;
+            int bestWeight = 0;
+            for (int i = 0; i < pool.size(); i++)
+            {
+                if (pool.at(i).first == SceneBuild && pool.at(i).second > bestWeight)
+                {
+                    bestWeight = pool.at(i).second;
+                    bestBuild = SceneBuild;
+                }
+            }
+            if (bestBuild >= 0)
+                sceneSet[sceneSet.size() - 1] = bestBuild;
+        }
+    }
+
+    // For energetic drops make sure the recurring drop set contains at
+    // least one strobe scene, so a drop can deliver its highlight moment
+    // when strobe is enabled (still capped by the hard strobe window).
+    if (section == SectionDrop && m_settings.allowStrobe
+            && styleAvoidsStrobe(info.style) == false && calmness < 0.60
+            && info.tempoStable)
+    {
+        bool hasStrobe = false;
+        foreach (int sc, sceneSet)
+        {
+            if (sceneIsStrobeLike(sc))
+            {
+                hasStrobe = true;
+                break;
+            }
+        }
+        if (hasStrobe == false)
+        {
+            int bestStrobe = -1;
+            int bestWeight = 0;
+            for (int i = 0; i < pool.size(); i++)
+            {
+                if (sceneIsStrobeLike(pool.at(i).first)
+                        && pool.at(i).second > bestWeight)
+                {
+                    bestWeight = pool.at(i).second;
+                    bestStrobe = pool.at(i).first;
+                }
+            }
+            if (bestStrobe >= 0)
+                sceneSet[sceneSet.size() - 1] = bestStrobe;
+        }
+    }
+
+    const int consistencyPercent = 72 + int(calmness * 18.0);
+    const bool consistent = (hashMix(songSeed, quint32(0x51u + section * 29u)) % 100u)
+            < quint32(consistencyPercent);
+
+    const int size = sceneSet.size();
+    int baseOffset = int(hashMix(songSeed, quint32(section * 43 + 7)) % quint32(size));
+
+    auto slotIndex = [&](int slot, int occurrence) -> int
+    {
+        if (size <= 1)
+            return 0;
+        int rotation = 0;
+        if (consistent == false)
+        {
+            rotation = int(hashMix(songSeed, quint32(section * 31
+                    + occurrence * 17 + 5)) % quint32(size));
+        }
+        else if (occurrence > 0)
+        {
+            const quint32 vary = hashMix(songSeed, quint32(section * 57
+                    + occurrence * 13 + slot * 7 + 3));
+            int chance = 10 + int((1.0 - calmness) * 22.0);
+            if (occurrence >= 2)
+                chance += 12;
+            if (int(vary % 100u) < chance)
+                rotation = 1 + int((vary >> 8) % quint32(size - 1));
+        }
+        return (baseOffset + slot + rotation) % size;
+    };
+
+    int selectedIndex = slotIndex(info.sceneSlot, info.sectionOccurrence);
+
+    // A riser/build should use the dedicated rising build look; its internal
+    // sweep and brightness follow buildStrength continuously.
+    if (section == SectionBuild && build > 0.12)
+    {
+        const int buildIndex = sceneSet.indexOf(SceneBuild);
+        if (buildIndex >= 0)
+            selectedIndex = buildIndex;
+    }
+
+    // During the short drop impact window always use the strongest
+    // highlight look from the drop set (preferring a strobe scene when
+    // strobe is enabled). After the impact window the normal post-drop
+    // section rotation takes over.
+    if (section == SectionDrop)
+    {
+        int bestIndex = 0;
+        double bestScore = -1.0;
+        bool foundStrobe = false;
+        for (int i = 0; i < sceneSet.size(); i++)
+        {
+            const int sc = sceneSet.at(i);
+            if (m_settings.allowStrobe && styleAvoidsStrobe(info.style) == false
+                    && calmness < 0.68 && info.tempoStable
+                    && sceneIsStrobeLike(sc))
+            {
+                selectedIndex = i;
+                foundStrobe = true;
+                break;
+            }
+            const double score = sceneEnergyScore(sc);
+            if (score > bestScore)
+            {
+                bestScore = score;
+                bestIndex = i;
+            }
+        }
+        if (foundStrobe == false)
+            selectedIndex = bestIndex;
+    }
+    (void)baseOffset;
+    return sceneSet.at(selectedIndex);
+}
+
+/*****************************************************************************
+ * Colour selection
+ *****************************************************************************/
+
+QList<QColor> LiveMusicEngine::scenePalette(const FrameInfo &info) const
+{
+    QList<QColor> base;
+
+    if (m_settings.colorMode == ColorSingle && m_settings.primaryColor.isValid())
+    {
+        base << m_settings.primaryColor;
+    }
+    else if (m_settings.colorMode == ColorDuotone)
+    {
+        if (m_settings.primaryColor.isValid())
+            base << m_settings.primaryColor;
+        if (m_settings.secondaryColor.isValid())
+            base << m_settings.secondaryColor;
+        if (base.isEmpty())
+            base = paletteForStyle(info.style);
+    }
+    else if (m_settings.colorMode == ColorAuto
+             && m_settings.primaryColor.isValid()
+             && m_settings.secondaryColor.isValid())
+    {
+        base << m_settings.primaryColor << m_settings.secondaryColor;
+    }
+    else if (m_settings.colorMode == ColorRainbow)
+    {
+        double hue = std::fmod(info.scene * 41.0 + info.section * 17.0
+                               + info.position * 5.0, 360.0);
+        if (hue < 0.0)
+            hue += 360.0;
+        base << QColor::fromHsv(int(hue) % 360, 255, 255)
+             << QColor::fromHsv(int(hue + 70.0) % 360, 255, 255)
+             << QColor::fromHsv(int(hue + 150.0) % 360, 255, 255);
+    }
+    else
+    {
+        QList<QColor> modePalette = paletteForMode(m_settings.colorMode);
+        if (modePalette.isEmpty())
+            modePalette = paletteForStyle(info.style);
+        base = modePalette;
+    }
+
+    if (base.isEmpty())
+        base = paletteForStyle(StyleUnknown);
+    if (base.isEmpty())
+        base << QColor("#FF2020") << QColor("#20A0FF");
+
+    // Most scenes should deliberately use only one or two colours. Cycling
+    // the whole palette across fixtures is what caused the washed-out white
+    // centre in the old implementation.
+    QList<QColor> result;
+    if (base.size() == 1)
+    {
+        result << base.first();
+        return result;
+    }
+
     quint32 h = hashString(m_song.id + m_song.title + m_song.artist);
-    h = hashMix(h, quint32(sceneSlot + 1));
+    h = hashMix(h, quint32(info.scene + 1));
     h = hashMix(h, quint32(info.section + 1));
-    int selected = candidates.at(int(h % quint32(candidates.size())));
-
-    // Never repeat the exact same look two phrases in a row.
-    int previousSlot = sceneSlot - 1;
-    if (previousSlot >= 0)
-    {
-        quint32 ph = hashString(m_song.id + m_song.title + m_song.artist);
-        ph = hashMix(ph, quint32(previousSlot + 1));
-        ph = hashMix(ph, quint32(info.section + 1));
-        int previous = candidates.at(int(ph % quint32(candidates.size())));
-        if (previous == selected && candidates.size() > 1)
-            selected = candidates.at((candidates.indexOf(selected) + 1) % candidates.size());
-    }
-
-    return selected;
+    h = hashMix(h, quint32(info.sceneSlot + 1));
+    const int first = int(h % quint32(base.size()));
+    int second = (first + 1 + int((h >> 8) % quint32(base.size() - 1))) % base.size();
+    if (second == first)
+        second = (first + 1) % base.size();
+    result << base.at(first) << base.at(second);
+    return result;
 }
 
 QColor LiveMusicEngine::colorAt(const FrameInfo &info, int fixtureIndex,
                                 int fixtureCount, int colorSlot) const
 {
-    QList<QColor> palette;
-
-    if (m_settings.primaryColor.isValid() && m_settings.secondaryColor.isValid()
-            && (m_settings.colorMode == ColorDuotone || m_settings.colorMode == ColorAuto))
-    {
-        palette << m_settings.primaryColor << m_settings.secondaryColor;
-    }
-    else
-    {
-        palette = paletteForStyle(info.style);
-    }
-
-    if (m_settings.colorMode == ColorSingle && m_settings.primaryColor.isValid())
-        return m_settings.primaryColor;
-
-    if (m_settings.colorMode == ColorWarm)
-    {
-        palette = QList<QColor>() << QColor("#FF3000") << QColor("#FF7A00")
-                                  << QColor("#FFC000") << QColor("#FFF0D0");
-    }
-    else if (m_settings.colorMode == ColorCool)
-    {
-        palette = QList<QColor>() << QColor("#0030FF") << QColor("#00C0FF")
-                                  << QColor("#7000FF") << QColor("#E0F0FF");
-    }
-    else if (m_settings.colorMode == ColorRainbow)
-    {
-        const double hue = std::fmod(info.position * 42.0
-                                     + fixtureIndex * (300.0 / qMax(1, fixtureCount))
-                                     + info.beat * 23.0, 360.0);
-        return QColor::fromHsv(int(hue), 255, 255);
-    }
-
+    const QList<QColor> palette = scenePalette(info);
     if (palette.isEmpty())
-        palette << QColor(Qt::white);
-
-    int cycle = colorSlot;
-    if (info.section == SectionChorus || info.section == SectionDrop)
-        cycle += (info.beat / 2);
-    int paletteIndex = int((quint32(cycle) + quint32(info.scene)
-                            + quint32(fixtureIndex / 2)) % quint32(palette.size()));
-    QColor color = palette.at(paletteIndex);
-
-    // On strong beats blend towards the next palette colour for a richer look.
-    if (info.section == SectionDrop && info.beat % 2 == 1 && palette.size() > 1)
-        color = palette.at((paletteIndex + 1) % palette.size());
-
-    return color;
+        return QColor("#FF2020");
+    if (palette.size() == 1)
+        return palette.first();
+    const int paletteIndex = int((quint32(colorSlot)
+                                  + quint32(fixtureIndex / qMax(1, fixtureCount))
+                                  + quint32(info.scene)) % quint32(palette.size()));
+    return palette.at(paletteIndex);
 }
+
+/*****************************************************************************
+ * Effects engine
+ *****************************************************************************/
+
+LiveMusicEngine::HeadLook LiveMusicEngine::sampleEffect(
+        const FrameInfo &info, double position, int scene,
+        double u, double v, int ordinal, int headCount,
+        const QList<QColor> &palette, quint32 seed, bool strobeAllowed) const
+{
+    HeadLook look;
+    look.color = palette.isEmpty() ? QColor("#FF2020") : palette.first();
+    look.level = 0.0;
+
+    const QColor c0 = palette.isEmpty() ? QColor("#FF2020") : palette.value(0);
+    const QColor c1 = palette.size() > 1 ? palette.value(1) : c0;
+    const double beatPos = qMax(0.0, double(info.beat) + info.beatPhase);
+    const double beatPhase = frac(beatPos);
+    const double energyScale = clamp01(0.40 + info.energy * 0.60);
+    const double sectionScale =
+            (info.section == SectionIntro || info.section == SectionOutro) ? 0.78 :
+            (info.section == SectionBreakdown) ? 0.65 : 1.0;
+    const double drop = info.drop;
+    const double build = buildStrength(m_song, position);
+    const int hc = qMax(1, headCount);
+    const double centreDist = std::sqrt((u - 0.5) * (u - 0.5)
+                                        + (v - 0.5) * (v - 0.5)) / 0.7071;
+
+    auto wave = [](double phase) -> double
+    {
+        return 0.5 + 0.5 * std::sin(phase * 2.0 * M_PI);
+    };
+    auto pulse = [beatPhase]() -> double
+    {
+        return std::pow(1.0 - clamp01(beatPhase), 2.2);
+    };
+    auto onOff = [](bool on, double onLevel = 1.0) -> double
+    {
+        return on ? onLevel : 0.0;
+    };
+    auto quantisedStep = [beatPos](double subdivision) -> int
+    {
+        return int(std::floor(qMax(0.0, beatPos) * subdivision));
+    };
+    auto spatialSlot = [u]() -> double
+    {
+        return u;
+    };
+
+    switch (scene)
+    {
+    case ScenePulse:
+    {
+        const double p = pulse();
+        look.level = clamp01((0.20 + 0.78 * p) * energyScale * sectionScale);
+        look.color = mixColor(c0, c1, clamp01(p * 0.40 + 0.15 * wave(u)));
+        break;
+    }
+    case SceneColorChase:
+    {
+        const double pass = frac(beatPos / 4.0);
+        const double d = frac(spatialSlot() - pass + 1.0);
+        const bool active = d < 0.34;
+        look.level = active ? (0.64 + 0.36 * (1.0 - d / 0.34)) * energyScale
+                            : 0.06 * energyScale;
+        look.color = (int(std::floor(beatPos / 4.0)) % 2 == 0) ? c0 : c1;
+        break;
+    }
+    case SceneRainbowSweep:
+    {
+        const double sweep = frac(beatPos / 4.0);
+        const double d = frac(u - sweep + 1.0);
+        const bool active = d < 0.42;
+        if (m_settings.colorMode == ColorRainbow || m_settings.colorMode == ColorAuto)
+        {
+            double hue = std::fmod(u * 240.0 + v * 90.0 - position * 55.0, 360.0);
+            if (hue < 0.0)
+                hue += 360.0;
+            look.color = QColor::fromHsv(int(hue) % 360, 255, 255);
+        }
+        else
+        {
+            look.color = mixColor(c0, c1, d / 0.42);
+        }
+        look.level = active ? smoothStep(1.0 - d / 0.42) * (0.78 + 0.22 * energyScale)
+                            : 0.05 * energyScale;
+        break;
+    }
+    case SceneDualTone:
+    {
+        const bool left = (v > 0.65) ? (u < 0.5) : (u < 0.5);
+        look.color = left ? c0 : c1;
+        look.level = clamp01((0.42 + 0.55 * pulse() + drop * 0.15)
+                             * energyScale * sectionScale);
+        break;
+    }
+    case SceneStrobeDrop:
+    {
+        const double p = pulse();
+        if (strobeAllowed == false)
+        {
+            // Energetic afterglow once the strobe budget for this rendition
+            // is used up (or when strobe is disabled).
+            look.level = clamp01((0.30 + 0.40 * p) * energyScale * sectionScale);
+            look.color = mixColor(c0, c1, p * 0.35);
+            break;
+        }
+        // The actual strobe flashing is applied coherently in render() via
+        // the fixture strobe channels, so the base look stays steady.
+        look.level = clamp01((0.88 + 0.12 * p) * energyScale);
+        look.color = (info.beat % 2 == 0) ? c0 : c1;
+        if (drop > 0.35)
+            look.color = mixColor(look.color, QColor(Qt::white), 0.28);
+        break;
+    }
+    case SceneGoboSpin:
+    {
+        const double w = wave(u * 1.5 + v - beatPos / 3.0);
+        look.level = clamp01((0.26 + 0.68 * smoothStep(w)) * energyScale * sectionScale);
+        look.color = mixColor(c0, c1, w * 0.5);
+        break;
+    }
+    case ScenePrismRush:
+    {
+        const double w = wave(u * 2.0 - beatPos / 1.8);
+        look.level = clamp01((0.22 + 0.78 * smoothStep(w)) * energyScale);
+        look.color = mixColor(c0, c1, w);
+        break;
+    }
+    case SceneFanWave:
+    {
+        const double w = wave(u * 2.2 + v * 0.5 - beatPos / 4.0);
+        look.level = w > 0.18 ? smoothStep((w - 0.18) / 0.82) * energyScale : 0.0;
+        look.color = mixColor(c0, c1, w);
+        break;
+    }
+    case SceneFigureEight:
+    {
+        const double w = wave(u * 2.0 + std::sin(v * M_PI * 2.0) * 0.4
+                              - beatPos / 3.0);
+        look.level = clamp01((0.10 + 0.70 * smoothStep(w)) * energyScale * sectionScale);
+        look.color = mixColor(c0, c1, w);
+        break;
+    }
+    case SceneSmokeBreak:
+    {
+        const double w = wave(u * 1.2 + v * 0.8 - beatPos / 5.0);
+        look.level = (0.22 + 0.20 * w) * energyScale * sectionScale;
+        look.color = mixColor(c0, c1, w * 0.4);
+        break;
+    }
+    case SceneBuild:
+    {
+        const double p = clamp01(0.12 + 0.88 * build);
+        const double threshold = frac(beatPos / 4.0) * 0.25 + p * 0.9;
+        const bool on = u <= threshold;
+        look.level = on ? clamp01((0.35 + 0.65 * p) * energyScale) : 0.0;
+        look.color = mixColor(c0, c1, u);
+        if (on && build > 0.75 && beatPhase < 0.12)
+            look.level = 1.0;
+        break;
+    }
+    case SceneWhiteOut:
+    {
+        if (strobeAllowed == false)
+        {
+            const double w = 0.5 + 0.5 * std::sin(beatPos / 8.0 * 2.0 * M_PI);
+            look.level = clamp01((0.38 + 0.34 * w) * energyScale * sectionScale);
+            look.color = mixColor(c0, c1, w * 0.35);
+            break;
+        }
+        look.level = clamp01((0.92 + 0.08 * pulse()) * energyScale);
+        look.color = mixColor(QColor(Qt::white), c0, 0.12);
+        break;
+    }
+    case SceneBallyhoo:
+    {
+        const int group = (ordinal + (info.beat / 2)) % 2;
+        const bool on = group == 0;
+        look.level = on ? 0.96 : 0.12;
+        look.color = on ? c0 : c1;
+        break;
+    }
+    case SceneMarquee:
+    {
+        const int slotCount = 10;
+        const int slot = qBound(0, int(std::floor(u * slotCount)), slotCount - 1);
+        const int step = quantisedStep(1.0);
+        const int pos = ((slot - step) % slotCount + slotCount) % slotCount;
+        const int active = pos < 3 ? pos : 99;
+        if (active < 3)
+        {
+            look.level = active == 0 ? 1.0 : (active == 1 ? 0.55 : 0.22);
+            look.color = (step / 2) % 2 == 0 ? c0 : c1;
+        }
+        else
+            look.level = 0.0;
+        break;
+    }
+    case SceneAlternating:
+    {
+        const int group = (ordinal + (info.beat / 2)) % 2;
+        const bool on = group == 0;
+        look.level = onOff(on, 0.95 * energyScale) + (on ? 0.0 : 0.08 * energyScale);
+        look.color = on ? c0 : c1;
+        break;
+    }
+    case SceneColorWave:
+    {
+        const double w = wave(u * 1.4 + v * 1.1 - beatPos / 3.5);
+        look.level = w > 0.30 ? smoothStep((w - 0.30) / 0.70) * energyScale : 0.0;
+        look.color = mixColor(c0, c1, w);
+        break;
+    }
+    case SceneRipple:
+    {
+        const double phase = frac(centreDist * 2.2 - beatPos / 3.0);
+        const bool active = phase < 0.32;
+        look.level = active ? std::pow(1.0 - phase / 0.32, 1.3) * energyScale : 0.0;
+        look.color = (int(std::floor(centreDist * 2.2 - beatPos / 2.0)) % 2 == 0) ? c0 : c1;
+        break;
+    }
+    case SceneSparkle:
+    {
+        const int step = quantisedStep(0.5);
+        const quint32 r = hashMix(seed, quint32(step * 7919 + 17)) % 100u;
+        const bool on = int(r) < (24 + int(info.energy * 18.0));
+        if (on)
+        {
+            const double local = frac(beatPos * 0.5);
+            look.level = std::pow(std::sin(local * M_PI), 1.6) * 0.92 * energyScale;
+            look.color = (r % 3 == 0) ? c1 : c0;
+        }
+        else
+            look.level = 0.08 * energyScale;
+        break;
+    }
+    case SceneTwinkle:
+    {
+        const int step = quantisedStep(0.5);
+        const quint32 r = hashMix(seed, quint32(step + 101)) % 100u;
+        if (int(r) < 24)
+        {
+            const double local = frac(beatPos * 0.5);
+            look.level = std::pow(std::sin(local * M_PI), 2.0) * 0.85 * energyScale;
+            look.color = (r % 2 == 0) ? c0 : c1;
+        }
+        else
+            look.level = 0.10 * energyScale;
+        break;
+    }
+    case SceneComet:
+    {
+        const double head = frac(beatPos / 6.0);
+        const double d = frac(head - u + 1.0);
+        const bool on = d < 0.28;
+        look.level = on ? std::pow(1.0 - d / 0.28, 1.6) * energyScale : 0.0;
+        look.color = mixColor(c1, c0, 1.0 - d / 0.28);
+        break;
+    }
+    case SceneScannerSweep:
+    {
+        const double scanner = 0.5 + 0.45 * std::sin(beatPos / 8.0 * 2.0 * M_PI);
+        const double target = (v > 0.6) ? 1.0 - scanner : scanner;
+        const double d = std::fabs(u - target);
+        const double width = 0.16 + 0.06 * energyScale;
+        const bool on = d < width;
+        look.level = on ? std::pow(1.0 - d / width, 1.4) * energyScale : 0.0;
+        look.color = c0;
+        break;
+    }
+    case SceneColorWipe:
+    {
+        const double cycle = frac(beatPos / 12.0);
+        double threshold = 0.0;
+        bool visible = true;
+        bool second = false;
+        if (cycle < 0.40)
+        {
+            threshold = cycle / 0.40;
+        }
+        else if (cycle < 0.55)
+        {
+            threshold = 1.0;
+        }
+        else if (cycle < 0.85)
+        {
+            threshold = 1.0 - (cycle - 0.55) / 0.30;
+            second = true;
+        }
+        else
+        {
+            visible = false;
+        }
+        const bool on = visible && u <= threshold;
+        look.level = on ? 0.95 * energyScale : 0.0;
+        look.color = second ? c1 : c0;
+        break;
+    }
+    case ScenePinwheel:
+    {
+        const double angle = std::atan2(v - 0.5, u - 0.5)
+                + beatPos / 8.0 * 2.0 * M_PI;
+        const int wedges = 6;
+        const int wedge = int(std::floor((angle / (2.0 * M_PI) + 0.5) * wedges));
+        const bool on = ((wedge % 2) + 2) % 2 == 0;
+        look.level = on ? 0.92 * energyScale : 0.0;
+        look.color = on ? c0 : c1;
+        break;
+    }
+    case SceneSplitChase:
+    {
+        const double edgeDist = (u < 0.5) ? u * 2.0 : (1.0 - u) * 2.0;
+        const double moving = 0.5 + 0.5 * std::sin(beatPos / 4.0 * 2.0 * M_PI);
+        const double d = std::fabs(edgeDist - moving);
+        const bool on = d < 0.22;
+        look.level = on ? std::pow(1.0 - d / 0.22, 1.5) * energyScale : 0.0;
+        look.color = (u < 0.5) ? c0 : c1;
+        break;
+    }
+    case SceneStrobeChase:
+    {
+        const int step = quantisedStep(1.0);
+        const int active = ((step % hc) + hc) % hc;
+        const bool on = ordinal == active;
+        const double p = pulse();
+        if (strobeAllowed == false)
+        {
+            look.level = on ? clamp01((0.62 + 0.32 * p) * energyScale)
+                            : 0.12 * energyScale * sectionScale;
+            look.color = ((step / hc) % 2 == 0) ? c0 : c1;
+            break;
+        }
+        look.level = on ? clamp01((0.92 + 0.08 * p) * energyScale) : 0.0;
+        look.color = ((step / hc) % 2 == 0) ? c0 : c1;
+        break;
+    }
+    case SceneBreathe:
+    {
+        const double w = 0.5 - 0.5 * std::cos(beatPos / 8.0 * 2.0 * M_PI);
+        look.level = clamp01((0.12 + 0.76 * std::pow(clamp01(w), 1.3))
+                             * energyScale * sectionScale);
+        look.color = mixColor(c0, c1, w * 0.6);
+        break;
+    }
+    case SceneHeartbeat:
+    {
+        double hit = 0.0;
+        if (beatPhase < 0.13)
+            hit = 1.0 - beatPhase / 0.13;
+        else if (beatPhase >= 0.22 && beatPhase < 0.35)
+            hit = 1.0 - (beatPhase - 0.22) / 0.13;
+        if (hit > 0.02)
+        {
+            look.level = (0.35 + 0.65 * hit) * energyScale;
+            look.color = mixColor(c0, c1, hit * 0.25);
+        }
+        else
+        {
+            look.level = 0.10 * energyScale;
+            look.color = c0;
+        }
+        break;
+    }
+    case SceneBlink:
+    {
+        // Musical two-beat on / two-beat off pulse instead of a hard
+        // high-frequency flicker.
+        const double cycle = frac(beatPos / 4.0);
+        const bool on = cycle < 0.5;
+        const double edge = qMin(frac(beatPos / 4.0) / 0.08,
+                                 qMax(0.0, 1.0 - cycle) / 0.08);
+        const double blend = qMin(1.0, edge);
+        look.level = (on ? 0.12 + 0.84 * blend : 0.12) * energyScale;
+        look.color = (info.bar % 2 == 0) ? c0 : c1;
+        break;
+    }
+    case SceneChecker:
+    {
+        const int columns = (headCount > 8) ? 6 : 4;
+        const int rows = (v > 0.01 && v < 0.99) ? 3 : 1;
+        const int cx = qBound(0, int(std::floor(u * columns)), columns - 1);
+        const int cy = qBound(0, int(std::floor(v * rows)), rows - 1);
+        const double subdivision = (info.section == SectionDrop
+                                    || info.section == SectionChorus) ? 4.0 : 2.0;
+        const int step = int(std::floor(qMax(0.0, beatPos) * subdivision));
+        const bool on = ((cx + cy + step) % 2) == 0;
+        look.level = onOff(on, 0.95 * energyScale);
+        look.color = ((cx + cy) % 2 == 0) ? c0 : c1;
+        break;
+    }
+    case SceneVULevels:
+    {
+        const double height = clamp01(0.15 + (0.35 + 0.55 * info.low) * energyScale);
+        const int column = qBound(0, int(std::floor(u * 8.0)), 7);
+        const double columnBoost = (column % 2 == 0) ? 1.0 : 0.85;
+        const double threshold = height * columnBoost;
+        const bool on = v <= threshold;
+        look.level = on ? 0.90 * energyScale : 0.0;
+        look.color = (v > threshold * 0.72) ? c1 : c0;
+        break;
+    }
+    case SceneFireflies:
+    {
+        const int step = quantisedStep(0.25);
+        const quint32 r = hashMix(seed, quint32(step + 53)) % 100u;
+        if (int(r) < 16)
+        {
+            const double flicker = 0.55 + 0.45 * std::sin(beatPos * 2.0 + (seed % 7));
+            look.level = clamp01(flicker) * 0.55 * energyScale;
+            look.color = (r % 2 == 0) ? c0 : c1;
+        }
+        else
+            look.level = 0.09 * energyScale;
+        break;
+    }
+    case SceneAmbientGlow:
+    {
+        const double w = wave(beatPos / 16.0 + v * 0.12);
+        const double spatial = 0.82 + 0.18 * std::sin((u + v) * M_PI * 1.2
+                                                      + beatPos / 12.0);
+        look.level = clamp01((0.42 + 0.22 * w + 0.10 * pulse())
+                             * spatial * energyScale * sectionScale);
+        look.color = mixColor(c0, c1, clamp01(w * 0.45 + u * 0.25));
+        break;
+    }
+    case SceneColorFade:
+    {
+        const double w = 0.5 - 0.5 * std::cos(beatPos / 24.0 * 2.0 * M_PI);
+        const double spatial = 0.88 + 0.12 * std::sin((u - v) * M_PI * 1.4);
+        look.level = clamp01((0.42 + 0.28 * w) * spatial * energyScale * sectionScale);
+        look.color = mixColor(c0, c1, w);
+        break;
+    }
+    case SceneSoftChase:
+    {
+        const double pass = frac(beatPos / 16.0);
+        const double d = frac(u - pass + 1.0);
+        const bool active = d < 0.50;
+        const double chase = active
+                ? std::pow(1.0 - d / 0.50, 1.25) * 0.78 : 0.0;
+        look.level = (0.14 + chase) * energyScale * sectionScale;
+        look.color = (int(std::floor(beatPos / 16.0)) % 2 == 0) ? c0 : c1;
+        break;
+    }
+    case SceneMoonlight:
+    {
+        const double w = wave(beatPos / 20.0);
+        const quint32 r = hashMix(seed, quint32(std::floor(beatPos / 4.0)));
+        const double shimmer = (int(r % 100u) < 22) ? 0.12 : 0.0;
+        look.level = clamp01((0.30 + 0.18 * w + shimmer + 0.06 * pulse())
+                             * energyScale * sectionScale);
+        look.color = mixColor(c0, c1, clamp01(0.25 + 0.25 * w + u * 0.15));
+        break;
+    }
+    case SceneSunrise:
+    {
+        const double w = 0.5 - 0.5 * std::cos(beatPos / 32.0 * 2.0 * M_PI);
+        const double radial = clamp01(1.0 - centreDist * 0.7);
+        look.level = clamp01((0.26 + 0.40 * w) * (0.58 + 0.42 * radial)
+                             * energyScale * sectionScale);
+        look.color = mixColor(c1, c0, clamp01(w * 1.1 + u * 0.2));
+        break;
+    }
+    case SceneDrift:
+    {
+        const double w = wave(u * 0.7 + v * 0.5 - beatPos / 28.0);
+        look.level = clamp01((0.18 + 0.52 * smoothStep(w)) * energyScale * sectionScale);
+        look.color = mixColor(c0, c1, w);
+        break;
+    }
+    case SceneRoomWash:
+    {
+        const double w = wave(beatPos / 16.0);
+        look.level = clamp01((0.40 + 0.22 * w + 0.08 * pulse())
+                             * energyScale * sectionScale);
+        look.color = mixColor(c0, c1, u * 0.35);
+        break;
+    }
+    default:
+    {
+        const double p = pulse();
+        look.level = clamp01((0.12 + 0.76 * p) * energyScale * sectionScale);
+        look.color = c0;
+        break;
+    }
+    }
+
+    // A drop hits across the whole stage, even if the current scene is not
+    // a dedicated strobe scene.
+    if (info.drop > 0.01)
+        look.level = clamp01(look.level * (1.0 + info.drop * 0.15));
+
+    if (look.level <= 0.005)
+    {
+        look.level = 0.0;
+    }
+    return look;
+}
+
+/*****************************************************************************
+ * Tempo segments, safety limits and song-aware gating
+ *****************************************************************************/
+
+int LiveMusicEngine::capabilityValueFor(const QLCChannel *channel,
+                                        QLCCapability::Preset preset,
+                                        int fallback) const
+{
+    if (channel == NULL)
+        return fallback;
+    foreach (QLCCapability *cap, channel->capabilities())
+    {
+        if (cap->preset() == preset)
+            return cap->middle();
+    }
+    return fallback;
+}
+
+bool LiveMusicEngine::segmentReliable(const BpmSegment &segment, double fallback,
+                                      double globalConfidence) const
+{
+    if (segment.bpm <= 20.0 || fallback <= 20.0)
+        return false;
+    const double confidence = clamp01(segment.confidence);
+    const double required = qMax(0.20, clamp01(globalConfidence) * 0.35);
+    const double ratio = std::fabs(segment.bpm - fallback) / fallback;
+    if (confidence < required)
+        return false;
+    if (ratio <= 0.09)
+        return true;
+    // A very confident, sustained segment may follow a real tempo change,
+    // but noisy low-confidence estimates never get to jump the beat.
+    const double duration = segment.end - segment.start;
+    if (confidence >= 0.60 && ratio <= 0.40 && duration >= 6.0)
+        return true;
+    return confidence >= 0.55 && ratio <= 0.16 && duration >= 8.0;
+}
+
+double LiveMusicEngine::effectiveSegmentBpm(const BpmSegment &segment,
+                                            double fallback,
+                                            double globalConfidence) const
+{
+    if (segmentReliable(segment, fallback, globalConfidence) == false)
+        return fallback;
+    const double confidence = clamp01(segment.confidence);
+    const double weight = clamp01((confidence - 0.15) / 0.45);
+    return lerp(fallback, segment.bpm, weight);
+}
+
+double LiveMusicEngine::bpmAt(const Song &song, double position) const
+{
+    const double fallback = song.bpm > 20.0 ? song.bpm : 120.0;
+    if (song.bpmSegments.isEmpty())
+        return fallback;
+    const double globalConfidence = song.bpmConfidence > 0.0
+            ? song.bpmConfidence : (song.lowConfidence ? 0.1 : 0.6);
+
+    // Find the segment covering the position. Low-confidence or wildly
+    // different estimates fall back to the global tempo so noisy analysis
+    // windows never make the beat/effect speed jump around.
+    for (int i = 0; i < song.bpmSegments.size(); i++)
+    {
+        const BpmSegment &segment = song.bpmSegments.at(i);
+        if (position >= segment.start - 0.05
+                && position <= segment.end + 0.05)
+            return effectiveSegmentBpm(segment, fallback, globalConfidence);
+    }
+    return fallback;
+}
+
+bool LiveMusicEngine::tempoStableAt(const Song &song, double position) const
+{
+    if (song.bpm < 20.0 || song.lowConfidence)
+        return false;
+    const double fallback = song.bpm;
+    const double globalConfidence = song.bpmConfidence > 0.0
+            ? song.bpmConfidence : 0.6;
+    if (song.bpmSegments.isEmpty())
+        return globalConfidence >= 0.20;
+    for (int i = 0; i < song.bpmSegments.size(); i++)
+    {
+        const BpmSegment &segment = song.bpmSegments.at(i);
+        if (position >= segment.start - 0.05
+                && position <= segment.end + 0.05)
+            return segmentReliable(segment, fallback, globalConfidence);
+    }
+    return true;
+}
+
+double LiveMusicEngine::beatPositionAt(const Song &song, double position,
+                                       double bpm, double *localBpm) const
+{
+    const double fallback = song.bpm > 20.0 ? song.bpm : 120.0;
+    double local = bpmAt(song, position);
+    if (local < 20.0)
+        local = fallback;
+    if (localBpm != NULL)
+        *localBpm = local;
+
+    if (song.bpmSegments.isEmpty() == true)
+    {
+        const double usedBpm = bpm > 20.0 ? bpm : fallback;
+        return (position - song.beatOffset) / (60.0 / usedBpm);
+    }
+
+    const double globalConfidence = song.bpmConfidence > 0.0
+            ? song.bpmConfidence : (song.lowConfidence ? 0.1 : 0.6);
+
+    auto beatsUntil = [&](double time) -> double
+    {
+        if (time <= 0.0)
+            return 0.0;
+        double beats = 0.0;
+        double cursor = 0.0;
+        for (int i = 0; i < song.bpmSegments.size(); i++)
+        {
+            const BpmSegment &segment = song.bpmSegments.at(i);
+            const double segStart = qMax(0.0, segment.start);
+            const double segEnd = segment.end;
+            if (segEnd <= cursor)
+                continue;
+            if (segStart >= time)
+                break;
+            const double start = qMax(cursor, segStart);
+            if (start > cursor)
+            {
+                const double gapEnd = qMin(start, time);
+                beats += (gapEnd - cursor) * (fallback / 60.0);
+                cursor = gapEnd;
+                if (cursor >= time)
+                    break;
+            }
+            const double end = qMin(time, segEnd);
+            if (end > cursor)
+            {
+                const double segBpm = effectiveSegmentBpm(segment, fallback,
+                                                          globalConfidence);
+                beats += (end - cursor) * (segBpm / 60.0);
+                cursor = end;
+            }
+            if (cursor >= time)
+                break;
+        }
+        if (cursor < time)
+            beats += (time - cursor) * (fallback / 60.0);
+        return beats;
+    };
+
+    return beatsUntil(position) - beatsUntil(qMax(0.0, song.beatOffset));
+}
+
+double LiveMusicEngine::timeAtBeat(const Song &song, double targetBeat,
+                                   double lo, double hi, double bpm) const
+{
+    if (hi <= lo)
+        return lo;
+    auto beatAt = [&](double time) -> double
+    {
+        return beatPositionAt(song, time, bpm, NULL);
+    };
+    if (beatAt(lo) >= targetBeat)
+        return lo;
+    if (beatAt(hi) <= targetBeat)
+        return hi;
+    double a = lo;
+    double b = hi;
+    for (int i = 0; i < 28; i++)
+    {
+        const double mid = (a + b) * 0.5;
+        if (beatAt(mid) < targetBeat)
+            a = mid;
+        else
+            b = mid;
+    }
+    return b;
+}
+
+void LiveMusicEngine::rebuildFogSchedule()
+{
+    m_fogIntervals.clear();
+    m_fogDirty = false;
+
+    const double budget = qBound(0.0, m_settings.maxFogSeconds, 60.0);
+    if (budget <= 0.001 || m_settings.allowSmoke == false)
+        return;
+
+    struct FogCue
+    {
+        double start;
+        double duration;
+        double priority;
+    };
+    QList<FogCue> cues;
+
+    foreach (const Drop &drop, m_song.drops)
+    {
+        if (drop.confidence <= 0.12)
+            continue;
+        FogCue cue;
+        cue.start = qMax(0.0, drop.time);
+        cue.duration = 0.45 + 0.55 * clamp01(drop.confidence);
+        cue.priority = 10.0 + drop.confidence;
+        cues.append(cue);
+    }
+
+    foreach (const Part &part, m_song.parts)
+    {
+        const int section = sectionFromName(part.type + " " + part.label);
+        FogCue cue;
+        cue.start = qMax(0.0, part.start + (section == SectionChorus ? 0.10 : 0.0));
+        if (section == SectionChorus)
+        {
+            cue.duration = 0.45;
+            cue.priority = 4.0;
+        }
+        else if (section == SectionDrop)
+        {
+            cue.duration = 0.70;
+            cue.priority = 6.0;
+        }
+        else if (section == SectionBuild)
+        {
+            cue.duration = 0.35;
+            cue.priority = 3.0;
+        }
+        else
+        {
+            continue;
+        }
+        cues.append(cue);
+    }
+
+    std::sort(cues.begin(), cues.end(), [](const FogCue &a, const FogCue &b)
+    {
+        if (a.priority != b.priority)
+            return a.priority > b.priority;
+        return a.start < b.start;
+    });
+
+    double remaining = budget;
+    foreach (const FogCue &cue, cues)
+    {
+        if (remaining <= 0.01)
+            break;
+        double start = qMax(0.0, cue.start);
+        double duration = qMin(cue.duration, remaining);
+        if (m_song.duration > 0.0)
+        {
+            if (start >= m_song.duration)
+                continue;
+            duration = qMin(duration, m_song.duration - start);
+        }
+        if (duration <= 0.05)
+            continue;
+
+        // Keep fog cues separate enough to read as distinct bursts.
+        bool overlaps = false;
+        for (int i = 0; i < m_fogIntervals.size(); i++)
+        {
+            const QPair<double, double> &interval = m_fogIntervals.at(i);
+            if (start < interval.second + 0.05
+                    && start + duration > interval.first - 0.05)
+            {
+                overlaps = true;
+                break;
+            }
+        }
+        if (overlaps == true)
+            continue;
+
+        m_fogIntervals.append(qMakePair(start, start + duration));
+        remaining -= duration;
+    }
+
+    std::sort(m_fogIntervals.begin(), m_fogIntervals.end(),
+              [](const QPair<double, double> &a, const QPair<double, double> &b)
+    {
+        return a.first < b.first;
+    });
+}
+
+double LiveMusicEngine::fogLevelAt(double position) const
+{
+    if (m_settings.allowSmoke == false || m_settings.maxFogSeconds <= 0.001)
+        return 0.0;
+    for (int i = 0; i < m_fogIntervals.size(); i++)
+    {
+        const QPair<double, double> &interval = m_fogIntervals.at(i);
+        if (position < interval.first || position >= interval.second)
+            continue;
+        const double length = interval.second - interval.first;
+        const double ramp = qMin(0.12, length * 0.25);
+        double level = 1.0;
+        if (ramp > 0.001)
+        {
+            level = qMin(clamp01((position - interval.first) / ramp),
+                         clamp01((interval.second - position) / ramp));
+        }
+        return clamp01(level);
+    }
+    return 0.0;
+}
+
+bool LiveMusicEngine::strobeAllowedAt(const FrameInfo &info, double position,
+                                      double &windowStart) const
+{
+    windowStart = info.sceneStart;
+    const double limit = qBound(0.0, m_settings.maxStrobeSeconds, 60.0);
+    if (m_settings.allowStrobe == false || limit <= 0.001)
+        return false;
+
+    // A strobe accent starts at the scene rendition start, or at the first
+    // drop inside this rendition. No strobe may be emitted outside that hard
+    // window, and the window itself is never longer than the configured limit.
+    double trigger = info.sceneStart;
+    bool hasTrigger = false;
+    foreach (const Drop &drop, m_song.drops)
+    {
+        if (drop.confidence <= 0.05)
+            continue;
+        if (drop.time < info.sceneStart - 0.25 || drop.time >= info.sceneEnd)
+            continue;
+        const double t = qMax(info.sceneStart, drop.time);
+        if (hasTrigger == false || t < trigger)
+        {
+            trigger = t;
+            hasTrigger = true;
+        }
+    }
+    if (hasTrigger == true)
+        windowStart = trigger;
+    if (windowStart < info.sceneStart)
+        windowStart = info.sceneStart;
+
+    return position >= windowStart - 0.005 && position < windowStart + limit;
+}
+
+bool LiveMusicEngine::movementFitsSong(const FrameInfo &info, double calmness) const
+{
+    if (m_settings.allowMovement == false)
+        return false;
+    if (m_settings.movementStyle == MoveStatic)
+        return false;
+    switch (info.section)
+    {
+    case SectionIntro:
+    case SectionOutro:
+    case SectionBreakdown:
+        return calmness < 0.64;
+    case SectionVerse:
+        return calmness < 0.84;
+    default:
+        return true;
+    }
+}
+
+bool LiveMusicEngine::movementActiveFor(const Profile &profile,
+                                        const FrameInfo &info,
+                                        double calmness) const
+{
+    if (profile.fixture == NULL)
+        return false;
+    if (profile.pan.isEmpty() && profile.tilt.isEmpty())
+        return false;
+    if (movementFitsSong(info, calmness) == false)
+        return false;
+    return true;
+}
+
+bool LiveMusicEngine::fixtureFitsSong(const Profile &profile,
+                                      const FrameInfo &info,
+                                      double calmness) const
+{
+    if (profile.fixture == NULL)
+        return true;
+    if (profile.isSmoke || profile.isHazer)
+        return true;
+
+    const bool isMoving = profile.pan.isEmpty() == false
+            || profile.tilt.isEmpty() == false;
+    const bool hasStageEffects = profile.gobo.isEmpty() == false
+            || profile.goboRotation.isEmpty() == false
+            || profile.prism.isEmpty() == false
+            || profile.beamZoom.isEmpty() == false
+            || profile.beamFocus.isEmpty() == false
+            || profile.isEffectFixture;
+    if (isMoving == false && hasStageEffects == false)
+        return true;
+
+    // Effect fixtures (derby, scanner, laser, ...) are accents and should
+    // only appear when the section and the song actually call for them.
+    if (profile.isEffectFixture)
+    {
+        if (calmness > 0.62 || m_settings.energy < 25 || info.tempoStable == false)
+            return false;
+        if (info.section == SectionChorus || info.section == SectionDrop)
+        {
+            const bool highlightScene = sceneIsStrobeLike(info.scene)
+                    || info.scene == SceneBallyhoo
+                    || info.scene == SceneSparkle
+                    || info.scene == ScenePrismRush
+                    || info.scene == ScenePinwheel;
+            return info.stableEnergy > 0.50
+                    && (highlightScene || (info.sceneSlot % 2 == 1));
+        }
+        if (info.section == SectionBuild)
+            return info.stableEnergy > 0.55 && info.sceneSlot % 2 == 1;
+        if (info.section == SectionVerse)
+            return calmness < 0.42 && info.stableEnergy > 0.62
+                    && info.sceneSlot % 4 == 3
+                    && sceneIsCalmScene(info.scene) == false;
+        return false;
+    }
+
+    // Moving heads stay available for beams and wash-like effects. Only in
+    // very calm intros/breakdowns/outros of a calm song do we park them dark.
+    if (isMoving)
+    {
+        if (calmness > 0.78
+                && (info.section == SectionIntro
+                    || info.section == SectionBreakdown
+                    || info.section == SectionOutro))
+            return false;
+        return true;
+    }
+
+    // Non-moving fixtures with gobo/prism/beam channels: usable in normal
+    // sections, kept out of the quietest sections unless explicitly needed.
+    if (info.section == SectionIntro || info.section == SectionBreakdown
+            || info.section == SectionOutro)
+        return calmness < 0.55 && info.scene == SceneGoboSpin;
+    return calmness < 0.75 || info.section == SectionChorus
+            || info.section == SectionDrop;
+}
+
+/*****************************************************************************
+ * Frame info & render
+ *****************************************************************************/
 
 FrameInfo LiveMusicEngine::frameInfo(double position) const
 {
@@ -914,13 +3261,13 @@ FrameInfo LiveMusicEngine::frameInfo(double position) const
     info.position = position;
     info.playing = m_playback.playing;
 
-    double bpm = m_song.bpm;
-    if (bpm < 20.0)
-        bpm = 120.0;
-    info.bpm = bpm;
-
-    const double beatDuration = 60.0 / bpm;
-    double beatPos = (position - m_song.beatOffset) / beatDuration;
+    double localBpm = m_song.bpm > 20.0 ? m_song.bpm : 120.0;
+    const double baseBpm = localBpm;
+    double beatPos = beatPositionAt(m_song, position, baseBpm, &localBpm);
+    if (localBpm < 20.0)
+        localBpm = 120.0;
+    info.bpm = localBpm;
+    info.tempoStable = tempoStableAt(m_song, position);
     if (beatPos < 0.0)
         beatPos = 0.0;
 
@@ -942,6 +3289,180 @@ FrameInfo LiveMusicEngine::frameInfo(double position) const
         energy = clamp01(energy + info.drop * 0.25);
     info.energy = energy;
 
+    timelineBands(m_song, position, info.low, info.mid, info.high);
+    if (info.low <= 0.0 && info.mid <= 0.0 && info.high <= 0.0)
+        info.low = info.mid = info.high = info.energy;
+
+    // Scene rendition context. Scenes change at bar boundaries local to the
+    // current song part, using the same integrated beat clock as the beat
+    // phase so tempo changes never make the scene slot jump.
+    int changeBars = qBound(1, m_settings.changeBars, 16);
+    if (info.tempoStable == false
+            || info.section == SectionIntro
+            || info.section == SectionBreakdown
+            || info.section == SectionOutro)
+        changeBars = qMin(32, changeBars * 2);
+    const double beatDuration = 60.0 / qMax(20.0, info.bpm);
+    int partIndex = -1;
+    double partStart = m_song.beatOffset;
+    double partEnd = -1.0;
+    for (int i = 0; i < m_song.parts.size(); i++)
+    {
+        const Part &part = m_song.parts.at(i);
+        if (position >= part.start && position < part.end)
+        {
+            partIndex = i;
+            partStart = part.start;
+            partEnd = part.end;
+            break;
+        }
+    }
+
+    int occurrence = 0;
+    if (partIndex >= 0)
+    {
+        int normalised = sectionFromName(m_song.parts.at(partIndex).type + " "
+                                         + m_song.parts.at(partIndex).label);
+        if (normalised == SectionUnknown)
+            normalised = info.section;
+        for (int i = 0; i < partIndex; i++)
+        {
+            const Part &part = m_song.parts.at(i);
+            if (sectionFromName(part.type + " " + part.label) == normalised)
+                occurrence++;
+        }
+    }
+
+    const double anchorBeat = beatPositionAt(m_song, partStart, baseBpm, NULL);
+    const int localBar = qMax(0, int(std::floor((beatPos - anchorBeat + 1e-6) / 4.0)));
+    const int sceneSlot = localBar / changeBars;
+    const double startBeat = anchorBeat + sceneSlot * changeBars * 4.0;
+    double sceneStart = partStart;
+    if (sceneSlot > 0)
+        sceneStart = timeAtBeat(m_song, startBeat, partStart,
+                                qMax(partStart, position), baseBpm);
+    if (sceneStart > position)
+        sceneStart = position;
+
+    const double endBeat = anchorBeat + (sceneSlot + 1) * changeBars * 4.0;
+    double sceneEnd = position + changeBars * 4.0 * beatDuration;
+    if (partEnd > position)
+    {
+        const double partEndBeat = beatPositionAt(m_song, partEnd, baseBpm, NULL);
+        if (endBeat >= partEndBeat)
+            sceneEnd = partEnd;
+        else
+            sceneEnd = timeAtBeat(m_song, endBeat, position, partEnd, baseBpm);
+    }
+    else if (m_song.duration > position)
+    {
+        const double durationBeat = beatPositionAt(m_song, m_song.duration,
+                                                   baseBpm, NULL);
+        if (endBeat >= durationBeat)
+            sceneEnd = m_song.duration;
+        else
+            sceneEnd = timeAtBeat(m_song, endBeat, position, m_song.duration,
+                                  baseBpm);
+    }
+    if (sceneEnd <= position)
+        sceneEnd = position + changeBars * 4.0 * beatDuration;
+
+    // Align the visual rendition boundaries with structural events so that
+    // risers, drop impacts and the post-drop section transition cleanly.
+    double buildEnd = -1.0;
+    const Drop *buildDrop = activeBuildDrop(m_song, position, &buildEnd);
+    double dropEnd = -1.0;
+    const Drop *realDrop = activeRealDrop(m_song, position, info.bpm, &dropEnd);
+    if (buildDrop != NULL)
+    {
+        const double buildStart = qMax(0.0, buildDrop->time);
+        if (position >= buildStart)
+            sceneStart = qMax(sceneStart, buildStart);
+        sceneEnd = qMin(sceneEnd, buildEnd);
+    }
+    else if (realDrop != NULL)
+    {
+        sceneStart = qMin(position, qMax(0.0, realDrop->time));
+        sceneEnd = dropEnd;
+        if (partEnd > position)
+            sceneEnd = qMin(sceneEnd, partEnd);
+    }
+    else if (info.section == SectionBuild)
+    {
+        const double nextDrop = nextRealDropAfter(m_song, position, 8.0);
+        if (nextDrop > position + 0.05)
+        {
+            double lo = qMax(sceneStart, nextDrop - 8.0);
+            double hi = position;
+            if (lo < hi
+                    && buildStrength(m_song, lo) <= 0.45
+                    && buildStrength(m_song, hi) > 0.45)
+            {
+                for (int i = 0; i < 20; i++)
+                {
+                    const double mid = (lo + hi) * 0.5;
+                    if (buildStrength(m_song, mid) < 0.45)
+                        lo = mid;
+                    else
+                        hi = mid;
+                }
+                sceneStart = qMax(sceneStart, hi);
+            }
+            sceneEnd = qMin(sceneEnd, nextDrop);
+        }
+    }
+    else
+    {
+        double lastDropEnd = -1.0;
+        foreach (const Drop &drop, m_song.drops)
+        {
+            if (dropIsRealDrop(drop) == false || drop.confidence < 0.2)
+                continue;
+            const double duration = dropImpactSeconds(info.bpm, drop.confidence);
+            const double end = drop.time + duration;
+            if (end <= position && end > lastDropEnd)
+                lastDropEnd = end;
+        }
+        if (lastDropEnd > sceneStart && lastDropEnd <= position)
+            sceneStart = lastDropEnd;
+    }
+    if (sceneStart > position)
+        sceneStart = position;
+    if (sceneEnd <= position)
+        sceneEnd = position + changeBars * 4.0 * beatDuration;
+
+    info.sceneSlot = sceneSlot;
+    info.sceneStart = sceneStart;
+    info.sceneEnd = sceneEnd;
+    info.sectionOccurrence = occurrence;
+
+    // Average audio energy over the whole rendition. Scene choice and
+    // fixture gating use this stable value, never the interpolated frame
+    // energy, so a moving timeline value can never make a scene or fixture
+    // flicker on/off several times per second.
+    double selectionEnergy = -1.0;
+    if (m_song.timeline.isEmpty() == false && sceneEnd > sceneStart + 0.001)
+    {
+        double sum = 0.0;
+        int count = 0;
+        const int samples = 7;
+        for (int i = 0; i < samples; i++)
+        {
+            const double t = sceneStart + (sceneEnd - sceneStart)
+                    * (double(i) + 0.5) / double(samples);
+            const double e = timelineEnergy(m_song, t);
+            if (e >= 0.0)
+            {
+                sum += e;
+                count++;
+            }
+        }
+        if (count > 0)
+            selectionEnergy = sum / double(count);
+    }
+    if (selectionEnergy < 0.0)
+        selectionEnergy = sectionBaseEnergy(info.section) / 100.0;
+    info.stableEnergy = clamp01(selectionEnergy);
     info.scene = sceneAt(info);
     info.sceneName = sceneName(info.scene);
     info.activeFixtures = m_fixtures.size();
@@ -962,27 +3483,62 @@ QMap<QPair<quint32, quint32>, uchar> LiveMusicEngine::render(double position,
 
     if (m_dirty)
         rebuildProfiles();
+    if (m_profiles.isEmpty())
+        return frame;
+    if (m_fogDirty)
+        rebuildFogSchedule();
 
-    const bool wantStrobe = m_settings.allowStrobe
+    const double calmness = songCalmness(info);
+    double strobeWindowStart = 0.0;
+    const bool strobeScene = sceneIsStrobeLike(info.scene);
+    const bool strobeActive = strobeScene && m_settings.allowStrobe
+            && info.tempoStable
             && styleAvoidsStrobe(info.style) == false
-            && (info.drop > 0.15 || info.scene == SceneStrobeDrop
-                || (info.section == SectionChorus && info.phrase % 8 == 6
-                    && info.beat % 4 == 0));
-    const double build = buildStrength(m_song, position);
+            && strobeAllowedAt(info, position, strobeWindowStart);
+    const double strobeSubdivision = (info.scene == SceneWhiteOut) ? 2.0 : 4.0;
+    const double strobeHz = qBound(3.5, info.bpm / 60.0 * strobeSubdivision, 12.0);
     const int movement = movementForScene(info.scene, info.style, info.section);
-    const double beatDuration = 60.0 / qMax(20.0, info.bpm);
 
     int movementPattern = movement;
     if (movementPattern == MoveAuto)
         movementPattern = MoveSweep;
 
-    const double sectionSpeed = info.section == SectionDrop ? 2.0
-            : info.section == SectionBuild ? 1.6
-            : info.section == SectionChorus ? 1.0
-            : info.section == SectionBreakdown ? 0.4
-            : info.section == SectionIntro ? 0.55 : 0.8;
-    const double phase = (position - m_song.beatOffset) / beatDuration
-                         * 0.55 * sectionSpeed;
+    // Continuous movement clock in beats. Keeping the phase tied to the
+    // integrated beat position avoids jumps at section / tempo boundaries,
+    // while the section amplitude shapes how lively the movement feels.
+    const double movementCycleBeats = 14.0;
+    const double beatPosNow = qMax(0.0, double(info.beat) + info.beatPhase);
+    const double phase = 2.0 * M_PI * beatPosNow / movementCycleBeats;
+    double sectionMovement = movementAmplitudeForSection(
+                info.section, calmness, m_settings.energy);
+    if (info.tempoStable == false)
+        sectionMovement *= 0.55;
+
+    int previousMovementPattern = movementPattern;
+    double previousSectionMovement = sectionMovement;
+    bool hasPreviousRendition = info.sceneStart > 0.01;
+    if (hasPreviousRendition)
+    {
+        const FrameInfo previousInfo = frameInfo(info.sceneStart - 0.001);
+        previousMovementPattern = movementForScene(
+                    previousInfo.scene, previousInfo.style, previousInfo.section);
+        if (previousMovementPattern == MoveAuto)
+            previousMovementPattern = MoveSweep;
+        previousSectionMovement = movementAmplitudeForSection(
+                    previousInfo.section, calmness, m_settings.energy);
+        if (previousInfo.tempoStable == false)
+            previousSectionMovement *= 0.55;
+    }
+    const double fogLevel = fogLevelAt(position);
+
+    const QList<QColor> palette = scenePalette(info);
+
+    int totalHeads = 0;
+    foreach (const Profile &profile, m_profiles)
+        totalHeads += qMax(1, profile.heads.size());
+    totalHeads = qMax(1, totalHeads);
+
+    int headOrdinal = 0;
 
     foreach (const Profile &profile, m_profiles)
     {
@@ -991,207 +3547,355 @@ QMap<QPair<quint32, quint32>, uchar> LiveMusicEngine::render(double position,
 
         const int fi = profile.index;
         const int fc = qMax(1, profile.count);
-        const double fixturePhase = (movementPattern == MoveFan
-                                     || movementPattern == MoveBallyhoo)
-                ? (double(fi) / fc) * 2.0 * M_PI : 0.0;
-
-        // Beat envelope. Stronger on bar starts and during drops.
-        const double beatPulse = std::pow(1.0 - info.beatPhase, 2.1);
-        const double barPulse = (info.beat % 4 == 0) ? 1.0 : 0.35;
-        const double pulse = clamp01(beatPulse * (0.7 + barPulse * 0.3)
-                                     + info.drop * 0.55 + build * 0.10);
-
-        const int roleColorSlot = (info.beat / 2) + (info.scene / 3);
-        const QColor color = colorAt(info, fi, fc, roleColorSlot);
+        const double fixturePhase = (double(fi) / qMax(1, fc)) * 2.0 * M_PI;
 
         double fixtureScale = profile.config.intensityLimit / 100.0;
         fixtureScale *= m_settings.intensityLimit / 100.0;
-        double dim = clamp01((0.30 + info.energy * 0.60 + pulse * 0.32)
-                             * fixtureScale);
-        if (info.section == SectionIntro)
-            dim *= 0.70;
-        else if (info.section == SectionOutro)
-            dim *= 0.65;
-        if (info.drop > 0.05)
-            dim = clamp01(dim + info.drop * 0.25);
+        // Calm songs keep a softer overall level, energetic songs run at
+        // full strength. The shape of the show still comes from the scene
+        // energy matching above.
+        fixtureScale *= qBound(0.75, 1.05 - calmness * 0.32, 1.05);
 
-        // Strobe fallback for fixtures without a strobe channel: rapid
-        // intensity gating on drops. This is still bounded by the dimmer cap.
-        if (wantStrobe && profile.strobe.isEmpty())
+        bool headHasDimmer = false;
+        bool headHasColor = false;
+        foreach (const ProfileHead &head, profile.heads)
         {
-            const double gate = std::fmod(position * 18.0, 1.0);
-            if (gate > 0.52)
-                dim *= 0.20;
-            else
-                dim = qMax(dim, 0.85);
+            if (head.hasDimmer)
+                headHasDimmer = true;
+            if (head.red.isEmpty() == false || head.green.isEmpty() == false
+                    || head.blue.isEmpty() == false || head.cyan.isEmpty() == false
+                    || head.magenta.isEmpty() == false || head.yellow.isEmpty() == false
+                    || head.white.isEmpty() == false || head.amber.isEmpty() == false)
+                headHasColor = true;
         }
 
-        const int dimValue = int(clamp01(dim) * 255.0);
+        const bool fixtureActive = fixtureFitsSong(profile, info, calmness);
+        const bool movementAnimate = fixtureActive
+                && movementActiveFor(profile, info, calmness);
 
-        // Keep lamps switched on where a dedicated lamp channel exists.
-        foreach (quint32 channel, profile.lamp)
+        // Evaluate every head/segment at its 2D stage position.
+        QVector<HeadLook> looks;
+        looks.resize(profile.heads.size());
+        double maxLevel = 0.0;
+        QColor fixtureColor = palette.isEmpty() ? QColor("#FF2020") : palette.first();
+        for (int h = 0; h < profile.heads.size(); h++)
+        {
+            const ProfileHead &head = profile.heads[h];
+            const quint32 seed = hashMix(hashString(m_song.id + m_song.title + m_song.artist),
+                                         quint32(profile.fixture->id() * 131u + quint32(h) * 17u + 5u));
+            HeadLook look = sampleEffect(info, position, info.scene,
+                                         head.x, head.y, headOrdinal, totalHeads,
+                                         palette, seed, strobeActive);
+            look.level = clamp01(look.level * fixtureScale);
+            if (look.level <= 0.002)
+                look.level = 0.0;
+            if (look.level > maxLevel)
+            {
+                maxLevel = look.level;
+                fixtureColor = look.color;
+            }
+            looks[h] = look;
+            headOrdinal++;
+        }
+
+        if (fixtureActive == false)
+        {
+            for (int h = 0; h < looks.size(); h++)
+                looks[h].level = 0.0;
+            maxLevel = 0.0;
+        }
+
+        // Effect fixtures without a normal dimmer use their colour macro /
+        // motor as on/off state; keep them dark when their look is off.
+        const bool stageActive = fixtureActive
+                && (profile.isEffectFixture == false || maxLevel > 0.01);
+
+        // Global / master dimmers.
+        if (profile.dimmer.isEmpty() == false || profile.dimmerFine.isEmpty() == false)
+        {
+            double masterLevel = 1.0;
+            if (headHasColor == false && headHasDimmer == false)
+                masterLevel = maxLevel;
+            else if (headHasDimmer == true)
+                masterLevel = 1.0; // segment dimmers carry the level
+            else if (headHasColor == true)
+                masterLevel = 1.0; // per-head colour scaling carries the level
+
+            foreach (quint32 channel, profile.dimmer)
+            {
+                const QLCChannel *ch = profile.fixture->channel(channel);
+                put(frame, profile, channel, dimmerValue(ch, masterLevel));
+            }
+            if (profile.dimmer.isEmpty() == false)
+                putList(frame, profile, profile.dimmerFine, 0);
+            else
+            {
+                foreach (quint32 channel, profile.dimmerFine)
+                {
+                    const QLCChannel *ch = profile.fixture->channel(channel);
+                    put(frame, profile, channel, dimmerValue(ch, masterLevel));
+                }
+            }
+        }
+        addLampState(frame, profile, profile.lamp, maxLevel > 0.01);
+
+        // Per-head / per-segment output.
+        for (int h = 0; h < profile.heads.size(); h++)
+        {
+            const ProfileHead &head = profile.heads[h];
+            const HeadLook &look = looks[h];
+            const double level = look.level;
+            const bool on = level > 0.01;
+
+            addLampState(frame, profile, head.lamp, on);
+
+            if (head.dimmer.isEmpty() == false)
+            {
+                foreach (quint32 channel, head.dimmer)
+                {
+                    const QLCChannel *ch = profile.fixture->channel(channel);
+                    put(frame, profile, channel, dimmerValue(ch, level));
+                }
+                putList(frame, profile, head.dimmerFine, 0);
+            }
+            else if (head.dimmerFine.isEmpty() == false)
+            {
+                foreach (quint32 channel, head.dimmerFine)
+                {
+                    const QLCChannel *ch = profile.fixture->channel(channel);
+                    put(frame, profile, channel, dimmerValue(ch, level));
+                }
+            }
+
+            // If a head has its own dimmer, the colour channels stay open and
+            // the dimmer does the intensity work. Otherwise colour channels
+            // are scaled directly by the head level.
+            const double colorScale = head.hasDimmer ? 1.0 : level;
+
+            double r = 0.0, g = 0.0, b = 0.0;
+            if (m_settings.allowColor && on)
+            {
+                r = look.color.redF();
+                g = look.color.greenF();
+                b = look.color.blueF();
+            }
+            r *= colorScale;
+            g *= colorScale;
+            b *= colorScale;
+
+            // RGBW fixtures: extract a real white component so saturated
+            // colours never add an unintended white wash.
+            const bool hasMixer = head.red.isEmpty() == false
+                    || head.green.isEmpty() == false
+                    || head.blue.isEmpty() == false
+                    || head.cyan.isEmpty() == false
+                    || head.magenta.isEmpty() == false
+                    || head.yellow.isEmpty() == false;
+            double wr = r, wg = g, wb = b, white = 0.0;
+            if (head.white.isEmpty() == false)
+            {
+                if (hasMixer == false)
+                {
+                    // A plain white-only fixture follows the look intensity.
+                    white = on && m_settings.allowColor
+                            ? (head.hasDimmer ? 1.0 : level) : 0.0;
+                    wr = wg = wb = 0.0;
+                }
+                else
+                {
+                    white = qMin(r, qMin(g, b));
+                    wr -= white;
+                    wg -= white;
+                    wb -= white;
+                }
+            }
+
+            // Amber extraction for RGBAW fixtures.
+            double amber = 0.0;
+            if (head.amber.isEmpty() == false && head.white.isEmpty())
+            {
+                const double maxc = qMax(wr, qMax(wg, wb));
+                const double minc = qMin(wr, qMin(wg, wb));
+                if (maxc > minc && wr > wb && wg > wb && wg > 0.25)
+                {
+                    amber = qMin(wr, wg) * 0.35;
+                    wr = qMax(0.0, wr - amber);
+                    wg = qMax(0.0, wg - amber);
+                }
+            }
+
+            const double cyan = 1.0 - r;
+            const double magenta = 1.0 - g;
+            const double yellow = 1.0 - b;
+
+            putList(frame, profile, head.red, int(clamp01(wr) * 255.0));
+            putList(frame, profile, head.green, int(clamp01(wg) * 255.0));
+            putList(frame, profile, head.blue, int(clamp01(wb) * 255.0));
+            putList(frame, profile, head.white, int(clamp01(white) * 255.0));
+            putList(frame, profile, head.amber, int(clamp01(amber) * 255.0));
+            putList(frame, profile, head.uv, 0);
+            putList(frame, profile, head.cyan, int(clamp01(cyan) * 255.0));
+            putList(frame, profile, head.magenta, int(clamp01(magenta) * 255.0));
+            putList(frame, profile, head.yellow, int(clamp01(yellow) * 255.0));
+        }
+
+        // Colour wheels / colour macros. Fixtures with real RGB segments
+        // must keep their macro wheel in the "off/no function" slot or it
+        // would override the individual segment colours.
+        foreach (quint32 channel, profile.colorWheel)
         {
             const QLCChannel *ch = profile.fixture->channel(channel);
             if (ch == NULL)
                 continue;
-            int value = 200;
-            foreach (QLCCapability *cap, ch->capabilities())
+
+            if (stageActive == false || headHasColor == true
+                    || m_settings.allowColor == false)
             {
-                if (cap->preset() == QLCCapability::LampOn)
+                put(frame, profile, channel,
+                    colorWheelOffValue(ch, headHasColor == false
+                                          && m_settings.allowColor == false));
+                continue;
+            }
+
+            int bestValue = -1;
+            int bestDistance = INT_MAX;
+            int staticMin = -1;
+            int staticMax = -1;
+            QList<QLCCapability *> caps = ch->capabilities();
+            foreach (QLCCapability *cap, caps)
+            {
+                const QColor capColor = colorFromCapability(ch, cap);
+                if (capColor.isValid())
                 {
-                    value = cap->middle();
-                    break;
+                    const int dr = capColor.red() - fixtureColor.red();
+                    const int dg = capColor.green() - fixtureColor.green();
+                    const int db = capColor.blue() - fixtureColor.blue();
+                    const int distance = dr * dr + dg * dg + db * db;
+                    if (distance < bestDistance)
+                    {
+                        bestDistance = distance;
+                        bestValue = cap->middle();
+                    }
+                }
+                if (staticMin < 0 && cap->max() > cap->min()
+                        && cap->preset() != QLCCapability::ColorMacro
+                        && cap->preset() != QLCCapability::ColorWheelIndex)
+                {
+                    staticMin = cap->min();
+                    staticMax = cap->max();
                 }
             }
-            put(frame, profile, channel, value);
-        }
 
-        // Intensity / master dimmer.
-        putList(frame, profile, profile.dimmer, dimValue);
-        if (profile.dimmer.isEmpty())
-            putList(frame, profile, profile.dimmerFine, dimValue);
-        else
-            putList(frame, profile, profile.dimmerFine, 0);
-
-        const bool hasColor = m_settings.allowColor;
-        const bool hasDimmer = profile.hasDimmer;
-
-        if (hasColor)
-        {
-            // RGB mixing.
-            const double colorScale = hasDimmer ? 1.0 : dim;
-            const int r = int(color.red() * colorScale);
-            const int g = int(color.green() * colorScale);
-            const int b = int(color.blue() * colorScale);
-            putList(frame, profile, profile.red, r);
-            putList(frame, profile, profile.green, g);
-            putList(frame, profile, profile.blue, b);
-
-            // CMY mixing is inverted compared to RGB.
-            putList(frame, profile, profile.cyan, 255 - r);
-            putList(frame, profile, profile.magenta, 255 - g);
-            putList(frame, profile, profile.yellow, 255 - b);
-
-            // White / amber / UV accents.
-            const int white = qMin(color.red(), qMin(color.green(), color.blue()));
-            putList(frame, profile, profile.white, int(white * colorScale));
-            putList(frame, profile, profile.amber,
-                    int(qMin(255.0, color.red() * 0.7 + color.green() * 0.35) * colorScale));
-            if (info.style == StyleEDM || info.style == StyleParty || info.scene == SceneWhiteOut)
-                putList(frame, profile, profile.uv, int(160 * dim * clamp01(info.energy + 0.2)));
-            else
-                putList(frame, profile, profile.uv, 0);
-
-            // Colour wheels / colour macros. Prefer a capability whose
-            // stored colour matches the requested colour, otherwise use a
-            // stable value inside the static-colour part of the wheel.
-            foreach (quint32 channel, profile.colorWheel)
+            if (bestValue < 0)
             {
-                const QLCChannel *ch = profile.fixture->channel(channel);
-                if (ch == NULL)
-                    continue;
-
-                int bestValue = -1;
-                int bestDistance = INT_MAX;
-                int staticMin = -1;
-                int staticMax = -1;
-                QList<QLCCapability *> caps = ch->capabilities();
-                foreach (QLCCapability *cap, caps)
+                if (staticMin >= 0 && staticMax >= staticMin)
                 {
-                    const QColor capColor = colorFromCapability(ch, cap);
-                    if (capColor.isValid())
-                    {
-                        const int dr = capColor.red() - color.red();
-                        const int dg = capColor.green() - color.green();
-                        const int db = capColor.blue() - color.blue();
-                        const int distance = dr * dr + dg * dg + db * db;
-                        if (distance < bestDistance)
-                        {
-                            bestDistance = distance;
-                            bestValue = cap->middle();
-                        }
-                    }
-                    if (staticMin < 0 && cap->max() > cap->min()
-                            && cap->preset() != QLCCapability::ColorMacro
-                            && cap->preset() != QLCCapability::ColorWheelIndex)
-                    {
-                        staticMin = cap->min();
-                        staticMax = cap->max();
-                    }
+                    int hue = fixtureColor.hue();
+                    if (hue < 0)
+                        hue = (info.bar * 37 + fi * 53) % 360;
+                    bestValue = staticMin
+                            + (hue * (staticMax - staticMin + 1)) / 360;
                 }
-
-                if (bestValue < 0)
+                else
                 {
-                    if (staticMin >= 0 && staticMax >= staticMin)
-                    {
-                        // No per-colour capability data: map the requested
-                        // hue onto the wheel's static colour range.
-                        int hue = color.hue();
-                        if (hue < 0)
-                            hue = (info.bar * 37 + fi * 53) % 360;
-                        bestValue = staticMin
-                                + (hue * (staticMax - staticMin + 1)) / 360;
-                    }
-                    else
-                    {
-                        bestValue = int(hashMix(hashString(m_song.id), quint32(info.bar + fi))
-                                        % 96u);
-                    }
+                    bestValue = int(hashMix(hashString(m_song.id), quint32(info.sceneSlot + fi))
+                                    % 96u);
                 }
-                put(frame, profile, channel, bestValue);
             }
-        }
-        else
-        {
-            putList(frame, profile, profile.red, 0);
-            putList(frame, profile, profile.green, 0);
-            putList(frame, profile, profile.blue, 0);
-            putList(frame, profile, profile.cyan, 255);
-            putList(frame, profile, profile.magenta, 255);
-            putList(frame, profile, profile.yellow, 255);
+            put(frame, profile, channel, bestValue);
         }
 
-        // Coordinated stage movement.
+        // Effect / motor channels (e.g. derby motor). Keep automatic fixture
+        // programs off and run only a slow motor rotation while the fixture
+        // actually fits the current song section.
+        foreach (quint32 channel, profile.motor)
+        {
+            const QLCChannel *ch = profile.fixture->channel(channel);
+            if (ch == NULL)
+                continue;
+            put(frame, profile, channel,
+                stageActive && maxLevel > 0.01
+                    ? slowRotationValue(ch, maxLevel * (1.0 - calmness * 0.4))
+                    : 0);
+        }
+        foreach (quint32 channel, profile.effectMode)
+        {
+            const QLCChannel *ch = profile.fixture->channel(channel);
+            if (ch == NULL)
+                continue;
+            put(frame, profile, channel, 0);
+        }
+
+        // Coordinated stage movement. Fixtures move continuously through a
+        // section; crossing a scene boundary blends briefly to the next
+        // pattern instead of parking the heads.
         if (m_settings.allowMovement)
         {
-            const double range = (profile.config.movementRange / 100.0)
+            const double configRange = (profile.config.movementRange / 100.0)
                     * (m_settings.movementRange / 100.0);
             const double p = phase + fixturePhase;
-            double pan = 0.5;
-            double tilt = 0.5;
+            const double parkPan = 0.5 + 0.01 * ((fi % 3) - 1);
+            const double parkTilt = 0.52;
+            double pan = parkPan;
+            double tilt = parkTilt;
 
-            switch (movementPattern)
+            auto targetForPattern = [&](int pattern, double &tp, double &tt)
             {
-            case MoveCircle:
-                pan = 0.5 + 0.42 * std::cos(p + fi * 0.35);
-                tilt = 0.5 + 0.36 * std::sin(p + fi * 0.35);
-                break;
-            case MoveFan:
-                pan = 0.5 + (fi - (fc - 1) / 2.0) * (0.62 / qMax(1, fc - 1))
-                        + 0.10 * std::sin(p);
-                tilt = 0.48 + 0.26 * std::sin(p * 0.9);
-                break;
-            case MoveFigure8:
-                pan = 0.5 + 0.42 * std::sin(p + fi * 0.22);
-                tilt = 0.5 + 0.34 * std::sin(2.0 * p + fi * 0.32);
-                break;
-            case MoveBallyhoo:
-                pan = 0.5 + 0.42 * std::sin(p + (fi % 2) * M_PI);
-                tilt = 0.5 + 0.34 * std::cos(p + (fi % 2) * M_PI);
-                break;
-            case MoveStatic:
-                pan = 0.5 + 0.06 * std::sin(p * 0.35);
-                tilt = 0.55 + 0.04 * std::cos(p * 0.3);
-                break;
-            case MoveSweep:
-            default:
-                pan = 0.5 + 0.42 * std::sin(p + fi * 0.28);
-                tilt = 0.52 + 0.18 * std::sin(p * 0.55 + fi * 0.2);
-                break;
-            }
+                switch (pattern)
+                {
+                case MoveCircle:
+                    tp = 0.5 + 0.38 * std::cos(p + fi * 0.35);
+                    tt = 0.5 + 0.30 * std::sin(p + fi * 0.35);
+                    break;
+                case MoveFan:
+                    tp = 0.5 + (fi - (fc - 1) / 2.0) * (0.58 / qMax(1, fc - 1))
+                            + 0.10 * std::sin(p);
+                    tt = 0.48 + 0.24 * std::sin(p * 0.9);
+                    break;
+                case MoveFigure8:
+                    tp = 0.5 + 0.38 * std::sin(p + fi * 0.22);
+                    tt = 0.5 + 0.30 * std::sin(2.0 * p + fi * 0.32);
+                    break;
+                case MoveBallyhoo:
+                    tp = 0.5 + 0.38 * std::sin(p + (fi % 2) * M_PI);
+                    tt = 0.5 + 0.30 * std::cos(p + (fi % 2) * M_PI);
+                    break;
+                case MoveStatic:
+                    tp = 0.5 + 0.06 * std::sin(p * 0.35);
+                    tt = 0.54 + 0.04 * std::cos(p * 0.30);
+                    break;
+                case MoveSweep:
+                default:
+                    tp = 0.5 + 0.38 * std::sin(p + fi * 0.28);
+                    tt = 0.52 + 0.16 * std::sin(p * 0.50 + fi * 0.20);
+                    break;
+                }
+            };
 
-            pan = 0.5 + (pan - 0.5) * range;
-            tilt = 0.5 + (tilt - 0.5) * range;
+            if (movementAnimate)
+            {
+                double targetPan = 0.5;
+                double targetTilt = 0.5;
+                targetForPattern(movementPattern, targetPan, targetTilt);
+                pan = 0.5 + (targetPan - 0.5) * configRange * sectionMovement;
+                tilt = 0.5 + (targetTilt - 0.5) * configRange * sectionMovement;
+
+                if (hasPreviousRendition && position - info.sceneStart < 1.2)
+                {
+                    double previousPan = 0.5;
+                    double previousTilt = 0.5;
+                    targetForPattern(previousMovementPattern,
+                                     previousPan, previousTilt);
+                    previousPan = 0.5 + (previousPan - 0.5)
+                            * configRange * previousSectionMovement;
+                    previousTilt = 0.5 + (previousTilt - 0.5)
+                            * configRange * previousSectionMovement;
+                    const double blend = smoothStep(clamp01(
+                                (position - info.sceneStart) / 1.2));
+                    pan = lerp(previousPan, pan, blend);
+                    tilt = lerp(previousTilt, tilt, blend);
+                }
+            }
             if (profile.config.invertPan)
                 pan = 1.0 - pan;
             if (profile.config.invertTilt)
@@ -1209,157 +3913,138 @@ QMap<QPair<quint32, quint32>, uchar> LiveMusicEngine::render(double position,
                 put(frame, profile, channel, tilt16 & 0xFF);
         }
 
-        // Shutter / strobe.
-        const bool strobeThisFixture = wantStrobe
-                && (info.drop > 0.0 || info.scene == SceneStrobeDrop
-                    || (fi % 3 == info.bar % 3));
+        // Shutter / strobe. Combined shutter/strobe channels must be set
+        // to their explicit "open" value when not strobing (e.g. Hero Spot
+        // uses 251..255 for open, not 0, which is closed). Hardware strobe is
+        // only used by the dedicated strobe scenes and only inside the hard
+        // per-rendition strobe window.
         foreach (quint32 channel, profile.shutter)
         {
             const QLCChannel *ch = profile.fixture->channel(channel);
             if (ch == NULL)
                 continue;
-            int openValue = 0;
+            put(frame, profile, channel, stageActive ? shutterOpenValue(ch)
+                                                     : shutterCloseValue(ch));
+        }
+
+        const bool fixtureStrobe = strobeActive && stageActive
+                && maxLevel > 0.01 && profile.strobe.isEmpty() == false;
+        foreach (quint32 channel, profile.strobe)
+        {
+            const QLCChannel *ch = profile.fixture->channel(channel);
+            if (ch == NULL)
+                continue;
+            if (fixtureStrobe)
+                put(frame, profile, channel, strobeValueForHz(ch, strobeHz));
+            else if (stageActive)
+                put(frame, profile, channel, shutterOpenValue(ch));
+            else
+                put(frame, profile, channel, shutterCloseValue(ch));
+        }
+
+        // Gobos: a dedicated scene feature (Gobo Spin) instead of an
+        // always-on overlay. Only the first gobo wheel is used so two wheels
+        // never overlap accidentally; rotation only runs in Gobo Spin.
+        const bool wantGobo = stageActive && m_settings.allowGobo
+                && (styleLikesGobo(info.style) || info.scene == SceneGoboSpin)
+                && info.scene == SceneGoboSpin;
+        int goboWheelIndex = 0;
+        foreach (quint32 channel, profile.gobo)
+        {
+            const QLCChannel *ch = profile.fixture->channel(channel);
+            if (ch == NULL)
+                continue;
+            const bool primaryWheel = (goboWheelIndex++ == 0);
+            if (wantGobo == false || primaryWheel == false)
+            {
+                put(frame, profile, channel,
+                    capabilityMatchingName(ch, QStringList() << "no gobo"
+                                                             << "open"
+                                                             << "no function", 0));
+                continue;
+            }
+
+            const int goboSlot = info.sceneSlot / 2 + fi;
+            QList<int> staticValues;
             foreach (QLCCapability *cap, ch->capabilities())
             {
-                if (cap->preset() == QLCCapability::ShutterOpen)
-                {
-                    openValue = cap->middle();
-                    break;
-                }
-            }
-            put(frame, profile, channel, openValue);
-        }
-
-        if (strobeThisFixture)
-        {
-            foreach (quint32 channel, profile.strobe)
-            {
-                const QLCChannel *ch = profile.fixture->channel(channel);
-                if (ch == NULL)
+                const QString capName = cap->name().toLower();
+                if (capName.contains("open") || capName.contains("no gobo")
+                        || capName.contains("rotation") || capName.contains("shake")
+                        || capName.contains("jitter") || capName.contains("macro"))
                     continue;
-                int value = 128;
-                foreach (QLCCapability *cap, ch->capabilities())
-                {
-                    if (cap->preset() == QLCCapability::StrobeSlowToFast
-                            || cap->preset() == QLCCapability::StrobeFrequency)
-                    {
-                        const double strength = clamp01(0.35 + info.drop * 0.65);
-                        value = int(lerp(cap->min(), cap->max(), strength));
-                        break;
-                    }
-                    if (cap->preset() == QLCCapability::StrobeFastToSlow)
-                    {
-                        const double strength = clamp01(0.35 + info.drop * 0.65);
-                        value = int(lerp(cap->max(), cap->min(), strength));
-                        break;
-                    }
-                    if (cap->preset() == QLCCapability::StrobeRandom)
-                    {
-                        value = cap->middle();
-                        break;
-                    }
-                }
+                if (cap->preset() == QLCCapability::GoboShakeMacro)
+                    continue;
+                staticValues << cap->middle();
+            }
+            if (staticValues.isEmpty() == false)
+            {
+                int value = staticValues.at(int(quint32(goboSlot) % quint32(staticValues.size())));
                 put(frame, profile, channel, value);
             }
-        }
-
-        // Gobos: choose a static gobo, changing with the bar/phrase.
-        const bool wantGobo = m_settings.allowGobo
-                && (styleLikesGobo(info.style) || info.scene == SceneGoboSpin)
-                && (info.scene == SceneGoboSpin
-                    || info.section == SectionChorus
-                    || info.section == SectionDrop
-                    || (info.section == SectionVerse && info.phrase % 2 == 1));
-        if (wantGobo)
-        {
-            int goboSlot = info.bar / qMax(1, m_settings.changeBars) + fi;
-            foreach (quint32 channel, profile.gobo)
+            else
             {
-                const QLCChannel *ch = profile.fixture->channel(channel);
-                if (ch == NULL)
-                    continue;
-
-                QList<int> staticValues;
-                foreach (QLCCapability *cap, ch->capabilities())
-                {
-                    const QString capName = cap->name().toLower();
-                    if (capName.contains("open") || capName.contains("no gobo")
-                            || capName.contains("rotation") || capName.contains("shake")
-                            || capName.contains("jitter") || capName.contains("macro"))
-                        continue;
-                    if (cap->preset() == QLCCapability::GoboShakeMacro)
-                        continue;
-                    staticValues << cap->middle();
-                }
-                if (staticValues.isEmpty() == false)
-                {
-                    int value = staticValues.at(int(quint32(goboSlot) % quint32(staticValues.size())));
-                    put(frame, profile, channel, value);
-                }
-                else
-                {
-                    // Fall back to a value in the static gobo part of the wheel.
-                    put(frame, profile, channel, int(hashMix(hashString(m_song.id),
-                                                              quint32(goboSlot + fi)) % 64u));
-                }
+                put(frame, profile, channel, int(hashMix(hashString(m_song.id),
+                                                          quint32(goboSlot + fi)) % 64u));
             }
         }
-        else
+        foreach (quint32 channel, profile.goboRotation)
         {
-            // Leave colour/gobo wheels alone when not requested; they hold
-            // their last position and avoid pointless DMX churn.
+            const QLCChannel *ch = profile.fixture->channel(channel);
+            if (ch == NULL)
+                continue;
+            put(frame, profile, channel, goboRotationValue(ch, wantGobo));
         }
 
-        // Prism: use it as an accent, not a permanent effect.
-        const bool wantPrism = m_settings.allowPrism
+        // Prism: its own scene feature (Prism Rush), not a permanent
+        // overlay on top of other scenes.
+        const bool wantPrism = stageActive && m_settings.allowPrism
                 && (styleLikesPrism(info.style) || info.scene == ScenePrismRush)
-                && (info.scene == ScenePrismRush
-                    || info.section == SectionDrop
-                    || (info.section == SectionChorus && info.phrase % 2 == 0));
+                && info.scene == ScenePrismRush;
         foreach (quint32 channel, profile.prism)
         {
             const QLCChannel *ch = profile.fixture->channel(channel);
             if (ch == NULL)
                 continue;
-            int value = wantPrism ? 200 : 0;
-            foreach (QLCCapability *cap, ch->capabilities())
+            int value = 0;
+            if (wantPrism)
             {
-                if (wantPrism && cap->preset() == QLCCapability::PrismEffectOn)
-                {
-                    value = cap->middle();
-                    break;
-                }
-                if (!wantPrism && cap->preset() == QLCCapability::PrismEffectOff)
-                {
-                    value = cap->middle();
-                    break;
-                }
+                value = capabilityValueFor(ch, QLCCapability::PrismEffectOn, 200);
+            }
+            else
+            {
+                value = capabilityValueFor(ch, QLCCapability::PrismEffectOff, 0);
             }
             put(frame, profile, channel, value);
         }
-        if (wantPrism)
+        foreach (quint32 channel, profile.prismRotation)
         {
-            foreach (quint32 channel, profile.prismRotation)
-            {
-                const int speed = int(clamp01(0.25 + info.energy * 0.55
-                                              + info.drop * 0.2) * 255.0);
-                put(frame, profile, channel, speed);
-            }
+            const int speed = wantPrism
+                    ? int(clamp01(0.16 + (1.0 - calmness) * 0.16
+                                  + info.drop * 0.10) * 255.0)
+                    : 0;
+            put(frame, profile, channel, speed);
         }
 
-        // Beam / zoom accents. Builds narrow the beam, drops open it up.
+        // Beam / zoom accents. Slow changes only; parked/dark fixtures keep
+        // their beam controls neutral.
         if (m_settings.allowBeam)
         {
             const double zoomTarget = info.section == SectionBuild
-                    ? 0.15 + 0.35 * (1.0 - build)
-                    : info.section == SectionDrop ? 0.85
-                    : info.section == SectionIntro ? 0.35
-                    : 0.55 + 0.2 * std::sin(position * 0.4 + fi);
+                    ? 0.15 + 0.35 * (1.0 - buildStrength(m_song, position))
+                    : info.section == SectionDrop ? 0.72
+                    : info.section == SectionIntro || info.section == SectionOutro ? 0.32
+                    : 0.52 + 0.08 * std::sin(position * 0.12 + fi);
             foreach (quint32 channel, profile.beamZoom)
             {
                 const QLCChannel *ch = profile.fixture->channel(channel);
                 if (ch == NULL)
                     continue;
+                if (stageActive == false)
+                {
+                    put(frame, profile, channel, 0);
+                    continue;
+                }
                 int value = int(clamp01(zoomTarget) * 255.0);
                 foreach (QLCCapability *cap, ch->capabilities())
                 {
@@ -1381,7 +4066,12 @@ QMap<QPair<quint32, quint32>, uchar> LiveMusicEngine::render(double position,
                 const QLCChannel *ch = profile.fixture->channel(channel);
                 if (ch == NULL)
                     continue;
-                int value = int(clamp01(0.5 + 0.25 * std::sin(position * 0.3 + fi)) * 255.0);
+                if (stageActive == false)
+                {
+                    put(frame, profile, channel, 0);
+                    continue;
+                }
+                int value = int(clamp01(0.5 + 0.10 * std::sin(position * 0.10 + fi)) * 255.0);
                 foreach (QLCCapability *cap, ch->capabilities())
                 {
                     if (cap->preset() == QLCCapability::NearToFar
@@ -1395,39 +4085,20 @@ QMap<QPair<quint32, quint32>, uchar> LiveMusicEngine::render(double position,
             }
         }
 
-        // Smoke / haze. Smoke machines get punchy bursts on drops and
-        // phrase changes; hazers get a low continuous bed during choruses.
-        if (m_settings.allowSmoke && (profile.isSmoke || profile.isHazer))
+        // Smoke / haze. All fog and haze fixtures share one hard per-song
+        // budget whose cues are built from drops and section starts.
+        if (profile.isSmoke || profile.isHazer)
         {
-            double smoke = 0.0;
-            if (profile.isHazer)
-            {
-                if (info.section == SectionChorus || info.section == SectionDrop
-                        || info.section == SectionBuild)
-                    smoke = 0.18 + info.energy * 0.20;
-                if (info.drop > 0.1)
-                    smoke = qMax(smoke, 0.55);
-            }
-            else
-            {
-                if (info.drop > 0.02)
-                    smoke = qMax(smoke, info.drop * 0.85);
-                if (info.section == SectionChorus && info.phrase % 4 == 0
-                        && info.beat % 16 == 0)
-                    smoke = qMax(smoke, 0.55);
-                if (info.scene == SceneSmokeBreak)
-                    smoke = qMax(smoke, 0.45);
-            }
-            const int smokeValue = int(clamp01(smoke) * 230.0);
+            const int smokeValue = int(clamp01(fogLevel) * 230.0);
             foreach (quint32 channel, profile.smoke)
             {
                 const QLCChannel *ch = profile.fixture->channel(channel);
                 if (ch == NULL)
                     continue;
                 int value = smokeValue;
-                // Fan channels should run whenever smoke is produced.
+                // Fan channels should run whenever fog is actually emitted.
                 if (ch->name().toLower().contains("fan"))
-                    value = smoke > 0.05 ? qMax(120, smokeValue) : 0;
+                    value = fogLevel > 0.02 ? qMax(120, smokeValue) : 0;
                 put(frame, profile, channel, value);
             }
         }
@@ -1479,19 +4150,43 @@ QMap<QString, QList<quint32> > LiveMusicEngine::defaultRoles(quint32 fixtureId) 
     profile.fixture = fixture;
     profile.isSmoke = fixture->type() == QLCFixtureDef::Smoke;
     profile.isHazer = fixture->type() == QLCFixtureDef::Hazer;
-    for (quint32 i = 0; i < fixture->channels(); i++)
-        classifyChannel(profile, i);
 
-    roles.insert("intensity", profile.dimmer + profile.dimmerFine + profile.lamp);
-    roles.insert("color", profile.red + profile.green + profile.blue
-                 + profile.cyan + profile.magenta + profile.yellow
-                 + profile.white + profile.amber + profile.uv
-                 + profile.colorWheel);
+    int headCount = fixture->heads();
+    if (headCount <= 0)
+        headCount = 1;
+    for (int h = 0; h < headCount; h++)
+    {
+        ProfileHead head;
+        head.index = h;
+        profile.heads.append(head);
+    }
+
+    QLCFixtureMode *mode = fixture->fixtureMode();
+    for (quint32 i = 0; i < fixture->channels(); i++)
+    {
+        int headIndex = mode != NULL ? mode->headForChannel(i) : -1;
+        classifyChannel(profile, headIndex, i);
+    }
+
+    QList<quint32> intensity = profile.dimmer + profile.dimmerFine + profile.lamp;
+    QList<quint32> color = profile.colorWheel;
+    QList<quint32> lamp;
+    foreach (const ProfileHead &head, profile.heads)
+    {
+        intensity += head.dimmer + head.dimmerFine;
+        lamp += head.lamp;
+        color += head.red + head.green + head.blue
+               + head.cyan + head.magenta + head.yellow
+               + head.white + head.amber + head.uv;
+    }
+    roles.insert("intensity", intensity + lamp);
+    roles.insert("color", color);
     roles.insert("movement", profile.pan + profile.panFine + profile.tilt + profile.tiltFine);
-    roles.insert("gobo", profile.gobo);
+    roles.insert("gobo", profile.gobo + profile.goboRotation);
     roles.insert("prism", profile.prism + profile.prismRotation);
     roles.insert("shutter", profile.shutter + profile.strobe);
     roles.insert("beam", profile.beamZoom + profile.beamFocus);
+    roles.insert("effect", profile.motor + profile.effectMode);
     roles.insert("smoke", profile.smoke);
     return roles;
 }
@@ -1535,6 +4230,37 @@ QColor LiveMusicEngine::colorFromCapability(const QLCChannel *channel,
     }
 
     const QString name = capability->name().toLower();
+
+    // Combined colours such as "Red + Green" or "Blue/White": average the
+    // named components instead of only matching the first keyword.
+    if (name.contains("+") || name.contains("/") || name.contains("&")
+            || name.contains(" and "))
+    {
+        struct NamedColor { const char *needle; QColor color; };
+        const NamedColor colors[] = {
+            { "white", QColor(Qt::white) }, { "warm white", QColor(255, 220, 180) },
+            { "red", QColor(Qt::red) }, { "green", QColor(Qt::green) },
+            { "blue", QColor(Qt::blue) }, { "cyan", QColor(Qt::cyan) },
+            { "magenta", QColor(Qt::magenta) }, { "yellow", QColor(Qt::yellow) },
+            { "orange", QColor(255, 140, 0) }, { "pink", QColor(255, 105, 180) },
+            { "purple", QColor(150, 0, 255) }, { "violet", QColor(150, 0, 255) },
+            { "amber", QColor(255, 160, 0) }
+        };
+        int r = 0, g = 0, b = 0, count = 0;
+        for (size_t i = 0; i < sizeof(colors) / sizeof(colors[0]); i++)
+        {
+            if (name.contains(colors[i].needle))
+            {
+                r += colors[i].color.red();
+                g += colors[i].color.green();
+                b += colors[i].color.blue();
+                count++;
+            }
+        }
+        if (count > 0)
+            return QColor(r / count, g / count, b / count);
+    }
+
     if (name.contains("white") || name.contains("open")) return QColor(Qt::white);
     if (name.contains("red")) return QColor(Qt::red);
     if (name.contains("green")) return QColor(Qt::green);

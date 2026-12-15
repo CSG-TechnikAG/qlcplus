@@ -53,6 +53,8 @@ class QXmlStreamWriter;
 #define KXMLQLCVCLiveMusicChangeBars      QStringLiteral("ChangeBars")
 #define KXMLQLCVCLiveMusicPrimaryColor    QStringLiteral("PrimaryColor")
 #define KXMLQLCVCLiveMusicSecondaryColor  QStringLiteral("SecondaryColor")
+#define KXMLQLCVCLiveMusicMaxStrobe       QStringLiteral("MaxStrobeSeconds")
+#define KXMLQLCVCLiveMusicMaxFog          QStringLiteral("MaxFogSeconds")
 
 class VCLiveMusicPreset final
 {

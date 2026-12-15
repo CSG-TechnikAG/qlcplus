@@ -30,6 +30,16 @@ private slots:
     void beatAndDrop();
     void stageRoles();
     void sectionAndScene();
+    void segmentedFixtures();
+    void effectLibrary();
+    void safetyLimits();
+    void calmAndConsistency();
+    void movementAndGating();
+    void segmentedBpm();
+    void shutterAndLayers();
+    void energyBalance();
+    void structureAndTempoStability();
+    void sceneStability();
 
 private:
     Fixture *addFixture(const QString &manufacturer, const QString &model,

@@ -28,6 +28,7 @@ private slots:
     void presets();
     void saveLoad();
     void externalInput();
+    void uiPolish();
 
 private:
     VCLiveMusicPreset makePreset(quint8 id, const QString &name);

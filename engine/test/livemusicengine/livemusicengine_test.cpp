@@ -9,8 +9,10 @@
 #include <QDir>
 
 #include "qlcfixturedefcache.h"
+#include "qlcfixturehead.h"
 #include "qlcfixturemode.h"
 #include "qlcfixturedef.h"
+#include "qlccapability.h"
 #include "livemusicengine.h"
 #include "qlcfile.h"
 #include "fixture.h"
@@ -149,6 +151,37 @@ void LiveMusicEngine_Test::styleDetection()
 
     song.genre.clear();
     QCOMPARE(LiveMusic::LiveMusicEngine::detectStyle(song), int(LiveMusic::StyleUnknown));
+
+    song.genre = "Deutschrap";
+    QCOMPARE(LiveMusic::LiveMusicEngine::detectStyle(song), int(LiveMusic::StyleHipHop));
+
+    song.genre = "Hardstyle / Rawstyle";
+    QCOMPARE(LiveMusic::LiveMusicEngine::detectStyle(song), int(LiveMusic::StyleEDM));
+
+    song.genre = "Reggae";
+    QCOMPARE(LiveMusic::LiveMusicEngine::detectStyle(song), int(LiveMusic::StyleReggae));
+
+    song.genre = "Klassik";
+    QCOMPARE(LiveMusic::LiveMusicEngine::detectStyle(song), int(LiveMusic::StyleAcoustic));
+
+    // Without a genre tag, audio characteristics should still give a useful
+    // guess instead of blindly returning Unknown.
+    LiveMusic::Song fast;
+    fast.bpm = 128.0;
+    fast.duration = 180.0;
+    fast.loudness = -9.0;
+    fast.dynamicRange = 5.0;
+    for (int i = 0; i < 20; i++)
+    {
+        LiveMusic::TimelinePoint p;
+        p.time = i * 9.0;
+        p.rmsDb = -10.0;
+        p.low = 0.75;
+        p.mid = 0.55;
+        p.high = 0.55;
+        fast.timeline.append(p);
+    }
+    QCOMPARE(LiveMusic::LiveMusicEngine::detectStyle(fast), int(LiveMusic::StyleEDM));
 }
 
 void LiveMusicEngine_Test::channelAllowance()
@@ -295,6 +328,1026 @@ void LiveMusicEngine_Test::sectionAndScene()
 
     QVERIFY(LiveMusic::sceneName(info.scene).isEmpty() == false);
     QVERIFY(QString(LiveMusic::styleName(info.style)).isEmpty() == false);
+}
+
+
+void LiveMusicEngine_Test::segmentedFixtures()
+{
+    // The built-in Varytec Colors NerveStrobe HP 68ch mode exposes 12
+    // individual RGBW segments. Every segment must be addressed separately.
+    Fixture *nerve = addFixture("Varytec", "Colors NerveStrobe HP", "68 Channel", 0);
+    QVERIFY(nerve != NULL);
+    QCOMPARE(nerve->heads(), 12);
+
+    LiveMusic::LiveMusicEngine engine(m_doc);
+    LiveMusic::FixtureConfig config;
+    config.fixtureId = nerve->id();
+    config.allChannels = true;
+    LiveMusic::ShowSettings settings;
+    settings.style = LiveMusic::StyleEDM;
+    settings.energy = 100;
+    settings.intensityLimit = 100;
+    settings.changeBars = 1;
+    settings.allowColor = true;
+    settings.allowStrobe = true;
+    engine.setFixtures(QList<LiveMusic::FixtureConfig>() << config);
+    engine.setSettings(settings);
+    engine.setSong(makeSong());
+    engine.setPlayback(makePlayback());
+
+    bool allChannelsPresent = true;
+    bool segmentsDiffer = false;
+    bool macroOff = true;
+    for (double pos = 10.0; pos < 30.0; pos += 0.07)
+    {
+        const QMap<QPair<quint32, quint32>, uchar> frame = engine.render(pos);
+        for (quint32 ch = 8; ch <= 67; ch++)
+        {
+            if (frame.contains(QPair<quint32, quint32>(nerve->id(), ch)) == false)
+                allChannelsPresent = false;
+        }
+        if (frame.contains(QPair<quint32, quint32>(nerve->id(), 5)))
+        {
+            if (frame.value(QPair<quint32, quint32>(nerve->id(), 5)) > 5)
+                macroOff = false;
+        }
+        for (int h = 0; h < 12; h++)
+        {
+            const quint32 dim = 8 + h * 5;
+            const uchar first = frame.value(QPair<quint32, quint32>(nerve->id(), dim));
+            for (int j = h + 1; j < 12; j++)
+            {
+                const quint32 other = 8 + j * 5;
+                if (frame.value(QPair<quint32, quint32>(nerve->id(), other)) != first)
+                    segmentsDiffer = true;
+            }
+        }
+    }
+    QVERIFY(allChannelsPresent);
+    QVERIFY(segmentsDiffer);
+    QVERIFY(macroOff);
+
+    // Build a 3-segment RGBW fixture with a 0..169 dimmer controller similar
+    // to the Eurolite LED CLS-18 15-channel mode.
+    m_doc->clearContents();
+    QLCFixtureDef *def = new QLCFixtureDef();
+    def->setManufacturer("Test");
+    def->setModel("CLS-18 Segment Test");
+    def->setType(QLCFixtureDef::ColorChanger);
+
+    QLCChannel *dimmer = new QLCChannel();
+    dimmer->setName("Dimmer Controller");
+    dimmer->setGroup(QLCChannel::Intensity);
+    dimmer->setPreset(QLCChannel::IntensityMasterDimmer);
+    dimmer->addCapability(new QLCCapability(0, 169, "Dimmer"));
+    dimmer->addCapability(new QLCCapability(170, 229, "Speed"));
+    def->addChannel(dimmer);
+
+    QLCChannel *strobe = new QLCChannel();
+    strobe->setName("Strobe");
+    strobe->setGroup(QLCChannel::Shutter);
+    strobe->setPreset(QLCChannel::ShutterStrobeSlowFast);
+    def->addChannel(strobe);
+
+    const char *colourNames[4] = { "Red", "Green", "Blue", "White" };
+    const QLCChannel::PrimaryColour colours[4] = {
+        QLCChannel::Red, QLCChannel::Green, QLCChannel::Blue, QLCChannel::White };
+    const QLCChannel::Preset presets[4] = {
+        QLCChannel::IntensityRed, QLCChannel::IntensityGreen,
+        QLCChannel::IntensityBlue, QLCChannel::IntensityWhite };
+
+    QList<quint32> segmentChannels;
+    for (int s = 0; s < 3; s++)
+    {
+        for (int c = 0; c < 4; c++)
+        {
+            QLCChannel *ch = new QLCChannel();
+            ch->setName(QString("%1 %2").arg(colourNames[c]).arg(s + 1));
+            ch->setGroup(QLCChannel::Intensity);
+            ch->setColour(colours[c]);
+            ch->setPreset(presets[c]);
+            def->addChannel(ch);
+        }
+    }
+
+    QLCFixtureMode *mode = new QLCFixtureMode(def);
+    mode->setName("15 Channel");
+    QLCChannel *ch = def->channels().at(0);
+    mode->insertChannel(ch, 0);
+    ch = def->channels().at(1);
+    mode->insertChannel(ch, 1);
+    const QList<QLCChannel *> allChannels = def->channels();
+    for (int i = 2; i < allChannels.size(); i++)
+        mode->insertChannel(allChannels.at(i), i);
+
+    for (int s = 0; s < 3; s++)
+    {
+        QLCFixtureHead head;
+        const quint32 base = 2 + s * 4;
+        for (quint32 c = 0; c < 4; c++)
+        {
+            head.addChannel(base + c);
+            segmentChannels.append(base + c);
+        }
+        mode->insertHead(-1, head);
+    }
+    def->addMode(mode);
+    QVERIFY(m_doc->fixtureDefCache()->addFixtureDef(def) == true);
+
+    Fixture *cls = addFixture("Test", "CLS-18 Segment Test", "15 Channel", 0);
+    QVERIFY(cls != NULL);
+    QCOMPARE(cls->heads(), 3);
+
+    LiveMusic::LiveMusicEngine engine2(m_doc);
+    config.fixtureId = cls->id();
+    engine2.setFixtures(QList<LiveMusic::FixtureConfig>() << config);
+    engine2.setSettings(settings);
+    engine2.setSong(makeSong());
+    engine2.setPlayback(makePlayback());
+
+    bool dimmerRangeOk = true;
+    bool rgbPresent = true;
+    bool rgbVaries = false;
+    for (double pos = 10.0; pos < 30.0; pos += 0.07)
+    {
+        const QMap<QPair<quint32, quint32>, uchar> frame = engine2.render(pos);
+        if (frame.contains(QPair<quint32, quint32>(cls->id(), 0))
+                && frame.value(QPair<quint32, quint32>(cls->id(), 0)) > 169)
+            dimmerRangeOk = false;
+        foreach (quint32 channel, segmentChannels)
+        {
+            if (frame.contains(QPair<quint32, quint32>(cls->id(), channel)) == false)
+                rgbPresent = false;
+        }
+        for (int s = 0; s < 3; s++)
+        {
+            const quint32 red = 2 + s * 4;
+            const uchar first = frame.value(QPair<quint32, quint32>(cls->id(), red));
+            for (int t = s + 1; t < 3; t++)
+            {
+                const quint32 other = 2 + t * 4;
+                if (frame.value(QPair<quint32, quint32>(cls->id(), other)) != first)
+                    rgbVaries = true;
+            }
+        }
+    }
+    QVERIFY(dimmerRangeOk);
+    QVERIFY(rgbPresent);
+    QVERIFY(rgbVaries);
+}
+
+void LiveMusicEngine_Test::effectLibrary()
+{
+    QVERIFY(int(LiveMusic::SceneCount) >= 38);
+    QSet<QString> names;
+    for (int i = 0; i < int(LiveMusic::SceneCount); i++)
+    {
+        const QString name = LiveMusic::sceneName(i);
+        QVERIFY(name.isEmpty() == false);
+        QVERIFY(names.contains(name) == false);
+        names.insert(name);
+    }
+
+    QSet<QString> modeNames;
+    for (int i = LiveMusic::ColorAuto; i <= LiveMusic::ColorOcean; i++)
+    {
+        const QString name = LiveMusic::colorModeName(i);
+        QVERIFY(name.isEmpty() == false);
+        QVERIFY(modeNames.contains(name) == false);
+        modeNames.insert(name);
+    }
+
+    // Render a long section of a multi-segment bar and make sure the engine
+    // explores several scenes and actually turns segments off (dark states)
+    // rather than leaving every lamp on all the time.
+    Fixture *nerve = addFixture("Varytec", "Colors NerveStrobe HP", "68 Channel", 0);
+    QVERIFY(nerve != NULL);
+
+    LiveMusic::LiveMusicEngine engine(m_doc);
+    LiveMusic::FixtureConfig config;
+    config.fixtureId = nerve->id();
+    config.allChannels = true;
+    LiveMusic::ShowSettings settings;
+    settings.style = LiveMusic::StyleEDM;
+    settings.energy = 90;
+    settings.changeBars = 1;
+    engine.setFixtures(QList<LiveMusic::FixtureConfig>() << config);
+    engine.setSettings(settings);
+    engine.setSong(makeSong());
+    engine.setPlayback(makePlayback());
+
+    QSet<int> scenes;
+    bool sawOffSegment = false;
+    for (double pos = 40.0; pos < 90.0; pos += 0.19)
+    {
+        LiveMusic::FrameInfo info;
+        const QMap<QPair<quint32, quint32>, uchar> frame = engine.render(pos, &info);
+        scenes.insert(info.scene);
+        bool anyOn = false;
+        bool anyOff = false;
+        for (int h = 0; h < 12; h++)
+        {
+            const uchar v = frame.value(QPair<quint32, quint32>(nerve->id(), 8 + h * 5));
+            if (v > 10) anyOn = true;
+            else anyOff = true;
+        }
+        if (anyOn && anyOff)
+            sawOffSegment = true;
+    }
+    QVERIFY(scenes.size() >= 3);
+    QVERIFY(sawOffSegment);
+}
+
+
+void LiveMusicEngine_Test::safetyLimits()
+{
+    QSet<QString> sceneNames;
+    sceneNames << "Ambient Glow" << "Colour Fade" << "Soft Chase"
+               << "Moonlight" << "Sunrise" << "Drift" << "Room Wash";
+    for (int i = 0; i < int(LiveMusic::SceneCount); i++)
+    {
+        if (sceneNames.contains(LiveMusic::sceneName(i)))
+            sceneNames.remove(LiveMusic::sceneName(i));
+    }
+    QVERIFY(sceneNames.isEmpty());
+
+    Fixture *par = addFixture("Showtec", "Compact Par 18 MKII", "6 Channel", 0);
+    Fixture *hazer = addFixture("Antari", "F-5D Fazer", "1 Channel", 20);
+    QVERIFY(par != NULL);
+    QVERIFY(hazer != NULL);
+
+    LiveMusic::Song song = makeSong();
+    song.duration = 120.0;
+    song.parts.clear();
+    LiveMusic::Part intro;
+    intro.start = 0.0; intro.end = 10.0; intro.type = "intro"; intro.label = "Intro";
+    intro.energyDb = -22.0;
+    LiveMusic::Part chorus;
+    chorus.start = 10.0; chorus.end = 90.0; chorus.type = "chorus"; chorus.label = "Chorus 1";
+    chorus.energyDb = -8.0;
+    LiveMusic::Part outro;
+    outro.start = 90.0; outro.end = 120.0; outro.type = "outro"; outro.label = "Outro";
+    outro.energyDb = -20.0;
+    song.parts << intro << chorus << outro;
+    song.drops.clear();
+    LiveMusic::Drop drop;
+    drop.time = 10.0;
+    drop.confidence = 0.95;
+    drop.type = "drop";
+    drop.label = "Drop";
+    song.drops.append(drop);
+
+    LiveMusic::Playback playback = makePlayback();
+    playback.duration = 120.0;
+
+    LiveMusic::LiveMusicEngine engine(m_doc);
+    LiveMusic::FixtureConfig c1;
+    c1.fixtureId = par->id();
+    c1.allChannels = true;
+    LiveMusic::FixtureConfig c2;
+    c2.fixtureId = hazer->id();
+    c2.allChannels = true;
+    engine.setFixtures(QList<LiveMusic::FixtureConfig>() << c1 << c2);
+    LiveMusic::ShowSettings settings;
+    settings.style = LiveMusic::StyleEDM;
+    settings.energy = 90;
+    settings.changeBars = 2;
+    settings.allowStrobe = true;
+    settings.allowSmoke = true;
+    settings.maxStrobeSeconds = 3.0;
+    settings.maxFogSeconds = 3.0;
+    engine.setSettings(settings);
+    engine.setSong(song);
+    engine.setPlayback(playback);
+
+    auto strobeTime = [&](double limit) -> double
+    {
+        settings.maxStrobeSeconds = limit;
+        engine.setSettings(settings);
+        // Sum strobe time per scene rendition; the hard limit applies to
+        // each rendition individually.
+        QMap<double, double> perRendition;
+        double maxRendition = 0.0;
+        for (double pos = 0.0; pos < 90.0; pos += 0.05)
+        {
+            const QMap<QPair<quint32, quint32>, uchar> frame = engine.render(pos);
+            if (frame.value(QPair<quint32, quint32>(par->id(), 4)) > 0)
+            {
+                const LiveMusic::FrameInfo fi = engine.frameInfo(pos);
+                const double key = fi.sceneStart;
+                perRendition[key] += 0.05;
+                if (perRendition.value(key) > maxRendition)
+                    maxRendition = perRendition.value(key);
+            }
+        }
+        return maxRendition;
+    };
+
+    const double defaultStrobe = strobeTime(3.0);
+    QVERIFY(defaultStrobe > 0.0);
+    QVERIFY(defaultStrobe <= 3.06);
+    const double shortStrobe = strobeTime(1.0);
+    QVERIFY(shortStrobe > 0.0);
+    QVERIFY(shortStrobe <= 1.06);
+    QVERIFY(shortStrobe < defaultStrobe);
+    QCOMPARE(strobeTime(0.0), 0.0);
+
+    // Fog: several cues are available, but the total output time per song
+    // must always stay below the configured budget.
+    song.duration = 120.0;
+    song.parts.clear();
+    const double starts[] = { 0.0, 10.0, 30.0, 50.0, 70.0, 90.0 };
+    const double ends[] = { 10.0, 30.0, 50.0, 70.0, 90.0, 120.0 };
+    const char *types[] = { "intro", "verse", "chorus", "drop", "chorus", "outro" };
+    for (int i = 0; i < 6; i++)
+    {
+        LiveMusic::Part part;
+        part.start = starts[i];
+        part.end = ends[i];
+        part.type = types[i];
+        part.label = types[i];
+        part.energyDb = -12.0;
+        song.parts.append(part);
+    }
+    LiveMusic::Drop extra1 = drop;
+    extra1.time = 30.0;
+    extra1.confidence = 0.9;
+    LiveMusic::Drop extra2 = drop;
+    extra2.time = 50.0;
+    extra2.confidence = 0.95;
+    LiveMusic::Drop extra3 = drop;
+    extra3.time = 75.0;
+    extra3.confidence = 0.8;
+    song.drops << extra1 << extra2 << extra3;
+    playback.duration = 120.0;
+    engine.setSong(song);
+    engine.setPlayback(playback);
+
+    auto fogTime = [&](double limit) -> double
+    {
+        settings.maxFogSeconds = limit;
+        engine.setSettings(settings);
+        double total = 0.0;
+        for (double pos = 0.0; pos < 120.0; pos += 0.05)
+        {
+            const QMap<QPair<quint32, quint32>, uchar> frame = engine.render(pos);
+            if (frame.value(QPair<quint32, quint32>(hazer->id(), 0)) > 0)
+                total += 0.05;
+        }
+        return total;
+    };
+
+    const double defaultFog = fogTime(3.0);
+    QVERIFY(defaultFog > 0.0);
+    QVERIFY(defaultFog <= 3.06);
+    const double shortFog = fogTime(1.0);
+    QVERIFY(shortFog > 0.0);
+    QVERIFY(shortFog <= 1.06);
+    QVERIFY(shortFog < defaultFog);
+    QCOMPARE(fogTime(0.0), 0.0);
+}
+
+void LiveMusicEngine_Test::calmAndConsistency()
+{
+    const QList<int> calmScenes = {
+        LiveMusic::SceneAmbientGlow, LiveMusic::SceneColorFade,
+        LiveMusic::SceneSoftChase, LiveMusic::SceneMoonlight,
+        LiveMusic::SceneSunrise, LiveMusic::SceneDrift,
+        LiveMusic::SceneRoomWash, LiveMusic::SceneBreathe,
+        LiveMusic::SceneSmokeBreak, LiveMusic::SceneTwinkle,
+        LiveMusic::SceneFireflies
+    };
+    const QList<int> flashyScenes = {
+        LiveMusic::SceneStrobeDrop, LiveMusic::SceneWhiteOut,
+        LiveMusic::SceneStrobeChase, LiveMusic::SceneSparkle,
+        LiveMusic::SceneBlink, LiveMusic::SceneBallyhoo,
+        LiveMusic::ScenePrismRush, LiveMusic::SceneGoboSpin,
+        LiveMusic::ScenePinwheel, LiveMusic::SceneChecker,
+        LiveMusic::SceneAlternating, LiveMusic::SceneHeartbeat
+    };
+
+    LiveMusic::Song song;
+    song.id = "calm-consistency";
+    song.title = "Morning Light";
+    song.artist = "Quiet Test";
+    song.genre = "Acoustic";
+    song.duration = 120.0;
+    song.bpm = 84.0;
+    song.loudness = -20.0;
+    song.dynamicRange = 12.0;
+    song.lowConfidence = false;
+    song.bpmConfidence = 0.7;
+    for (int i = 0; i < 5; i++)
+    {
+        LiveMusic::Part intro;
+        if (i == 0)
+        {
+            intro.start = 0.0; intro.end = 4.0; intro.type = "intro"; intro.label = "Intro";
+            song.parts.append(intro);
+        }
+        LiveMusic::Part verse;
+        verse.start = 4.0 + i * 22.0;
+        verse.end = verse.start + 12.0;
+        verse.type = "verse";
+        verse.label = QString("Verse %1").arg(i + 1);
+        song.parts.append(verse);
+        LiveMusic::Part chorus;
+        chorus.start = verse.end;
+        chorus.end = chorus.start + 10.0;
+        chorus.type = "chorus";
+        chorus.label = QString("Chorus %1").arg(i + 1);
+        song.parts.append(chorus);
+    }
+    song.parts.last().end = song.duration;
+
+    LiveMusic::LiveMusicEngine engine(m_doc);
+    LiveMusic::ShowSettings settings;
+    settings.style = LiveMusic::StyleAuto;
+    settings.changeBars = 4;
+    engine.setSettings(settings);
+    engine.setSong(song);
+    LiveMusic::Playback playback = makePlayback();
+    playback.duration = song.duration;
+    engine.setPlayback(playback);
+
+    QSet<int> verseScenes;
+    int calmCount = 0;
+    for (int i = 0; i < 5; i++)
+    {
+        const double pos = 4.0 + i * 22.0 + 4.5;
+        const LiveMusic::FrameInfo info = engine.frameInfo(pos);
+        verseScenes.insert(info.scene);
+        if (calmScenes.contains(info.scene))
+            calmCount++;
+    }
+    QVERIFY(verseScenes.size() <= 3);
+    QVERIFY(calmCount >= 3);
+
+    // Calm songs should strongly favour calm scenes over flashy scenes.
+    int sampled = 0;
+    int flashy = 0;
+    for (int s = 0; s < 12; s++)
+    {
+        LiveMusic::Song calm;
+        calm.id = QString("calm-%1").arg(s);
+        calm.title = QString("Gentle Track %1").arg(s);
+        calm.artist = "Test";
+        calm.genre = s % 2 == 0 ? "Acoustic" : "Jazz";
+        calm.duration = 180.0;
+        calm.bpm = 80.0 + (s % 5) * 4.0;
+        calm.loudness = -21.0;
+        calm.dynamicRange = 12.0;
+        LiveMusic::Part p;
+        p.start = 0.0;
+        p.end = 180.0;
+        p.type = "verse";
+        p.label = "Verse 1";
+        calm.parts.append(p);
+        LiveMusic::LiveMusicEngine e(m_doc);
+        LiveMusic::ShowSettings cs;
+        cs.style = LiveMusic::StyleAuto;
+        e.setSettings(cs);
+        e.setSong(calm);
+        e.setPlayback(playback);
+        for (double t = 10.0; t < 170.0; t += 12.0)
+        {
+            const LiveMusic::FrameInfo fi = e.frameInfo(t);
+            sampled++;
+            if (flashyScenes.contains(fi.scene))
+                flashy++;
+        }
+    }
+    QVERIFY(sampled > 50);
+    QVERIFY2(flashy * 4 < sampled, qPrintable(QString("flashy=%1 sampled=%2").arg(flashy).arg(sampled)));
+}
+
+void LiveMusicEngine_Test::movementAndGating()
+{
+    Fixture *head = addFixture("Lixada", "Mini Gobo Moving Head", "11 Channel", 0);
+    Fixture *derby = addFixture("Varytec", "LED Derby ST", "4 Channel", 20);
+    QVERIFY(head != NULL);
+    QVERIFY(derby != NULL);
+
+    LiveMusic::LiveMusicEngine engine(m_doc);
+    LiveMusic::FixtureConfig hc;
+    hc.fixtureId = head->id();
+    hc.allChannels = true;
+    LiveMusic::FixtureConfig dc;
+    dc.fixtureId = derby->id();
+    dc.allChannels = true;
+    engine.setFixtures(QList<LiveMusic::FixtureConfig>() << hc << dc);
+
+    LiveMusic::ShowSettings settings;
+    settings.style = LiveMusic::StyleEDM;
+    settings.energy = 85;
+    settings.changeBars = 4;
+    settings.allowMovement = true;
+    settings.allowStrobe = true;
+    settings.allowGobo = true;
+    settings.allowPrism = true;
+    settings.allowBeam = true;
+    engine.setSettings(settings);
+
+    LiveMusic::Song calm = makeSong();
+    calm.id = "calm-gate";
+    calm.title = "Quiet";
+    calm.artist = "Test";
+    calm.genre = "Acoustic";
+    calm.bpm = 80.0;
+    calm.duration = 60.0;
+    calm.parts.clear();
+    calm.drops.clear();
+    LiveMusic::Part p;
+    p.start = 0.0; p.end = 60.0; p.type = "intro"; p.label = "Intro";
+    calm.parts.append(p);
+    LiveMusic::Playback playback = makePlayback();
+    playback.duration = 60.0;
+    engine.setSong(calm);
+    engine.setPlayback(playback);
+
+    const QMap<QPair<quint32, quint32>, uchar> intro = engine.render(3.0);
+    QCOMPARE(int(intro.value(QPair<quint32, quint32>(derby->id(), 2))), 0);
+    QVERIFY(intro.value(QPair<quint32, quint32>(derby->id(), 0)) <= 5);
+    QCOMPARE(int(intro.value(QPair<quint32, quint32>(head->id(), 5))), 0);
+    const uchar panA = intro.value(QPair<quint32, quint32>(head->id(), 0));
+    const QMap<QPair<quint32, quint32>, uchar> intro2 = engine.render(3.2);
+    const int panIntroDelta = qAbs(int(intro2.value(QPair<quint32, quint32>(head->id(), 0))) - int(panA));
+    QVERIFY2(panIntroDelta <= 6, qPrintable(QString("intro pan delta %1").arg(panIntroDelta)));
+
+    LiveMusic::Song energetic = makeSong();
+    energetic.id = "energy-gate";
+    energetic.title = "Dance All Night";
+    energetic.artist = "Test";
+    energetic.genre = "EDM";
+    energetic.bpm = 128.0;
+    energetic.duration = 64.0;
+    energetic.parts.clear();
+    energetic.drops.clear();
+    LiveMusic::Part introPart;
+    introPart.start = 0.0; introPart.end = 8.0; introPart.type = "intro"; introPart.label = "Intro";
+    LiveMusic::Part chorusPart;
+    chorusPart.start = 8.0; chorusPart.end = 36.0; chorusPart.type = "chorus"; chorusPart.label = "Chorus";
+    LiveMusic::Part dropPart;
+    dropPart.start = 36.0; dropPart.end = 64.0; dropPart.type = "drop"; dropPart.label = "Drop";
+    energetic.parts << introPart << chorusPart << dropPart;
+    LiveMusic::Drop drop;
+    drop.time = 36.0; drop.confidence = 0.95; drop.type = "drop"; drop.label = "Drop";
+    energetic.drops << drop;
+    playback.duration = 64.0;
+    engine.setSong(energetic);
+    engine.setPlayback(playback);
+
+    int maxPanDelta = 0;
+    bool moved = false;
+    int previousPan = -1;
+    bool derbyEverOn = false;
+    bool derbyEverOff = false;
+    for (double pos = 8.0; pos < 60.0; pos += 0.2)
+    {
+        const QMap<QPair<quint32, quint32>, uchar> frame = engine.render(pos);
+        const int pan = int(frame.value(QPair<quint32, quint32>(head->id(), 0)));
+        if (previousPan >= 0)
+        {
+            const int delta = qAbs(pan - previousPan);
+            maxPanDelta = qMax(maxPanDelta, delta);
+            if (delta > 0)
+                moved = true;
+        }
+        previousPan = pan;
+        const int motor = int(frame.value(QPair<quint32, quint32>(derby->id(), 2)));
+        if (motor > 0) derbyEverOn = true;
+        else derbyEverOff = true;
+    }
+    QVERIFY(moved);
+    QVERIFY2(maxPanDelta <= 45, qPrintable(QString("max pan delta %1").arg(maxPanDelta)));
+    QVERIFY(derbyEverOff);
+    QVERIFY2(derbyEverOn, "effect fixture should activate during energetic chorus/drop");
+}
+
+void LiveMusicEngine_Test::segmentedBpm()
+{
+    LiveMusic::Song song = makeSong();
+    song.bpm = 120.0;
+    song.duration = 30.0;
+    LiveMusic::BpmSegment s1;
+    s1.start = 0.0; s1.end = 10.0; s1.bpm = 90.0; s1.confidence = 0.9;
+    LiveMusic::BpmSegment s2;
+    s2.start = 10.0; s2.end = 20.0; s2.bpm = 150.0; s2.confidence = 0.9;
+    LiveMusic::BpmSegment s3;
+    s3.start = 20.0; s3.end = 30.0; s3.bpm = 80.0; s3.confidence = 0.9;
+    song.bpmSegments << s1 << s2 << s3;
+
+    LiveMusic::LiveMusicEngine engine(m_doc);
+    engine.setSong(song);
+    engine.setPlayback(makePlayback());
+    QVERIFY(qAbs(engine.frameInfo(5.0).bpm - 90.0) < 0.01);
+    QVERIFY(qAbs(engine.frameInfo(15.0).bpm - 150.0) < 0.01);
+    QVERIFY(qAbs(engine.frameInfo(25.0).bpm - 80.0) < 0.01);
+
+    // Beat position stays continuous across a tempo boundary.
+    const LiveMusic::FrameInfo before = engine.frameInfo(9.999);
+    const LiveMusic::FrameInfo after = engine.frameInfo(10.001);
+    const double beatBefore = before.beat + before.beatPhase;
+    const double beatAfter = after.beat + after.beatPhase;
+    QVERIFY(qAbs(beatAfter - beatBefore) < 0.1);
+}
+
+
+void LiveMusicEngine_Test::shutterAndLayers()
+{
+    Fixture *head = addFixture("Varytec", "Hero Spot 90", "16 Channel", 0);
+    Fixture *par = addFixture("Varytec", "LED Typhoon PAR Outdoor (12x10)", "10 channel", 30);
+    QVERIFY(head != NULL);
+    QVERIFY(par != NULL);
+
+    LiveMusic::LiveMusicEngine engine(m_doc);
+    LiveMusic::FixtureConfig hc;
+    hc.fixtureId = head->id();
+    hc.allChannels = true;
+    LiveMusic::FixtureConfig pc;
+    pc.fixtureId = par->id();
+    pc.allChannels = true;
+    engine.setFixtures(QList<LiveMusic::FixtureConfig>() << hc << pc);
+
+    LiveMusic::ShowSettings settings;
+    settings.style = LiveMusic::StyleParty;
+    settings.energy = 100;
+    settings.changeBars = 4;
+    settings.allowColor = true;
+    settings.allowMovement = true;
+    settings.allowGobo = true;
+    settings.allowPrism = true;
+    settings.allowBeam = true;
+    settings.allowStrobe = true;
+    engine.setSettings(settings);
+    engine.setSong(makeSong());
+    engine.setPlayback(makePlayback());
+
+    bool checkedOpenShutter = false;
+    bool checkedLayers = false;
+    for (double pos = 10.0; pos < 90.0 && (checkedOpenShutter == false || checkedLayers == false); pos += 0.1)
+    {
+        const LiveMusic::FrameInfo fi = engine.frameInfo(pos);
+        const QMap<QPair<quint32, quint32>, uchar> frame = engine.render(pos);
+        const int shutter = int(frame.value(QPair<quint32, quint32>(head->id(), 6)));
+        const int gobo = int(frame.value(QPair<quint32, quint32>(head->id(), 8)));
+        const int gobo2 = int(frame.value(QPair<quint32, quint32>(head->id(), 9)));
+        const int goboRot = int(frame.value(QPair<quint32, quint32>(head->id(), 10)));
+        const int prism = int(frame.value(QPair<quint32, quint32>(head->id(), 12)));
+        const int colorSelection = int(frame.value(QPair<quint32, quint32>(par->id(), 7)));
+        const int colorMacros = int(frame.value(QPair<quint32, quint32>(par->id(), 8)));
+
+        // Combined shutter/strobe channels must be open (not closed at 0)
+        // whenever the fixture is lit and not strobing.
+        if (fi.scene != LiveMusic::SceneStrobeDrop
+                && fi.scene != LiveMusic::SceneWhiteOut
+                && fi.scene != LiveMusic::SceneStrobeChase)
+        {
+            QVERIFY2(shutter >= 251, qPrintable(QString("shutter %1 at %2").arg(shutter).arg(pos)));
+            checkedOpenShutter = true;
+        }
+
+        // RGB PARs must keep their colour-selection macro in the "No"
+        // range, and never add an unintended white macro on top.
+        QVERIFY2(colorSelection <= 19, qPrintable(QString("colour macro %1").arg(colorSelection)));
+        QVERIFY2(colorMacros <= 6, qPrintable(QString("colour macros %1").arg(colorMacros)));
+
+        if (fi.scene != LiveMusic::SceneGoboSpin && fi.scene != LiveMusic::ScenePrismRush)
+        {
+            QVERIFY2(gobo <= 5, qPrintable(QString("gobo %1 scene %2").arg(gobo).arg(fi.sceneName)));
+            QVERIFY2(gobo2 <= 7, qPrintable(QString("gobo2 %1").arg(gobo2)));
+            QVERIFY2(goboRot <= 9, qPrintable(QString("gobo rotation %1").arg(goboRot)));
+            QVERIFY2(prism <= 7, qPrintable(QString("prism %1").arg(prism)));
+            checkedLayers = true;
+        }
+    }
+    QVERIFY(checkedOpenShutter);
+    QVERIFY(checkedLayers);
+}
+
+void LiveMusicEngine_Test::energyBalance()
+{
+    Fixture *par = addFixture("Showtec", "Compact Par 18 MKII", "6 Channel", 0);
+    QVERIFY(par != NULL);
+
+    auto averageBrightness = [&](const LiveMusic::Song &song, int style) -> double
+    {
+        LiveMusic::LiveMusicEngine engine(m_doc);
+        LiveMusic::FixtureConfig config;
+        config.fixtureId = par->id();
+        config.allChannels = true;
+        engine.setFixtures(QList<LiveMusic::FixtureConfig>() << config);
+        LiveMusic::ShowSettings settings;
+        settings.style = style;
+        settings.energy = 100;
+        settings.allowStrobe = true;
+        engine.setSettings(settings);
+        engine.setSong(song);
+        engine.setPlayback(makePlayback());
+        double sum = 0.0;
+        int count = 0;
+        for (double pos = 10.0; pos < song.duration - 5.0; pos += 0.25)
+        {
+            const QMap<QPair<quint32, quint32>, uchar> frame = engine.render(pos);
+            // On this PAR the RGB channels stay open and the master dimmer
+            // (channel 0) carries the actual output level.
+            const int dimmer = int(frame.value(QPair<quint32, quint32>(par->id(), 0)));
+            sum += dimmer / 255.0;
+            count++;
+        }
+        return count > 0 ? sum / count : 0.0;
+    };
+
+    LiveMusic::Song energetic;
+    energetic.id = "energy-energetic";
+    energetic.title = "Party Anthem";
+    energetic.artist = "Test";
+    energetic.genre = "EDM";
+    energetic.duration = 90.0;
+    energetic.bpm = 128.0;
+    energetic.loudness = -9.0;
+    energetic.dynamicRange = 6.0;
+    energetic.lowConfidence = false;
+    energetic.bpmConfidence = 0.7;
+    LiveMusic::Part eIntro; eIntro.start = 0.0; eIntro.end = 10.0; eIntro.type = "intro"; eIntro.label = "Intro";
+    LiveMusic::Part eVerse; eVerse.start = 10.0; eVerse.end = 35.0; eVerse.type = "verse"; eVerse.label = "Verse 1";
+    LiveMusic::Part eChorus; eChorus.start = 35.0; eChorus.end = 65.0; eChorus.type = "chorus"; eChorus.label = "Chorus 1";
+    LiveMusic::Part eDrop; eDrop.start = 65.0; eDrop.end = 90.0; eDrop.type = "drop"; eDrop.label = "Drop";
+    energetic.parts << eIntro << eVerse << eChorus << eDrop;
+    LiveMusic::Drop drop;
+    drop.time = 65.0; drop.confidence = 0.95; drop.type = "drop"; drop.label = "Drop";
+    energetic.drops << drop;
+
+    LiveMusic::Song calm;
+    calm.id = "energy-calm";
+    calm.title = "Morning Light";
+    calm.artist = "Test";
+    calm.genre = "Acoustic";
+    calm.duration = 90.0;
+    calm.bpm = 82.0;
+    calm.loudness = -21.0;
+    calm.dynamicRange = 12.0;
+    calm.lowConfidence = false;
+    calm.bpmConfidence = 0.7;
+    LiveMusic::Part cIntro; cIntro.start = 0.0; cIntro.end = 10.0; cIntro.type = "intro"; cIntro.label = "Intro";
+    LiveMusic::Part cVerse; cVerse.start = 10.0; cVerse.end = 35.0; cVerse.type = "verse"; cVerse.label = "Verse 1";
+    LiveMusic::Part cChorus; cChorus.start = 35.0; cChorus.end = 65.0; cChorus.type = "chorus"; cChorus.label = "Chorus 1";
+    LiveMusic::Part cOutro; cOutro.start = 65.0; cOutro.end = 90.0; cOutro.type = "outro"; cOutro.label = "Outro";
+    calm.parts << cIntro << cVerse << cChorus << cOutro;
+
+    const double energeticLevel = averageBrightness(energetic, LiveMusic::StyleAuto);
+    const double calmLevel = averageBrightness(calm, LiveMusic::StyleAuto);
+    QVERIFY2(energeticLevel > calmLevel * 1.15,
+             qPrintable(QString("energetic=%1 calm=%2").arg(energeticLevel).arg(calmLevel)));
+    QVERIFY(energeticLevel > 0.15);
+
+    // Energetic songs must not be stuck in only calm scenes.
+    LiveMusic::LiveMusicEngine engine(m_doc);
+    LiveMusic::ShowSettings settings;
+    settings.style = LiveMusic::StyleAuto;
+    settings.energy = 100;
+    settings.changeBars = 4;
+    engine.setSettings(settings);
+    engine.setSong(energetic);
+    engine.setPlayback(makePlayback());
+    QSet<int> scenes;
+    QSet<int> calmScenes;
+    calmScenes << LiveMusic::SceneAmbientGlow << LiveMusic::SceneColorFade
+               << LiveMusic::SceneSoftChase << LiveMusic::SceneMoonlight
+               << LiveMusic::SceneSunrise << LiveMusic::SceneDrift
+               << LiveMusic::SceneRoomWash << LiveMusic::SceneBreathe
+               << LiveMusic::SceneSmokeBreak << LiveMusic::SceneTwinkle
+               << LiveMusic::SceneFireflies;
+    int active = 0;
+    int calmCount = 0;
+    int sampled = 0;
+    for (double pos = 10.0; pos < 88.0; pos += 2.0)
+    {
+        const LiveMusic::FrameInfo fi = engine.frameInfo(pos);
+        scenes.insert(fi.scene);
+        sampled++;
+        if (calmScenes.contains(fi.scene))
+            calmCount++;
+        else
+            active++;
+    }
+    QVERIFY(scenes.size() >= 4);
+    QVERIFY2(active * 3 >= sampled * 2,
+             qPrintable(QString("active=%1 calm=%2 sampled=%3").arg(active).arg(calmCount).arg(sampled)));
+}
+
+
+void LiveMusicEngine_Test::structureAndTempoStability()
+{
+    LiveMusic::Song song;
+    song.id = "structure-test";
+    song.title = "Riser Drop Test";
+    song.artist = "Test";
+    song.genre = "EDM";
+    song.duration = 100.0;
+    song.bpm = 120.0;
+    song.beatOffset = 0.0;
+    song.lowConfidence = false;
+    song.bpmConfidence = 0.7;
+
+    LiveMusic::Part intro; intro.start = 0.0; intro.end = 10.0;
+    intro.type = "intro"; intro.label = "Intro";
+    LiveMusic::Part verse; verse.start = 10.0; verse.end = 40.0;
+    verse.type = "verse"; verse.label = "Verse 1";
+    LiveMusic::Part chorus; chorus.start = 40.0; chorus.end = 90.0;
+    chorus.type = "chorus"; chorus.label = "Chorus 1";
+    LiveMusic::Part outro; outro.start = 90.0; outro.end = 100.0;
+    outro.type = "outro"; outro.label = "Outro";
+    song.parts << intro << verse << chorus << outro;
+
+    LiveMusic::Drop buildMarker;
+    buildMarker.time = 20.0; buildMarker.confidence = 0.55;
+    buildMarker.type = "build-up"; buildMarker.label = "Build-up";
+    LiveMusic::Drop drop;
+    drop.time = 30.0; drop.confidence = 0.6;
+    drop.type = "drop"; drop.label = "Drop";
+    song.drops << buildMarker << drop;
+
+    Fixture *par = addFixture("Showtec", "Compact Par 18 MKII", "6 Channel", 0);
+    QVERIFY(par != NULL);
+
+    LiveMusic::LiveMusicEngine engine(m_doc);
+    LiveMusic::FixtureConfig config;
+    config.fixtureId = par->id();
+    config.allChannels = true;
+    engine.setFixtures(QList<LiveMusic::FixtureConfig>() << config);
+    LiveMusic::ShowSettings settings;
+    settings.style = LiveMusic::StyleEDM;
+    settings.energy = 100;
+    settings.changeBars = 4;
+    settings.allowStrobe = true;
+    engine.setSettings(settings);
+    engine.setSong(song);
+    LiveMusic::Playback playback = makePlayback();
+    playback.duration = song.duration;
+    engine.setPlayback(playback);
+
+    // A build-up marker is a riser, not a drop: the build section starts at
+    // the marker and uses the dedicated build look until the real drop.
+    const LiveMusic::FrameInfo rise = engine.frameInfo(20.05);
+    QCOMPARE(rise.section, int(LiveMusic::SectionBuild));
+    QVERIFY(rise.drop < 0.05);
+    QCOMPARE(engine.frameInfo(25.0).section, int(LiveMusic::SectionBuild));
+    QCOMPARE(engine.frameInfo(29.0).section, int(LiveMusic::SectionBuild));
+    QCOMPARE(engine.frameInfo(25.0).scene, int(LiveMusic::SceneBuild));
+    QCOMPARE(engine.frameInfo(29.0).scene, int(LiveMusic::SceneBuild));
+
+    // Real drop impact uses a strong drop look, then hands over to the
+    // underlying section (here verse, then chorus) instead of staying in
+    // drop mode for the rest of the song.
+    const LiveMusic::FrameInfo hit = engine.frameInfo(30.05);
+    QCOMPARE(hit.section, int(LiveMusic::SectionDrop));
+    QVERIFY(hit.scene == LiveMusic::SceneStrobeDrop
+            || hit.scene == LiveMusic::SceneWhiteOut
+            || hit.scene == LiveMusic::SceneStrobeChase);
+    const QMap<QPair<quint32, quint32>, uchar> dropFrame = engine.render(30.05);
+    QVERIFY(dropFrame.value(QPair<quint32, quint32>(par->id(), 4)) > 0);
+
+    const LiveMusic::FrameInfo afterDrop = engine.frameInfo(39.5);
+    QCOMPARE(afterDrop.section, int(LiveMusic::SectionVerse));
+    QVERIFY(afterDrop.scene != LiveMusic::SceneStrobeDrop
+            && afterDrop.scene != LiveMusic::SceneStrobeChase
+            && afterDrop.scene != LiveMusic::SceneWhiteOut);
+    const LiveMusic::FrameInfo postChorus = engine.frameInfo(45.0);
+    QCOMPARE(postChorus.section, int(LiveMusic::SectionChorus));
+    QVERIFY(postChorus.scene != LiveMusic::SceneStrobeDrop
+            && postChorus.scene != LiveMusic::SceneStrobeChase
+            && postChorus.scene != LiveMusic::SceneWhiteOut);
+
+    // Scene timing must never clamp into the future.
+    for (double pos = 0.0; pos < 100.0; pos += 0.25)
+    {
+        const LiveMusic::FrameInfo fi = engine.frameInfo(pos);
+        QVERIFY2(fi.sceneStart <= fi.position + 1e-6,
+                 qPrintable(QString("sceneStart %1 > pos %2 at %3")
+                            .arg(fi.sceneStart).arg(fi.position).arg(pos)));
+        QVERIFY2(fi.sceneEnd > fi.position,
+                 qPrintable(QString("sceneEnd %1 <= pos %2").arg(fi.sceneEnd).arg(pos)));
+    }
+
+    // Noisy low-confidence tempo windows between real beat sections must not
+    // drive the beat/effects: fall back to the global BPM, treat the passage
+    // as unstable and slow down scene changes instead of cycling rapidly.
+    LiveMusic::Song noisy = song;
+    noisy.drops.clear();
+    noisy.bpmSegments.clear();
+    noisy.bpmConfidence = 0.65;
+    for (int i = 0; i < 10; i++)
+    {
+        LiveMusic::BpmSegment seg;
+        seg.start = i * 10.0;
+        seg.end = (i + 1) * 10.0;
+        seg.bpm = (i % 2 == 0) ? 165.0 : 90.0;
+        seg.confidence = 0.08;
+        noisy.bpmSegments.append(seg);
+    }
+    noisy.lowConfidence = false;
+    engine.setSong(noisy);
+
+    for (double pos = 5.0; pos < 95.0; pos += 5.0)
+    {
+        const LiveMusic::FrameInfo fi = engine.frameInfo(pos);
+        QVERIFY2(qAbs(fi.bpm - 120.0) < 0.01,
+                 qPrintable(QString("bpm %1 at %2").arg(fi.bpm).arg(pos)));
+        QCOMPARE(fi.tempoStable, false);
+    }
+    int sceneChanges = 0;
+    int previousScene = -1;
+    for (double pos = 10.0; pos < 90.0; pos += 0.25)
+    {
+        const LiveMusic::FrameInfo fi = engine.frameInfo(pos);
+        if (previousScene >= 0 && fi.scene != previousScene)
+            sceneChanges++;
+        previousScene = fi.scene;
+    }
+    // changeBars=4 is doubled to 8 bars during the unstable passage; 80s at
+    // 120 BPM is only 40 bars, so there must be far fewer than 10 changes.
+    QVERIFY2(sceneChanges <= 8, qPrintable(QString("changes=%1").arg(sceneChanges)));
+}
+
+
+void LiveMusicEngine_Test::sceneStability()
+{
+    Fixture *par = addFixture("Showtec", "Compact Par 18 MKII", "6 Channel", 0);
+    Fixture *derby = addFixture("Varytec", "LED Derby ST", "4 Channel", 20);
+    QVERIFY(par != NULL);
+    QVERIFY(derby != NULL);
+
+    LiveMusic::Song song = makeSong();
+    song.id = "stability-test";
+    song.title = "Flicker Test";
+    song.artist = "Test";
+    song.duration = 60.0;
+    song.lowConfidence = false;
+    song.bpmConfidence = 0.7;
+    song.parts.clear();
+    song.drops.clear();
+    LiveMusic::Part verse;
+    verse.start = 0.0; verse.end = 60.0;
+    verse.type = "verse"; verse.label = "Verse 1";
+    song.parts.append(verse);
+
+    // Rapidly alternating timeline energy around every threshold used by
+    // the selector. A stable rendition must not chase these values.
+    for (double t = 0.0; t <= 60.0; t += 0.25)
+    {
+        LiveMusic::TimelinePoint p;
+        p.time = t;
+        const bool loud = int(t * 4.0) % 2 == 0;
+        p.rmsDb = loud ? -9.0 : -38.0;
+        p.low = loud ? 0.85 : 0.10;
+        p.mid = loud ? 0.70 : 0.12;
+        p.high = loud ? 0.60 : 0.15;
+        p.novelty = 0.0;
+        song.timeline.append(p);
+    }
+
+    LiveMusic::LiveMusicEngine engine(m_doc);
+    LiveMusic::FixtureConfig c1;
+    c1.fixtureId = par->id();
+    c1.allChannels = true;
+    LiveMusic::FixtureConfig c2;
+    c2.fixtureId = derby->id();
+    c2.allChannels = true;
+    engine.setFixtures(QList<LiveMusic::FixtureConfig>() << c1 << c2);
+    LiveMusic::ShowSettings settings;
+    settings.style = LiveMusic::StyleEDM;
+    settings.energy = 100;
+    settings.changeBars = 4;
+    settings.allowStrobe = true;
+    engine.setSettings(settings);
+    engine.setSong(song);
+    LiveMusic::Playback playback = makePlayback();
+    playback.duration = song.duration;
+    engine.setPlayback(playback);
+
+    int sceneChanges = 0;
+    int lastScene = -1;
+    int derbyChanges = 0;
+    bool lastDerbyOn = false;
+    bool derbyInit = false;
+    // 12 seconds at 30 fps; scene slot is 4 bars = 8 seconds at 120 BPM.
+    for (int step = 0; step <= 360; step++)
+    {
+        const double pos = 10.0 + double(step) / 30.0;
+        const QMap<QPair<quint32, quint32>, uchar> frame = engine.render(pos);
+        const LiveMusic::FrameInfo fi = engine.frameInfo(pos);
+        if (lastScene >= 0 && fi.scene != lastScene)
+            sceneChanges++;
+        lastScene = fi.scene;
+        const bool derbyOn = frame.value(QPair<quint32, quint32>(derby->id(), 0)) > 10;
+        if (derbyInit && derbyOn != lastDerbyOn)
+            derbyChanges++;
+        lastDerbyOn = derbyOn;
+        derbyInit = true;
+    }
+    QVERIFY2(sceneChanges <= 2, qPrintable(QString("scene changes %1").arg(sceneChanges)));
+    QVERIFY2(derbyChanges <= 2, qPrintable(QString("derby gating changes %1").arg(derbyChanges)));
 }
 
 QTEST_MAIN(LiveMusicEngine_Test)

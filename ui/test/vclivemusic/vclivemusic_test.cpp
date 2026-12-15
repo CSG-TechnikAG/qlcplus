@@ -8,6 +8,7 @@
 #include <QtTest>
 #include <QBuffer>
 #include <QSignalSpy>
+#include <QSlider>
 #include <QXmlStreamReader>
 #include <QXmlStreamWriter>
 
@@ -16,6 +17,8 @@
 #include "virtualconsole.h"
 #include "vclivemusic.h"
 #include "vclivemusicpreset.h"
+#include "songrequestclient.h"
+#include "components/appswitch.h"
 #include "vclivemusic_test.h"
 #include "qlcinputsource.h"
 #include "vcwidget.h"
@@ -55,6 +58,8 @@ VCLiveMusicPreset VCLiveMusic_Test::makePreset(quint8 id, const QString &name)
     preset.m_settings.primaryColor = QColor("#ff0000");
     preset.m_settings.secondaryColor = QColor("#00ff00");
     preset.m_settings.changeBars = 8;
+    preset.m_settings.maxStrobeSeconds = 2.5;
+    preset.m_settings.maxFogSeconds = 1.5;
 
     LiveMusic::FixtureConfig config;
     config.fixtureId = 7;
@@ -144,6 +149,8 @@ void VCLiveMusic_Test::saveLoad()
     QCOMPARE(loaded.currentPreset()->m_settings.movementRange, 63);
     QCOMPARE(loaded.currentPreset()->m_settings.allowGobo, false);
     QCOMPARE(loaded.currentPreset()->m_settings.changeBars, 8);
+    QCOMPARE(loaded.currentPreset()->m_settings.maxStrobeSeconds, 2.5);
+    QCOMPARE(loaded.currentPreset()->m_settings.maxFogSeconds, 1.5);
     QCOMPARE(loaded.currentPreset()->m_fixtures.first().fixtureId, 7u);
     QCOMPARE(loaded.currentPreset()->m_fixtures.first().allowedChannels.size(), 2);
     QCOMPARE(loaded.currentPreset()->m_fixtures.first().invertPan, true);
@@ -190,6 +197,57 @@ void VCLiveMusic_Test::externalInput()
                         VCLiveMusic::enableInputSourceId);
     live.setInputSource(QSharedPointer<QLCInputSource>(), 2);
     m_doc->setMode(Doc::Design);
+}
+
+
+void VCLiveMusic_Test::uiPolish()
+{
+    QWidget parent;
+    VCLiveMusic live(&parent, m_doc);
+
+    QVERIFY(live.m_enableSwitch != NULL);
+    QVERIFY(live.m_enableSwitch->isCheckable());
+    QVERIFY(live.m_playButton != NULL);
+    QVERIFY(live.m_prevButton != NULL);
+    QVERIFY(live.m_nextButton != NULL);
+    QVERIFY(live.m_volumeSlider != NULL);
+    QVERIFY(live.m_volumeButton != NULL);
+    QVERIFY(live.m_thumbnail != NULL);
+    QVERIFY(live.m_volumeSlider->minimum() == 0);
+    QVERIFY(live.m_volumeSlider->maximum() == 100);
+
+    live.setLiveEnabled(true);
+    QVERIFY(live.m_enableSwitch->isChecked() == true);
+    live.setLiveEnabled(false);
+    QVERIFY(live.m_enableSwitch->isChecked() == false);
+
+    live.m_playback.id = "ui-test-song";
+    QImage image(64, 36, QImage::Format_RGB32);
+    image.fill(Qt::red);
+    live.slotThumbnailReady("ui-test-song", image);
+    live.slotThumbnailReady("other-song", QImage());
+
+    // SongRequest response shapes used by the library importer.
+    QJsonObject root;
+    root.insert("songs", QJsonArray() << QJsonObject({{"title", "One"}}) << QJsonObject({{"title", "Two"}}));
+    QCOMPARE(SongRequestClient::songsFromResponse(root).size(), 2);
+    QJsonObject nested;
+    nested.insert("data", QJsonObject({{"items", QJsonArray() << QJsonObject({{"title", "Nested"}})}}));
+    QCOMPARE(SongRequestClient::songsFromResponse(nested).size(), 1);
+
+    QJsonObject analysis;
+    analysis.insert("bpm", 120.0);
+    analysis.insert("bpmSegments", QJsonArray()
+                    << QJsonObject({{"startSeconds", 0.0}, {"endSeconds", 10.0}, {"bpm", 110.0}, {"confidence", 0.8}})
+                    << QJsonObject({{"startSeconds", 10.0}, {"endSeconds", 20.0}, {"bpm", 128.0}, {"confidence", 0.9}})
+                    << QJsonObject({{"startSeconds", 20.0}, {"endSeconds", 19.0}, {"bpm", 100.0}, {"confidence", 0.5}}));
+    const LiveMusic::Song parsed = SongRequestClient::analysisFromJson(
+                "test-key", analysis, QJsonObject());
+    QCOMPARE(parsed.bpmSegments.size(), 2);
+    QCOMPARE(parsed.bpmSegments.at(0).bpm, 110.0);
+    QCOMPARE(parsed.bpmSegments.at(1).start, 10.0);
+    QCOMPARE(parsed.bpmSegments.at(1).end, 20.0);
+    QCOMPARE(parsed.bpmSegments.at(1).bpm, 128.0);
 }
 
 QTEST_MAIN(VCLiveMusic_Test)

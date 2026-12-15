@@ -20,6 +20,7 @@
 #include <QVector>
 
 #include "qlcchannel.h"
+#include "qlccapability.h"
 
 class QLCCapability;
 class Fixture;
@@ -54,7 +55,13 @@ enum ColorMode
     ColorDuotone,
     ColorWarm,
     ColorCool,
-    ColorSingle
+    ColorSingle,
+    ColorFiery,
+    ColorElectric,
+    ColorNature,
+    ColorNeon,
+    ColorSunset,
+    ColorOcean
 };
 
 enum MovementStyle
@@ -96,6 +103,31 @@ enum Scene
     SceneBuild,
     SceneWhiteOut,
     SceneBallyhoo,
+    SceneMarquee,
+    SceneAlternating,
+    SceneColorWave,
+    SceneRipple,
+    SceneSparkle,
+    SceneTwinkle,
+    SceneComet,
+    SceneScannerSweep,
+    SceneColorWipe,
+    ScenePinwheel,
+    SceneSplitChase,
+    SceneStrobeChase,
+    SceneBreathe,
+    SceneHeartbeat,
+    SceneBlink,
+    SceneChecker,
+    SceneVULevels,
+    SceneFireflies,
+    SceneAmbientGlow,
+    SceneColorFade,
+    SceneSoftChase,
+    SceneMoonlight,
+    SceneSunrise,
+    SceneDrift,
+    SceneRoomWash,
     SceneCount
 };
 
@@ -129,10 +161,19 @@ struct TimelinePoint
     double novelty;
 };
 
+struct BpmSegment
+{
+    BpmSegment() : start(0), end(0), bpm(0), confidence(0) { }
+    double start;
+    double end;
+    double bpm;
+    double confidence;
+};
+
 struct Song
 {
-    Song() : duration(0), bpm(0), beatOffset(0), lowConfidence(true),
-             loudness(-14), dynamicRange(10) { }
+    Song() : duration(0), bpm(0), beatOffset(0), bpmConfidence(0.5),
+             lowConfidence(true), loudness(-14), dynamicRange(10) { }
 
     QString id;
     QString title;
@@ -142,19 +183,23 @@ struct Song
     double duration;
     double bpm;
     double beatOffset;
+    double bpmConfidence;
     bool lowConfidence;
     double loudness;
     double dynamicRange;
     QList<Drop> drops;
     QList<Part> parts;
     QVector<TimelinePoint> timeline;
+    QList<BpmSegment> bpmSegments;
 
     bool hasAnalysis() const { return bpm > 20.0; }
 };
 
 struct Playback
 {
-    Playback() : playing(false), active(false), position(0), duration(0) { }
+    Playback() : playing(false), active(false), position(0), duration(0),
+                 volume(1.0), canControlVolume(true), repeatEnabled(false),
+                 queueCount(0), playlistQueueCount(0) { }
     bool playing;
     bool active;
     double position;
@@ -164,6 +209,16 @@ struct Playback
     QString artist;
     QString album;
     QString genre;
+    QString songPath;
+    QString fileType;
+    QString qualityText;
+    QString thumbnailUrl;
+    QString thumbnailPath;
+    double volume;
+    bool canControlVolume;
+    bool repeatEnabled;
+    int queueCount;
+    int playlistQueueCount;
 };
 
 struct FixtureConfig
@@ -188,7 +243,8 @@ struct ShowSettings
                      energy(65), intensityLimit(100), movementRange(100),
                      allowColor(true), allowMovement(true), allowStrobe(true),
                      allowGobo(true), allowPrism(true), allowBeam(true),
-                     allowSmoke(true), changeBars(4) { }
+                     allowSmoke(true), changeBars(4),
+                     maxStrobeSeconds(3.0), maxFogSeconds(3.0) { }
 
     int style;
     int colorMode;
@@ -204,6 +260,8 @@ struct ShowSettings
     bool allowBeam;
     bool allowSmoke;
     int changeBars;       //!< bars between scene changes (2, 4, 8, 16)
+    double maxStrobeSeconds; //!< hard limit per scene rendition
+    double maxFogSeconds;    //!< hard limit of total fog/haze time per song
     QColor primaryColor;
     QColor secondaryColor;
 };
@@ -224,7 +282,9 @@ struct FrameInfo
 {
     FrameInfo() : position(0), bpm(0), beat(0), bar(0), phrase(0),
                   beatPhase(0), barPhase(0), energy(0), drop(0),
+                  low(0.0), mid(0.0), high(0.0), stableEnergy(0.5), tempoStable(true),
                   section(SectionUnknown), style(StyleUnknown), scene(ScenePulse),
+                  sceneSlot(0), sceneStart(0), sceneEnd(0), sectionOccurrence(0),
                   playing(false), activeFixtures(0), outputChannels(0) { }
 
     double position;
@@ -236,9 +296,18 @@ struct FrameInfo
     double barPhase;
     double energy;
     double drop;
+    double low;
+    double mid;
+    double high;
+    double stableEnergy; //!< stable energy average for the current rendition
+    bool tempoStable;
     int section;
     int style;
     int scene;
+    int sceneSlot;
+    double sceneStart;
+    double sceneEnd;
+    int sectionOccurrence;
     QString sceneName;
     bool playing;
     int activeFixtures;
@@ -304,15 +373,13 @@ private:
         QLCChannel::Preset preset;
     };
 
-    struct Profile
+    struct ProfileHead
     {
-        Profile() : fixture(NULL), isSmoke(false), isHazer(false),
-                    panMax(540), tiltMax(270), index(0), count(1),
-                    hasDimmer(false) { }
+        ProfileHead() : index(0), x(0.5), y(0.5), hasDimmer(false) { }
 
-        Fixture *fixture;
-        FixtureConfig config;
-        QList<ProfileChannel> channels;
+        int index;
+        double x;                 //!< Normalised stage position (0..1)
+        double y;                 //!< Normalised stage position (0..1)
         QList<quint32> dimmer;
         QList<quint32> dimmerFine;
         QList<quint32> lamp;
@@ -325,21 +392,41 @@ private:
         QList<quint32> white;
         QList<quint32> amber;
         QList<quint32> uv;
+        bool hasDimmer;
+    };
+
+    struct Profile
+    {
+        Profile() : fixture(NULL), isSmoke(false), isHazer(false),
+                    isEffectFixture(false), panMax(540), tiltMax(270),
+                    index(0), count(1), hasDimmer(false) { }
+
+        Fixture *fixture;
+        FixtureConfig config;
+        QList<ProfileChannel> channels;
+        QList<ProfileHead> heads;
+        QList<quint32> dimmer;      //!< Fixture-level / master dimmer channels
+        QList<quint32> dimmerFine;
+        QList<quint32> lamp;        //!< Fixture-level lamp on/off channels
         QList<quint32> pan;
         QList<quint32> panFine;
         QList<quint32> tilt;
         QList<quint32> tiltFine;
         QList<quint32> colorWheel;
         QList<quint32> gobo;
+        QList<quint32> goboRotation;
         QList<quint32> prism;
         QList<quint32> prismRotation;
         QList<quint32> shutter;
         QList<quint32> strobe;
         QList<quint32> beamZoom;
         QList<quint32> beamFocus;
+        QList<quint32> motor;
+        QList<quint32> effectMode;
         QList<quint32> smoke;
         bool isSmoke;
         bool isHazer;
+        bool isEffectFixture;
         int panMax;
         int tiltMax;
         int index;
@@ -347,22 +434,62 @@ private:
         bool hasDimmer;
     };
 
+    struct HeadLook
+    {
+        HeadLook() : level(0.0) { }
+        double level;
+        QColor color;
+    };
+
     void rebuildProfiles();
-    void classifyChannel(Profile &profile, quint32 index) const;
+    void classifyChannel(Profile &profile, int headIndex, quint32 index) const;
     bool channelAllowed(const Profile &profile, quint32 channel) const;
     void put(QMap<QPair<quint32, quint32>, uchar> &frame, const Profile &profile,
              quint32 channel, int value) const;
     void putList(QMap<QPair<quint32, quint32>, uchar> &frame, const Profile &profile,
                  const QList<quint32> &channels, int value) const;
+    int dimmerValue(const QLCChannel *channel, double level) const;
+    void addLampState(QMap<QPair<quint32, quint32>, uchar> &frame,
+                      const Profile &profile, const QList<quint32> &channels,
+                      bool on) const;
+    int capabilityValueFor(const QLCChannel *channel,
+                           QLCCapability::Preset preset, int fallback) const;
 
     double timelineEnergy(const Song &song, double position) const;
+    void timelineBands(const Song &song, double position,
+                       double &low, double &mid, double &high) const;
     int sectionAt(const Song &song, double position) const;
     double dropStrength(const Song &song, double position) const;
     double buildStrength(const Song &song, double position) const;
     int sceneAt(const FrameInfo &info) const;
+    double songCalmness(const FrameInfo &info) const;
     int movementForScene(int scene, int style, int section) const;
+    bool movementFitsSong(const FrameInfo &info, double calmness) const;
+    bool movementActiveFor(const Profile &profile, const FrameInfo &info,
+                           double calmness) const;
+    bool fixtureFitsSong(const Profile &profile, const FrameInfo &info,
+                         double calmness) const;
+    QList<QColor> scenePalette(const FrameInfo &info) const;
     QColor colorAt(const FrameInfo &info, int fixtureIndex, int fixtureCount,
                    int colorSlot) const;
+    HeadLook sampleEffect(const FrameInfo &info, double position, int scene,
+                          double u, double v, int ordinal, int headCount,
+                          const QList<QColor> &palette, quint32 seed,
+                          bool strobeAllowed) const;
+    void rebuildFogSchedule();
+    double fogLevelAt(double position) const;
+    bool strobeAllowedAt(const FrameInfo &info, double position,
+                         double &windowStart) const;
+    double bpmAt(const Song &song, double position) const;
+    double effectiveSegmentBpm(const BpmSegment &segment, double fallback,
+                               double globalConfidence) const;
+    bool segmentReliable(const BpmSegment &segment, double fallback,
+                         double globalConfidence) const;
+    bool tempoStableAt(const Song &song, double position) const;
+    double beatPositionAt(const Song &song, double position, double bpm,
+                          double *localBpm = NULL) const;
+    double timeAtBeat(const Song &song, double targetBeat, double lo,
+                      double hi, double bpm) const;
 
     Doc *m_doc;
     QList<FixtureConfig> m_fixtures;
@@ -370,7 +497,9 @@ private:
     Song m_song;
     Playback m_playback;
     QList<Profile> m_profiles;
+    QList<QPair<double, double> > m_fogIntervals;
     bool m_dirty;
+    bool m_fogDirty;
 };
 
 } // namespace LiveMusic

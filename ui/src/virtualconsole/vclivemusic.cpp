@@ -11,8 +11,10 @@
 #include <QLabel>
 #include <QMouseEvent>
 #include <QPainter>
+#include <QPainterPath>
 #include <QProgressBar>
 #include <QPushButton>
+#include <QSlider>
 #include <QStyle>
 #include <QTime>
 #include <QToolButton>
@@ -30,6 +32,9 @@
 #include "genericdmxsource.h"
 #include "flowlayout.h"
 #include "virtualconsole.h"
+#include "components/appswitch.h"
+#include "appicons.h"
+#include "theme.h"
 #include "fixture.h"
 #include "qlcfile.h"
 #include "doc.h"
@@ -37,6 +42,87 @@
 const quint8 VCLiveMusic::enableInputSourceId = 0;
 const quint8 VCLiveMusic::presetInputBaseId = 1;
 int VCLiveMusic::s_widgetCount = 0;
+
+/*****************************************************************************
+ * Thumbnail widget
+ *****************************************************************************/
+
+class ThumbnailWidget final : public QWidget
+{
+public:
+    explicit ThumbnailWidget(QWidget *parent = NULL)
+        : QWidget(parent)
+        , m_hasImage(false)
+    {
+        setFixedSize(96, 54);
+        setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
+        connect(Theme::instance(), &Theme::changed, this, [this]() { update(); });
+    }
+
+    void setImage(const QImage &image)
+    {
+        m_image = image;
+        m_hasImage = image.isNull() == false;
+        update();
+    }
+
+    void clear()
+    {
+        m_image = QImage();
+        m_hasImage = false;
+        update();
+    }
+
+protected:
+    void paintEvent(QPaintEvent *) override
+    {
+        Theme *theme = Theme::instance();
+        QPainter painter(this);
+        painter.setRenderHint(QPainter::Antialiasing, true);
+
+        const QRectF bounds = QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5);
+        QPainterPath path;
+        path.addRoundedRect(bounds, 7, 7);
+        painter.setClipPath(path);
+
+        if (m_hasImage == true)
+        {
+            const QPixmap pixmap = QPixmap::fromImage(m_image);
+            const QSize target = size();
+            const QPixmap scaled = pixmap.scaled(target,
+                                                 Qt::KeepAspectRatioByExpanding,
+                                                 Qt::SmoothTransformation);
+            const int x = (scaled.width() - target.width()) / 2;
+            const int y = (scaled.height() - target.height()) / 2;
+            painter.drawPixmap(0, 0, scaled.copy(x, y, target.width(), target.height()));
+        }
+        else
+        {
+            painter.fillRect(rect(), theme->color(Theme::SurfaceHover));
+            const QPixmap icon = AppIcons::pixmap("music", 22,
+                                                  theme->color(Theme::TextDim),
+                                                  devicePixelRatioF());
+            const qreal dpr = icon.devicePixelRatio() > 0 ? icon.devicePixelRatio() : 1.0;
+            const QSize logical(qRound(icon.width() / dpr), qRound(icon.height() / dpr));
+            painter.drawPixmap((width() - logical.width()) / 2,
+                               (height() - logical.height()) / 2,
+                               icon);
+        }
+
+        painter.setClipping(false);
+        painter.setPen(QPen(theme->color(Theme::Border), 1));
+        painter.setBrush(Qt::NoBrush);
+        painter.drawRoundedRect(bounds, 7, 7);
+    }
+
+private:
+    QImage m_image;
+    bool m_hasImage;
+};
+
+/*****************************************************************************
+ * VCLiveMusic
+ *****************************************************************************/
 
 VCLiveMusic::VCLiveMusic(QWidget *parent, Doc *doc)
     : VCWidget(parent, doc)
@@ -48,87 +134,202 @@ VCLiveMusic::VCLiveMusic(QWidget *parent, Doc *doc)
     , m_liveEnabled(false)
     , m_outputActive(false)
     , m_lastUIUpdate(0)
+    , m_syncingControls(false)
+    , m_lastVolumeBeforeMute(1.0)
+    , m_pendingVolume(100)
 {
     setObjectName(VCLiveMusic::staticMetaObject.className());
     setType(VCWidget::LiveMusicWidget);
     setCaption(tr("Live Music"));
-    resize(QSize(380, 180));
-    setMinimumSize(QSize(220, 120));
+    resize(QSize(400, 190));
+    setMinimumSize(QSize(260, 138));
 
     m_source->setOutputEnabled(false);
 
+    m_volumeDebounce = new QTimer(this);
+    m_volumeDebounce->setSingleShot(true);
+    m_volumeDebounce->setInterval(90);
+    connect(m_volumeDebounce, &QTimer::timeout,
+            this, &VCLiveMusic::slotVolumeDebounce);
+
     QVBoxLayout *mainLayout = new QVBoxLayout(this);
-    mainLayout->setContentsMargins(8, 6, 8, 6);
-    mainLayout->setSpacing(3);
+    mainLayout->setContentsMargins(10, 8, 10, 8);
+    mainLayout->setSpacing(4);
 
     QHBoxLayout *topLayout = new QHBoxLayout();
     topLayout->setContentsMargins(0, 0, 0, 0);
-    topLayout->setSpacing(6);
+    topLayout->setSpacing(10);
 
-    m_enableButton = new QToolButton(this);
-    m_enableButton->setCheckable(true);
-    m_enableButton->setText(tr("LIVE"));
-    m_enableButton->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
-    m_enableButton->setIcon(QIcon(":/audio.png"));
-    m_enableButton->setMinimumWidth(82);
-    m_enableButton->setToolTip(tr("Enable/disable the automatic live light show"));
-    topLayout->addWidget(m_enableButton);
+    m_thumbnail = new ThumbnailWidget(this);
+    topLayout->addWidget(m_thumbnail, 0, Qt::AlignTop);
+
+    QVBoxLayout *infoColumn = new QVBoxLayout();
+    infoColumn->setContentsMargins(0, 0, 0, 0);
+    infoColumn->setSpacing(1);
+
+    QHBoxLayout *titleRow = new QHBoxLayout();
+    titleRow->setContentsMargins(0, 0, 0, 0);
+    titleRow->setSpacing(6);
 
     m_songLabel = new QLabel(tr("No song playing"), this);
     m_songLabel->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
     m_songLabel->setMinimumWidth(40);
     QFont songFont = font();
     songFont.setBold(true);
+    songFont.setPixelSize(13);
     m_songLabel->setFont(songFont);
-    topLayout->addWidget(m_songLabel, 1);
-    mainLayout->addLayout(topLayout);
+    titleRow->addWidget(m_songLabel, 1);
 
-    QHBoxLayout *infoLayout = new QHBoxLayout();
-    infoLayout->setContentsMargins(0, 0, 0, 0);
-    infoLayout->setSpacing(8);
+    m_liveLabel = new QLabel(tr("LIVE"), this);
+    QFont liveFont = font();
+    liveFont.setBold(true);
+    liveFont.setPixelSize(10);
+    liveFont.setLetterSpacing(QFont::AbsoluteSpacing, 0.8);
+    m_liveLabel->setFont(liveFont);
+    titleRow->addWidget(m_liveLabel);
+
+    m_enableSwitch = new AppSwitch(this);
+    m_enableSwitch->setToolTip(tr("Enable/disable the automatic live light show"));
+    titleRow->addWidget(m_enableSwitch);
+    infoColumn->addLayout(titleRow);
 
     m_infoLabel = new QLabel(tr("BPM --  •  Music"), this);
     m_infoLabel->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
-    infoLayout->addWidget(m_infoLabel, 1);
+    QFont smallFont = font();
+    smallFont.setPixelSize(10);
+    m_infoLabel->setFont(smallFont);
+    infoColumn->addWidget(m_infoLabel);
 
-    m_timeLabel = new QLabel("--:-- / --:--", this);
+    QHBoxLayout *progressRow = new QHBoxLayout();
+    progressRow->setContentsMargins(0, 2, 0, 0);
+    progressRow->setSpacing(6);
+
+    m_progressBar = new QProgressBar(this);
+    m_progressBar->setRange(0, 1000);
+    m_progressBar->setValue(0);
+    m_progressBar->setTextVisible(false);
+    m_progressBar->setFixedHeight(4);
+    progressRow->addWidget(m_progressBar, 1);
+
+    m_timeLabel = new QLabel("--:--", this);
     m_timeLabel->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
-    infoLayout->addWidget(m_timeLabel);
-    mainLayout->addLayout(infoLayout);
+    QFont timeFont = font();
+    timeFont.setPixelSize(10);
+    m_timeLabel->setFont(timeFont);
+    progressRow->addWidget(m_timeLabel);
+    infoColumn->addLayout(progressRow);
+
+    topLayout->addLayout(infoColumn, 1);
+    mainLayout->addLayout(topLayout);
+
+    QHBoxLayout *controlsLayout = new QHBoxLayout();
+    controlsLayout->setContentsMargins(0, 1, 0, 0);
+    controlsLayout->setSpacing(2);
+
+    m_prevButton = new QToolButton(this);
+    m_prevButton->setProperty("uiRole", "ghost");
+    m_prevButton->setIcon(AppIcons::icon("skip-back", 16));
+    m_prevButton->setIconSize(QSize(16, 16));
+    m_prevButton->setFixedSize(26, 24);
+    m_prevButton->setToolTip(tr("Previous track"));
+    m_prevButton->setFocusPolicy(Qt::TabFocus);
+    controlsLayout->addWidget(m_prevButton);
+
+    m_playButton = new QToolButton(this);
+    m_playButton->setProperty("uiRole", "ghost");
+    m_playButton->setIcon(AppIcons::icon("play", 17));
+    m_playButton->setIconSize(QSize(17, 17));
+    m_playButton->setFixedSize(28, 24);
+    m_playButton->setToolTip(tr("Play / pause"));
+    m_playButton->setFocusPolicy(Qt::TabFocus);
+    controlsLayout->addWidget(m_playButton);
+
+    m_nextButton = new QToolButton(this);
+    m_nextButton->setProperty("uiRole", "ghost");
+    m_nextButton->setIcon(AppIcons::icon("skip-forward", 16));
+    m_nextButton->setIconSize(QSize(16, 16));
+    m_nextButton->setFixedSize(26, 24);
+    m_nextButton->setToolTip(tr("Next track"));
+    m_nextButton->setFocusPolicy(Qt::TabFocus);
+    controlsLayout->addWidget(m_nextButton);
+
+    controlsLayout->addSpacing(4);
+
+    m_volumeButton = new QToolButton(this);
+    m_volumeButton->setProperty("uiRole", "ghost");
+    m_volumeButton->setIcon(AppIcons::icon("volume-2", 16));
+    m_volumeButton->setIconSize(QSize(16, 16));
+    m_volumeButton->setFixedSize(24, 24);
+    m_volumeButton->setToolTip(tr("Mute / unmute"));
+    m_volumeButton->setFocusPolicy(Qt::TabFocus);
+    controlsLayout->addWidget(m_volumeButton);
+
+    m_volumeSlider = new QSlider(Qt::Horizontal, this);
+    m_volumeSlider->setRange(0, 100);
+    m_volumeSlider->setValue(100);
+    m_volumeSlider->setFixedWidth(76);
+    m_volumeSlider->setToolTip(tr("Player volume"));
+    m_volumeSlider->setFocusPolicy(Qt::TabFocus);
+    controlsLayout->addWidget(m_volumeSlider);
+
+    controlsLayout->addStretch(1);
 
     m_sceneLabel = new QLabel(tr("No preset"), this);
     m_sceneLabel->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
-    mainLayout->addWidget(m_sceneLabel);
+    m_sceneLabel->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+    m_sceneLabel->setFont(smallFont);
+    controlsLayout->addWidget(m_sceneLabel, 1);
+    mainLayout->addLayout(controlsLayout);
 
     m_presetContainer = new QWidget(this);
     m_presetContainer->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
     m_presetLayout = new FlowLayout(m_presetContainer, 2, 2, 2);
     mainLayout->addWidget(m_presetContainer);
 
-    m_progressBar = new QProgressBar(this);
-    m_progressBar->setRange(0, 1000);
-    m_progressBar->setValue(0);
-    m_progressBar->setTextVisible(false);
-    m_progressBar->setFixedHeight(5);
-    mainLayout->addWidget(m_progressBar);
-
     mainLayout->addStretch(1);
 
-    connect(m_enableButton, &QToolButton::clicked,
+    connect(m_enableSwitch, &QAbstractButton::toggled,
             this, &VCLiveMusic::slotEnableClicked);
+    connect(m_prevButton, &QToolButton::clicked,
+            this, &VCLiveMusic::slotPrevClicked);
+    connect(m_playButton, &QToolButton::clicked,
+            this, &VCLiveMusic::slotPlayClicked);
+    connect(m_nextButton, &QToolButton::clicked,
+            this, &VCLiveMusic::slotNextClicked);
+    connect(m_volumeButton, &QToolButton::clicked,
+            this, &VCLiveMusic::slotVolumeButtonClicked);
+    connect(m_volumeSlider, &QSlider::valueChanged,
+            this, &VCLiveMusic::slotVolumeSliderChanged);
+    connect(m_volumeSlider, &QSlider::sliderReleased, this, [this]()
+    {
+        if (m_volumeDebounce->isActive())
+        {
+            m_volumeDebounce->stop();
+            slotVolumeDebounce();
+        }
+    });
+
     connect(m_client, &SongRequestClient::playerChanged,
             this, &VCLiveMusic::slotPlayerChanged);
     connect(m_client, &SongRequestClient::songAnalysisReady,
             this, &VCLiveMusic::slotSongAnalysisReady);
+    connect(m_client, &SongRequestClient::thumbnailReady,
+            this, &VCLiveMusic::slotThumbnailReady);
     connect(m_client, &SongRequestClient::statusChanged, this, [this]()
     {
+        updateUI(m_lastInfo);
+        updatePlaybackControls();
+    });
+    connect(Theme::instance(), &Theme::changed, this, [this]()
+    {
+        update();
         updateUI(m_lastInfo);
     });
 
     m_renderTimer->setInterval(33); // ~30 fps, smooth movement without flooding DMX
     connect(m_renderTimer, &QTimer::timeout, this, &VCLiveMusic::slotTick);
-    m_renderTimer->start();
     m_positionClock.start();
+    m_renderTimer->start();
 
     s_widgetCount++;
 
@@ -150,6 +351,10 @@ VCLiveMusic::VCLiveMusic(QWidget *parent, Doc *doc)
     }
 
     enableWidgetUI(false);
+    updateUI(m_lastInfo);
+    // Keep now-playing metadata and thumbnails live in both Design and
+    // Operate mode; only DMX output is gated by Operate mode.
+    startTracking();
 }
 
 VCLiveMusic::~VCLiveMusic()
@@ -167,8 +372,24 @@ VCLiveMusic::~VCLiveMusic()
 
 void VCLiveMusic::enableWidgetUI(bool enable)
 {
-    m_enableButton->setEnabled(enable);
+    m_enableSwitch->setEnabled(enable);
     m_presetContainer->setEnabled(enable);
+    updatePlaybackControls();
+}
+
+void VCLiveMusic::updatePlaybackControls()
+{
+    const bool uiEnabled = m_enableSwitch->isEnabled();
+    const bool configured = (m_client != NULL && m_client->isConfigured());
+    const bool controls = uiEnabled && configured;
+
+    m_prevButton->setEnabled(controls);
+    m_playButton->setEnabled(controls);
+    m_nextButton->setEnabled(controls);
+
+    const bool volumeEnabled = controls && m_playback.canControlVolume;
+    m_volumeButton->setEnabled(volumeEnabled);
+    m_volumeSlider->setEnabled(volumeEnabled);
 }
 
 void VCLiveMusic::setLiveEnabled(bool enabled)
@@ -177,9 +398,9 @@ void VCLiveMusic::setLiveEnabled(bool enabled)
         return;
 
     m_liveEnabled = enabled;
-    m_enableButton->blockSignals(true);
-    m_enableButton->setChecked(enabled);
-    m_enableButton->blockSignals(false);
+    m_enableSwitch->blockSignals(true);
+    m_enableSwitch->setChecked(enabled);
+    m_enableSwitch->blockSignals(false);
 
     if (enabled)
     {
@@ -190,16 +411,17 @@ void VCLiveMusic::setLiveEnabled(bool enabled)
         {
             startTracking();
             m_positionClock.restart();
-            m_renderTimer->start();
+            if (m_renderTimer->isActive() == false)
+                m_renderTimer->start();
         }
     }
     else
     {
         clearOutput();
-        m_renderTimer->stop();
     }
 
     updateFeedback();
+    updateUI(m_lastInfo);
     update();
 }
 
@@ -215,7 +437,7 @@ void VCLiveMusic::toggleLiveEnabled()
 
 void VCLiveMusic::startTracking()
 {
-    if (m_client != NULL && m_liveEnabled)
+    if (m_client != NULL)
         m_client->startLiveTracking();
 }
 
@@ -291,11 +513,6 @@ void VCLiveMusic::rebuildPresetWidgets()
         delete button;
     m_presetButtons.clear();
 
-    if (m_presetContainer->layout() != NULL)
-    {
-        // FlowLayout owns no widgets; deleting the buttons above is enough.
-    }
-
     for (VCLiveMusicPreset *preset : m_presets)
     {
         QPushButton *button = new QPushButton(m_presetContainer);
@@ -305,6 +522,7 @@ void VCLiveMusic::rebuildPresetWidgets()
         button->setAutoDefault(false);
         button->setMinimumWidth(56);
         button->setMaximumWidth(130);
+        button->setFixedHeight(22);
         button->setFocusPolicy(Qt::TabFocus);
         m_presetLayout->addWidget(button);
         m_presetButtons.insert(button, preset);
@@ -417,20 +635,18 @@ void VCLiveMusic::slotModeChanged(Doc::Mode mode)
     if (mode == Doc::Operate)
     {
         enableWidgetUI(true);
+        startTracking();
+        m_positionClock.restart();
+        m_renderTimer->start();
         if (m_liveEnabled)
-        {
             applyCurrentPreset();
-            startTracking();
-            m_positionClock.restart();
-            m_renderTimer->start();
-        }
         updateFeedback();
+        updateUI(m_lastInfo);
     }
     else
     {
         clearOutput();
         enableWidgetUI(false);
-        m_renderTimer->stop();
     }
 
     VCWidget::slotModeChanged(mode);
@@ -442,10 +658,11 @@ void VCLiveMusic::slotModeChanged(Doc::Mode mode)
 
 void VCLiveMusic::slotPlayerChanged(const LiveMusic::Playback &playback)
 {
+    const bool songChanged = (m_song.id != playback.id);
     m_playback = playback;
     m_positionClock.restart();
 
-    if (m_song.id != playback.id)
+    if (songChanged)
     {
         m_song = LiveMusic::Song();
         m_song.id = playback.id;
@@ -455,14 +672,25 @@ void VCLiveMusic::slotPlayerChanged(const LiveMusic::Playback &playback)
         m_song.genre = playback.genre;
         m_song.duration = playback.duration;
         m_engine->setSong(m_song);
+        m_thumbnail->clear();
+
+        if (playback.id.isEmpty() == false)
+        {
+            const QImage cached = m_client->thumbnail(playback.id);
+            if (cached.isNull() == false)
+                m_thumbnail->setImage(cached);
+        }
     }
 
+    m_engine->setPlayback(m_playback);
     if (m_liveEnabled)
     {
-        m_engine->setPlayback(m_playback);
         if (m_currentPresetIndex < 0 && m_presets.isEmpty() == false)
             setCurrentPresetIndex(0);
     }
+
+    updatePlaybackControls();
+    updateUI(m_engine->frameInfo(m_playback.position));
 }
 
 void VCLiveMusic::slotSongAnalysisReady(const QString &songKey,
@@ -473,6 +701,8 @@ void VCLiveMusic::slotSongAnalysisReady(const QString &songKey,
         return;
 
     m_song = song;
+    if (m_song.id.isEmpty())
+        m_song.id = songKey;
     if (m_song.title.isEmpty())
         m_song.title = m_playback.title;
     if (m_song.artist.isEmpty())
@@ -482,15 +712,49 @@ void VCLiveMusic::slotSongAnalysisReady(const QString &songKey,
     m_engine->setSong(m_song);
     m_engine->setPlayback(m_playback);
     applyCurrentPreset();
+    updateUI(m_engine->frameInfo(m_playback.position));
+}
+
+void VCLiveMusic::slotThumbnailReady(const QString &songKey,
+                                     const QImage &thumbnail)
+{
+    if (m_playback.id.isEmpty() || songKey != m_playback.id)
+        return;
+    if (thumbnail.isNull())
+        m_thumbnail->clear();
+    else
+        m_thumbnail->setImage(thumbnail);
 }
 
 void VCLiveMusic::slotTick()
 {
-    if (m_doc->mode() != Doc::Operate || m_liveEnabled == false
-            || isDisabled() || isEnabled() == false)
+    if (m_doc->mode() != Doc::Operate || isDisabled() || isEnabled() == false)
     {
         if (m_outputActive)
             clearOutput();
+        double position = m_playback.position;
+        if (m_playback.playing)
+        {
+            position += m_positionClock.elapsed() / 1000.0;
+            if (m_playback.duration > 0.0)
+                position = qMin(position, m_playback.duration);
+        }
+        updateUI(m_engine->frameInfo(position));
+        return;
+    }
+
+    if (m_liveEnabled == false)
+    {
+        if (m_outputActive)
+            clearOutput();
+        double position = m_playback.position;
+        if (m_playback.playing)
+        {
+            position += m_positionClock.elapsed() / 1000.0;
+            if (m_playback.duration > 0.0)
+                position = qMin(position, m_playback.duration);
+        }
+        updateUI(m_engine->frameInfo(position));
         return;
     }
 
@@ -554,6 +818,8 @@ void VCLiveMusic::updateUI(const LiveMusic::FrameInfo &info)
         return;
     m_lastUIUpdate = now;
 
+    Theme *theme = Theme::instance();
+
     QString title = m_playback.title;
     if (title.isEmpty())
         title = m_song.title;
@@ -572,24 +838,29 @@ void VCLiveMusic::updateUI(const LiveMusic::FrameInfo &info)
             song = m_liveEnabled ? tr("Waiting for SongRequest...") : tr("Live music show off");
     }
     else
-        song = artist.isEmpty() ? title : QString("%1 — %2").arg(title, artist);
+        song = title;
     m_songLabel->setText(m_songLabel->fontMetrics().elidedText(
                              song, Qt::ElideRight, qMax(40, m_songLabel->width() - 4)));
-    m_songLabel->setToolTip(song);
+    m_songLabel->setToolTip(artist.isEmpty() ? song : QString("%1 — %2").arg(title, artist));
 
     const double bpm = (m_song.bpm > 20.0) ? m_song.bpm : info.bpm;
-    QString infoText = tr("%1 BPM  •  %2  •  %3")
+    QString infoText;
+    if (artist.isEmpty() == false)
+        infoText = artist + QString("  •  ");
+    infoText += tr("%1 BPM  •  %2  •  %3")
             .arg(bpm > 0 ? QString::number(bpm, 'f', 1) : QString("--"))
             .arg(LiveMusic::sectionName(info.section))
             .arg(LiveMusic::styleName(info.style));
     if (info.drop > 0.1)
         infoText += tr("  •  DROP");
-    m_infoLabel->setText(infoText);
+    m_infoLabel->setText(m_infoLabel->fontMetrics().elidedText(
+                             infoText, Qt::ElideRight, qMax(40, m_infoLabel->width() - 2)));
 
     VCLiveMusicPreset *preset = currentPreset();
-    m_sceneLabel->setText(tr("Preset: %1   Scene: %2")
-            .arg(preset != NULL ? preset->m_name : tr("none"))
+    m_sceneLabel->setText(QString("%1  •  %2")
+            .arg(preset != NULL ? preset->m_name : tr("no preset"))
             .arg(m_playback.playing ? LiveMusic::sceneName(info.scene) : tr("idle")));
+    m_sceneLabel->setToolTip(m_sceneLabel->text());
 
     const double duration = m_playback.duration > 0.0 ? m_playback.duration : m_song.duration;
     const double position = qBound(0.0, info.position, duration > 0.0 ? duration : info.position);
@@ -602,9 +873,27 @@ void VCLiveMusic::updateUI(const LiveMusic::FrameInfo &info)
     else
         m_progressBar->setValue(0);
 
-    m_enableButton->blockSignals(true);
-    m_enableButton->setChecked(m_liveEnabled);
-    m_enableButton->blockSignals(false);
+    m_enableSwitch->blockSignals(true);
+    m_enableSwitch->setChecked(m_liveEnabled);
+    m_enableSwitch->blockSignals(false);
+
+    m_liveLabel->setStyleSheet(QString("color: %1;").arg(
+            (m_liveEnabled ? theme->accent() : theme->color(Theme::TextDim)).name()));
+
+    m_playButton->setIcon(AppIcons::icon(m_playback.playing ? "pause" : "play", 17));
+    m_playButton->setToolTip(m_playback.playing ? tr("Pause") : tr("Play"));
+
+    const double volume = qBound(0.0, m_playback.volume, 1.0);
+    m_volumeButton->setIcon(AppIcons::icon(volume > 0.01 ? "volume-2" : "volume-x", 16));
+    if (m_volumeSlider->isSliderDown() == false)
+    {
+        m_syncingControls = true;
+        m_volumeSlider->setValue(int(volume * 100.0 + 0.5));
+        m_syncingControls = false;
+    }
+    m_pendingVolume = int(volume * 100.0 + 0.5);
+
+    updatePlaybackControls();
 
     for (QPushButton *button : m_presetButtons.keys())
     {
@@ -616,6 +905,61 @@ void VCLiveMusic::updateUI(const LiveMusic::FrameInfo &info)
         m_infoLabel->setToolTip(tr("Configure SongRequest in the Inputs/Outputs toolbar first."));
     else
         m_infoLabel->setToolTip(QString());
+}
+
+/*********************************************************************
+ * Playback controls
+ *********************************************************************/
+
+void VCLiveMusic::slotPrevClicked()
+{
+    if (m_client != NULL)
+        m_client->previous();
+}
+
+void VCLiveMusic::slotPlayClicked()
+{
+    if (m_client != NULL)
+        m_client->playPause();
+}
+
+void VCLiveMusic::slotNextClicked()
+{
+    if (m_client != NULL)
+        m_client->next();
+}
+
+void VCLiveMusic::slotVolumeButtonClicked()
+{
+    if (m_client == NULL)
+        return;
+    if (m_playback.volume > 0.01)
+    {
+        m_lastVolumeBeforeMute = m_playback.volume;
+        m_client->setVolume(0.0);
+    }
+    else
+    {
+        m_client->setVolume(m_lastVolumeBeforeMute > 0.01 ? m_lastVolumeBeforeMute : 1.0);
+    }
+}
+
+void VCLiveMusic::slotVolumeSliderChanged(int value)
+{
+    if (m_syncingControls)
+        return;
+    m_pendingVolume = value;
+    m_volumeDebounce->start();
+}
+
+void VCLiveMusic::slotVolumeDebounce()
+{
+    if (m_client == NULL)
+        return;
+    const double volume = qBound(0.0, m_pendingVolume / 100.0, 1.0);
+    if (volume > 0.01)
+        m_lastVolumeBeforeMute = volume;
+    m_client->setVolume(volume);
 }
 
 /*********************************************************************
@@ -713,39 +1057,31 @@ void VCLiveMusic::slotPresetClicked()
 
 void VCLiveMusic::paintEvent(QPaintEvent *e)
 {
-    VCWidget::paintEvent(e);
+    Theme *theme = Theme::instance();
 
     QPainter painter(this);
     painter.setRenderHint(QPainter::Antialiasing, true);
 
-    const int accentHeight = 4;
-    QColor accent = palette().color(QPalette::Highlight);
-    if (m_liveEnabled)
-    {
-        if (m_lastInfo.drop > 0.1)
-            accent = QColor(255, 240, 255);
-        else
-        {
-            const double hue = std::fmod(m_lastInfo.position * 30.0
-                                         + m_lastInfo.energy * 220.0, 360.0);
-            accent = QColor::fromHsv(int(hue), 220, 255);
-        }
-    }
-    else if (m_playback.playing)
-    {
-        accent = QColor(90, 90, 90);
-    }
-
-    painter.fillRect(QRect(0, 0, width(), accentHeight), accent);
+    const QRectF bounds = QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5);
+    const int radius = qMax(4, theme->radius());
+    painter.setPen(QPen(m_liveEnabled ? theme->accent() : theme->color(Theme::Border),
+                        m_liveEnabled ? 1.2 : 1.0));
+    painter.setBrush(theme->color(Theme::SurfaceRaised));
+    painter.drawRoundedRect(bounds, radius, radius);
 
     if (m_liveEnabled)
     {
         const double pulse = 1.0 - qBound(0.0, m_lastInfo.beatPhase, 1.0);
-        const int alpha = int(40 + pulse * 90.0);
-        QColor glow = accent;
-        glow.setAlpha(alpha);
-        painter.fillRect(QRect(0, accentHeight, width(), height() - accentHeight), glow);
+        QColor glow = theme->accent();
+        glow.setAlpha(int(16 + pulse * 26.0));
+        painter.setPen(Qt::NoPen);
+        painter.setBrush(glow);
+        painter.drawRoundedRect(bounds.adjusted(1, 1, -1, -1),
+                                qMax(1, radius - 1), qMax(1, radius - 1));
     }
+    painter.end();
+
+    VCWidget::paintEvent(e);
 }
 
 /*********************************************************************
