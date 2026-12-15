@@ -15,6 +15,7 @@
 #include <QFrame>
 #include <QShowEvent>
 #include <QCloseEvent>
+#include <QCoreApplication>
 
 #include "tutorial3dpanel.h"
 #include "tutorialcontent.h"
@@ -228,7 +229,16 @@ void Tutorial3DPanel::showEvent(QShowEvent *event)
 void Tutorial3DPanel::closeEvent(QCloseEvent *event)
 {
     /* The tutorial window must stay available while the lesson is running.
-     * The manager hides it when the chapter is paused or finished. */
+     * The manager hides it when the chapter is paused or finished. When the
+     * main application window is already closing, let the popout close too
+     * instead of keeping the process alive. */
+    QWidget *host = parentWidget();
+    if (host == NULL || host->isVisible() == false
+        || QCoreApplication::closingDown() == true)
+    {
+        event->accept();
+        return;
+    }
     event->ignore();
 }
 

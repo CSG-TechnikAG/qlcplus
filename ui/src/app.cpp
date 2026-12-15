@@ -612,6 +612,11 @@ void App::closeEvent(QCloseEvent* e)
         if (saveModifiedDoc(tr("Close"), tr("Do you wish to save the current workspace " \
                                             "before closing the application?")) == true)
         {
+            /* Tear down floating tutorial windows (overlay and the 3D view)
+             * before the main window closes, otherwise the 3D popout keeps
+             * the application alive and ignores its own close requests. */
+            if (m_tutorialManager != NULL)
+                m_tutorialManager->stopTutorial();
             e->accept();
         }
         else
@@ -633,6 +638,8 @@ void App::closeEvent(QCloseEvent* e)
             }
         }
 
+        if (m_tutorialManager != NULL)
+            m_tutorialManager->stopTutorial();
         e->accept();
     }
 }
