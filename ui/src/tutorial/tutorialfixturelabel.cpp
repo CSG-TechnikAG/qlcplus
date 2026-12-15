@@ -214,8 +214,8 @@ void TutorialFixtureModelLabel::paintEvent(QPaintEvent *event)
     }
 
     const bool german = TutorialContent::isGermanLanguage();
-    const int left = int(card.left()) + 20;
-    const int right = int(card.right()) - 16;
+    const int left = m_embedded ? 25 : int(card.left()) + 20;
+    const int right = m_embedded ? width() - 24 : int(card.right()) - 16;
 
     QFont captionFont = font();
     captionFont.setPixelSize(11);
@@ -360,26 +360,87 @@ void TutorialFixtureCard::paintEvent(QPaintEvent *event)
     QPainter painter(this);
     painter.setRenderHint(QPainter::Antialiasing, true);
 
-    const QRectF card = QRectF(rect()).adjusted(1, 1, -1, -1);
+    const QColor background = theme->color(Theme::SurfaceRaised);
     const QColor accent = theme->accent();
     const QColor border = m_valid ? theme->color(Theme::Success) : accent;
 
-    QPainterPath path;
-    path.addRoundedRect(card, 10, 10);
-    painter.fillPath(path, theme->color(Theme::SurfaceRaised));
-    painter.setPen(QPen(border, 2));
-    painter.drawPath(path);
-
-    painter.save();
-    painter.setClipPath(path);
-    painter.fillRect(QRectF(card.left(), card.top(), 8, card.height()), accent);
-    painter.restore();
+    const qreal labelTop = m_showModel ? 1.0 + FIXTURE_MODEL_HEIGHT : 1.0;
+    const QRectF labelCard(1.0, labelTop, width() - 2.0, FIXTURE_LABEL_HEIGHT);
 
     if (m_showModel && m_showLabel)
     {
-        const int dividerY = int(card.top()) + FIXTURE_MODEL_HEIGHT;
-        painter.setPen(QPen(theme->color(Theme::Border), 1));
-        painter.drawLine(int(card.left()) + 20, dividerY,
-                         int(card.right()) - 16, dividerY);
+        /* Brand/model tab sits above the label's top border, attached to it
+         * like an extension. The label itself keeps its full rounded border. */
+        const QRectF tabRect(13.0, 1.0, width() - 26.0, FIXTURE_MODEL_HEIGHT);
+        const qreal radius = 8.0;
+
+        QPainterPath tabShape;
+        tabShape.moveTo(tabRect.left(), tabRect.bottom());
+        tabShape.lineTo(tabRect.left(), tabRect.top() + radius);
+        tabShape.quadTo(tabRect.left(), tabRect.top(),
+                        tabRect.left() + radius, tabRect.top());
+        tabShape.lineTo(tabRect.right() - radius, tabRect.top());
+        tabShape.quadTo(tabRect.right(), tabRect.top(),
+                        tabRect.right(), tabRect.top() + radius);
+        tabShape.lineTo(tabRect.right(), tabRect.bottom());
+        tabShape.closeSubpath();
+        painter.fillPath(tabShape, background);
+
+        painter.save();
+        painter.setClipPath(tabShape);
+        painter.fillRect(QRectF(tabRect.left(), tabRect.top(), 4.0, tabRect.height()), accent);
+        painter.restore();
+
+        QPainterPath labelPath;
+        labelPath.addRoundedRect(labelCard, 10, 10);
+        painter.fillPath(labelPath, background);
+        painter.setPen(QPen(border, 2));
+        painter.setBrush(Qt::NoBrush);
+        painter.drawPath(labelPath);
+
+        painter.save();
+        painter.setClipPath(labelPath);
+        painter.fillRect(QRectF(labelCard.left(), labelCard.top(), 8.0, labelCard.height()), accent);
+        painter.restore();
+
+        QPainterPath tabBorder;
+        tabBorder.moveTo(tabRect.left(), tabRect.bottom());
+        tabBorder.lineTo(tabRect.left(), tabRect.top() + radius);
+        tabBorder.quadTo(tabRect.left(), tabRect.top(),
+                         tabRect.left() + radius, tabRect.top());
+        tabBorder.lineTo(tabRect.right() - radius, tabRect.top());
+        tabBorder.quadTo(tabRect.right(), tabRect.top(),
+                         tabRect.right(), tabRect.top() + radius);
+        tabBorder.lineTo(tabRect.right(), tabRect.bottom());
+        painter.setPen(QPen(border, 2));
+        painter.setBrush(Qt::NoBrush);
+        painter.drawPath(tabBorder);
+        return;
+    }
+
+    QPainterPath path;
+    if (m_showModel)
+    {
+        const QRectF modelCard = QRectF(rect()).adjusted(1, 1, -1, -1);
+        path.addRoundedRect(modelCard, 10, 10);
+        painter.fillPath(path, background);
+        painter.setPen(QPen(border, 2));
+        painter.drawPath(path);
+        painter.save();
+        painter.setClipPath(path);
+        painter.fillRect(QRectF(modelCard.left(), modelCard.top(), 8.0, modelCard.height()), accent);
+        painter.restore();
+    }
+    else if (m_showLabel)
+    {
+        const QRectF card = QRectF(rect()).adjusted(1, 1, -1, -1);
+        path.addRoundedRect(card, 10, 10);
+        painter.fillPath(path, background);
+        painter.setPen(QPen(border, 2));
+        painter.drawPath(path);
+        painter.save();
+        painter.setClipPath(path);
+        painter.fillRect(QRectF(card.left(), card.top(), 8.0, card.height()), accent);
+        painter.restore();
     }
 }

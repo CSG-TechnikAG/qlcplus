@@ -179,12 +179,16 @@ void Tutorial_Test::chapterContent()
             QCOMPARE(step.target, QString("movingHeadMoveChannels"));
     }
 
-    /* Steps that change the saved project must not be skippable. */
+    /* Every non-completion step can be skipped; the manager auto-applies
+     * the step effect (fixtures, scenes, buttons, modes, desk state...). */
     for (const Step &step : chapter.steps)
     {
         if (step.id == "add-dimmer" || step.id == "add-led"
             || step.id == "add-movinghead" || step.id == "add-more-lamps")
-            QVERIFY2(step.skippable == false, qPrintable("Step must not be skippable: " + step.id));
+        {
+            QVERIFY2(step.skippable == true,
+                     qPrintable("Step should be skippable with auto-applied effect: " + step.id));
+        }
     }
 
     const Chapter &chapter2 = chapters.at(1);

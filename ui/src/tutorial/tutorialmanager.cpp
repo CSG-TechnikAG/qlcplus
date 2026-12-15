@@ -17,6 +17,7 @@
 #include <QFile>
 #include <QTimer>
 #include <QToolBar>
+#include <QSignalBlocker>
 #include <QDebug>
 #include <QRandomGenerator>
 
@@ -3959,6 +3960,166 @@ void TutorialManager::slotBackRequested()
     enterStep();
 }
 
+void TutorialManager::applySkippedStepEffect(Step *step)
+{
+    if (step == NULL || m_doc == NULL)
+        return;
+
+    const FixtureKind kind = fixtureKindFromId(step->params.value("kind").toString());
+    SimpleDesk *desk = SimpleDesk::instance();
+
+    auto setChannel = [desk](Fixture *fixture, int channel, int value)
+    {
+        if (desk == NULL || fixture == NULL || channel < 0)
+            return;
+        value = qBound(0, value, 255);
+        const quint32 address = fixture->universeAddress() + quint32(channel);
+        desk->setAbsoluteChannelValue(address, uchar(value));
+        if (ConsoleChannel *control = desk->channelControl(fixture->id(), quint32(channel)))
+        {
+            QSignalBlocker blocker(control);
+            control->setValue(uchar(value));
+        }
+    };
+
+    switch (step->validator)
+    {
+    case Validator::ModeOperate:
+        if (m_doc->mode() != Doc::Operate)
+            m_doc->setMode(Doc::Operate);
+        break;
+
+    case Validator::ModeDesign:
+        if (m_doc->mode() != Doc::Design)
+            m_doc->setMode(Doc::Design);
+        break;
+
+    case Validator::ModeOperateThenDesign:
+        m_operateVisited = true;
+        if (m_doc->mode() != Doc::Design)
+            m_doc->setMode(Doc::Design);
+        break;
+
+    case Validator::SimpleDeskAbove:
+    case Validator::SimpleDeskChanged:
+    case Validator::SimpleDeskEquals:
+    case Validator::SimpleDeskReset:
+    {
+        Fixture *fixture = trackedFixture(kind);
+        if (desk == NULL || fixture == NULL)
+            break;
+
+        const int channel = channelIndexForRole(
+            fixture, step->params.value("channel", "intensity").toString());
+        if (channel < 0)
+            break;
+
+        if (step->validator == Validator::SimpleDeskReset)
+        {
+            const quint32 address = fixture->universeAddress() + quint32(channel);
+            desk->resetChannel(address);
+            if (ConsoleChannel *control = desk->channelControl(fixture->id(), quint32(channel)))
+            {
+                QSignalBlocker blocker(control);
+                control->setValue(0);
+            }
+        }
+        else
+        {
+            int value = 255;
+            if (step->validator == Validator::SimpleDeskEquals)
+            {
+                value = step->params.value("value", 0).toInt();
+            }
+            else if (step->validator == Validator::SimpleDeskChanged)
+            {
+                const int start = m_stepStartValues.value(step->id, -1);
+                value = (start == 255) ? 128 : 255;
+                if (value == start)
+                    value = 127;
+            }
+            setChannel(fixture, channel, value);
+        }
+        break;
+    }
+
+    case Validator::GroupedView:
+        if (desk != NULL)
+            desk->setGroupedView(true);
+        break;
+
+    case Validator::LedColours:
+    {
+        Fixture *led = trackedFixture(FixtureKind::LED);
+        if (desk == NULL || led == NULL)
+            break;
+        const QStringList roles = QStringList() << QStringLiteral("intensity")
+                                                << QStringLiteral("red")
+                                                << QStringLiteral("green")
+                                                << QStringLiteral("blue");
+        const int values[] = { 255, 255, 0, 0 };
+        for (int i = 0; i < roles.count(); ++i)
+            setChannel(led, channelIndexForRole(led, roles.at(i)), values[i]);
+        break;
+    }
+
+    case Validator::MovingHeadMoves:
+    {
+        Fixture *head = trackedFixture(FixtureKind::MovingHead);
+        if (desk == NULL || head == NULL)
+            break;
+        const QPair<int, int> channels = TutorialUtils::panTiltChannels(head);
+        setChannel(head, channels.first, 255);
+        setChannel(head, channels.second, 255);
+        break;
+    }
+
+    case Validator::AllChannelsReset:
+    {
+        if (desk == NULL)
+            break;
+        for (Fixture *fixture : m_doc->fixtures())
+        {
+            for (quint32 ch = 0; ch < fixture->channels(); ++ch)
+            {
+                const quint32 address = fixture->universeAddress() + ch;
+                desk->resetChannel(address);
+                if (ConsoleChannel *control = desk->channelControl(fixture->id(), ch))
+                {
+                    QSignalBlocker blocker(control);
+                    control->setValue(0);
+                }
+            }
+        }
+        break;
+    }
+
+    case Validator::ProjectSaved:
+        m_projectSaved = true;
+        saveTutorialWorkspace(true);
+        break;
+
+    case Validator::VCPlayback:
+    case Validator::VCControlTested:
+    case Validator::ComboPlayback:
+        if (m_doc->masterTimer() != NULL)
+            m_doc->masterTimer()->stopAllFunctions();
+        if (m_doc->inputOutputMap() != NULL
+            && m_doc->inputOutputMap()->blackout() == true)
+        {
+            m_doc->inputOutputMap()->setBlackout(false);
+        }
+        break;
+
+    case Validator::CameraMoved:
+        m_cameraMoved = true;
+        break;
+
+    default:
+        break;
+    }
+}
+
 void TutorialManager::slotSkipRequested()
 {
     Step *step = currentStep();
@@ -3966,6 +4127,13 @@ void TutorialManager::slotSkipRequested()
         return;
 
     markCurrentStepCompleted();
+
+    /* Apply the skipped step's effect immediately using the same state
+     * repair logic that is used when jumping to a later step in the start
+     * dialog. This keeps fixtures, scenes, buttons, modes and desk state in
+     * sync without making the user perform the skipped task manually. */
+    applySkippedStepEffect(step);
+    ensureTutorialState();
 
     Tutorial::Chapter &chapter = m_chapters[m_chapterIndex];
     if (m_stepIndex + 1 >= chapter.steps.count())

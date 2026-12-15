@@ -119,6 +119,10 @@ public:
     /** Returns true when the Simple Desk is showing one console per fixture */
     bool isGroupedView() const;
 
+    /** Switch between the flat 512-channel view and the grouped fixture view.
+     *  Used when the tutorial auto-applies a skipped grouping step. */
+    void setGroupedView(bool grouped);
+
     /** Widgets and values used by the interactive tutorial */
     QWidget *viewModeButtonWidget() const;
     QWidget *resetUniverseButtonWidget() const;

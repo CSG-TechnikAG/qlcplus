@@ -286,7 +286,6 @@ QList<Step> chapter1Steps()
     step.params.insert("kind", "dimmer");
     step.enter = EnterAction::SwitchPage;
     step.enterParams.insert("page", "FixtureManager");
-    step.skippable = false;
     steps.append(step);
 
     step = makeStep("dimmer-added",
@@ -442,7 +441,6 @@ QList<Step> chapter1Steps()
     step.params.insert("kind", "led");
     step.enter = EnterAction::SwitchPage;
     step.enterParams.insert("page", "FixtureManager");
-    step.skippable = false;
     steps.append(step);
 
     step = makeStep("led-added",
@@ -591,7 +589,6 @@ QList<Step> chapter1Steps()
     step.params.insert("kind", "movingHead");
     step.enter = EnterAction::SwitchPage;
     step.enterParams.insert("page", "FixtureManager");
-    step.skippable = false;
     steps.append(step);
 
     step = makeStep("movinghead-added",
@@ -731,7 +728,6 @@ QList<Step> chapter1Steps()
     step.action = EnterAction::AddExampleFixtures;
     step.enter = EnterAction::SwitchPage;
     step.enterParams.insert("page", "FixtureManager");
-    step.skippable = false;
     steps.append(step);
 
     step = makeStep("save-project",

@@ -581,6 +581,15 @@ bool SimpleDesk::isGroupedView() const
     return m_viewModeButton != NULL && m_viewModeButton->isChecked();
 }
 
+void SimpleDesk::setGroupedView(bool grouped)
+{
+    if (m_viewModeButton == NULL || m_viewModeButton->isChecked() == grouped)
+        return;
+
+    m_viewModeButton->setChecked(grouped);
+    slotViewModeClicked(grouped);
+}
+
 QWidget *SimpleDesk::viewModeButtonWidget() const
 {
     return m_viewModeButton;

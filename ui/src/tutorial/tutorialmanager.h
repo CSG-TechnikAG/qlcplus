@@ -120,6 +120,7 @@ private:
     void saveProgress();
     void enterStep();
     void advanceStep();
+    void applySkippedStepEffect(Tutorial::Step *step);
     void evaluateStep();
     void updateOverlay(bool force = false);
     void markCurrentStepCompleted();
