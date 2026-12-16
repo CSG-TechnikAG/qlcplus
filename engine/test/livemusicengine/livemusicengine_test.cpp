@@ -1966,6 +1966,367 @@ void LiveMusicEngine_Test::nerveWhiteBarAccents()
     }
 }
 
+void LiveMusicEngine_Test::calmBalladAndQuietParts()
+{
+    Fixture *par = addFixture("Showtec", "Compact Par 18 MKII", "6 Channel", 0);
+    QVERIFY(par != NULL);
+
+    LiveMusic::LiveMusicEngine engine(m_doc);
+    LiveMusic::FixtureConfig config;
+    config.fixtureId = par->id();
+    config.allChannels = true;
+    engine.setFixtures(QList<LiveMusic::FixtureConfig>() << config);
+    LiveMusic::ShowSettings settings;
+    settings.style = LiveMusic::StyleAuto;
+    settings.colorMode = LiveMusic::ColorRainbow;
+    settings.energy = 100;
+    settings.changeBars = 4;
+    settings.allowColor = true;
+    settings.allowStrobe = true;
+    engine.setSettings(settings);
+
+    // A gentle ballad whose genre tag points at Rock rather than Acoustic.
+    // The audio analysis shows little low-end/kick energy and low transient
+    // novelty, which must still be recognised as a calm song.
+    LiveMusic::Song ballad;
+    ballad.id = "sound-of-silence-ballad";
+    ballad.title = "The Sound of Silence";
+    ballad.artist = "Simon & Garfunkel";
+    ballad.genre = "Folk Rock";
+    ballad.duration = 120.0;
+    ballad.bpm = 106.0;
+    ballad.beatOffset = 0.0;
+    ballad.loudness = -18.0;
+    ballad.dynamicRange = 9.0;
+    ballad.lowConfidence = false;
+    ballad.bpmConfidence = 0.65;
+    LiveMusic::Part intro; intro.start = 0.0; intro.end = 8.0;
+    intro.type = "intro"; intro.label = "Intro";
+    LiveMusic::Part verse1; verse1.start = 8.0; verse1.end = 40.0;
+    verse1.type = "verse"; verse1.label = "Verse 1";
+    LiveMusic::Part chorus; chorus.start = 40.0; chorus.end = 72.0;
+    chorus.type = "chorus"; chorus.label = "Chorus";
+    LiveMusic::Part verse2; verse2.start = 72.0; verse2.end = 104.0;
+    verse2.type = "verse"; verse2.label = "Verse 2";
+    LiveMusic::Part outro; outro.start = 104.0; outro.end = 120.0;
+    outro.type = "outro"; outro.label = "Outro";
+    ballad.parts << intro << verse1 << chorus << verse2 << outro;
+    for (double t = 0.0; t <= 120.0; t += 1.0)
+    {
+        LiveMusic::TimelinePoint p;
+        p.time = t;
+        p.rmsDb = -22.0;
+        p.low = 0.14;
+        p.mid = 0.34;
+        p.high = 0.30;
+        p.novelty = 0.14;
+        ballad.timeline.append(p);
+    }
+
+    LiveMusic::Playback playback = makePlayback();
+    playback.duration = ballad.duration;
+    engine.setSong(ballad);
+    engine.setPlayback(playback);
+
+    const QSet<int> calmScenes = {
+        int(LiveMusic::SceneAmbientGlow), int(LiveMusic::SceneColorFade),
+        int(LiveMusic::SceneSoftChase), int(LiveMusic::SceneMoonlight),
+        int(LiveMusic::SceneSunrise), int(LiveMusic::SceneDrift),
+        int(LiveMusic::SceneRoomWash), int(LiveMusic::SceneBreathe),
+        int(LiveMusic::SceneSmokeBreak), int(LiveMusic::SceneTwinkle),
+        int(LiveMusic::SceneFireflies)
+    };
+    const QSet<int> fadeWaveScenes = {
+        int(LiveMusic::SceneAmbientGlow), int(LiveMusic::SceneColorFade),
+        int(LiveMusic::SceneSoftChase), int(LiveMusic::SceneMoonlight),
+        int(LiveMusic::SceneSunrise), int(LiveMusic::SceneDrift),
+        int(LiveMusic::SceneRoomWash), int(LiveMusic::SceneBreathe)
+    };
+    const QSet<int> flashyScenes = {
+        int(LiveMusic::SceneStrobeDrop), int(LiveMusic::SceneWhiteOut),
+        int(LiveMusic::SceneStrobeChase), int(LiveMusic::SceneSparkle),
+        int(LiveMusic::SceneBlink), int(LiveMusic::SceneBallyhoo),
+        int(LiveMusic::ScenePrismRush), int(LiveMusic::SceneGoboSpin),
+        int(LiveMusic::ScenePinwheel), int(LiveMusic::SceneChecker),
+        int(LiveMusic::SceneAlternating), int(LiveMusic::SceneHeartbeat),
+        int(LiveMusic::SceneLeftRightBeats)
+    };
+
+    int total = 0;
+    int calmCount = 0;
+    int fadeWaveCount = 0;
+    int flashyCount = 0;
+    QSet<int> seenScenes;
+    QSet<int> seenFadeWaveScenes;
+    for (double pos = 0.5; pos < ballad.duration - 0.5; pos += 0.43)
+    {
+        const LiveMusic::FrameInfo fi = engine.frameInfo(pos);
+        seenScenes.insert(fi.scene);
+        total++;
+        if (calmScenes.contains(fi.scene))
+            calmCount++;
+        if (fadeWaveScenes.contains(fi.scene))
+        {
+            fadeWaveCount++;
+            seenFadeWaveScenes.insert(fi.scene);
+        }
+        if (flashyScenes.contains(fi.scene))
+            flashyCount++;
+    }
+    QVERIFY(total > 100);
+    QVERIFY2(calmCount * 4 >= total * 3,
+             qPrintable(QString("ballad calm=%1 total=%2").arg(calmCount).arg(total)));
+    QVERIFY2(fadeWaveCount * 5 >= total * 3,
+             qPrintable(QString("ballad fade/wave=%1 total=%2")
+                        .arg(fadeWaveCount).arg(total)));
+    QVERIFY2(seenFadeWaveScenes.size() >= 2,
+             qPrintable(QString("ballad fade/wave scene variety=%1")
+                        .arg(seenFadeWaveScenes.size())));
+    QVERIFY2(flashyCount * 12 < total,
+             qPrintable(QString("ballad flashy=%1 total=%2")
+                        .arg(flashyCount).arg(total)));
+
+    // Even on calm scenes the slow fade/wave motion must not be overridden
+    // by a strong beat pulse: on-beat vs late-beat brightness stays gentle.
+    int swingSamples = 0;
+    double swingSum = 0.0;
+    for (double pos = 8.5; pos < 100.0 && swingSamples < 80; pos += 0.25)
+    {
+        const LiveMusic::FrameInfo fi = engine.frameInfo(pos);
+        if (fadeWaveScenes.contains(fi.scene) == false)
+            continue;
+        const double beatDur = 60.0 / qMax(20.0, fi.bpm);
+        const double beatStart = pos - fi.beatPhase * beatDur;
+        const double onPos = beatStart + 0.015;
+        const double offPos = beatStart + 0.82 * beatDur;
+        const LiveMusic::FrameInfo onInfo = engine.frameInfo(onPos);
+        const LiveMusic::FrameInfo offInfo = engine.frameInfo(offPos);
+        if (onInfo.sceneStart != offInfo.sceneStart)
+            continue;
+        const int onLevel = int(engine.render(onPos).value(
+                QPair<quint32, quint32>(par->id(), 0)));
+        const int offLevel = int(engine.render(offPos).value(
+                QPair<quint32, quint32>(par->id(), 0)));
+        const int peak = qMax(onLevel, offLevel);
+        if (peak < 8)
+            continue;
+        swingSum += qAbs(onLevel - offLevel) / double(peak);
+        swingSamples++;
+    }
+    QVERIFY(swingSamples >= 10);
+    const double averageSwing = swingSum / double(swingSamples);
+    QVERIFY2(averageSwing < 0.30,
+             qPrintable(QString("calm beat swing=%1 samples=%2")
+                        .arg(averageSwing).arg(swingSamples)));
+
+    // Quiet verse inside an otherwise energetic song should also switch to
+    // calm fade/wave looks instead of keeping the loud chorus's beat effects.
+    LiveMusic::Song mixed;
+    mixed.id = "quiet-verse-mixed";
+    mixed.title = "Quiet Verse Insert";
+    mixed.artist = "Test";
+    mixed.genre = "EDM";
+    mixed.duration = 80.0;
+    mixed.bpm = 124.0;
+    mixed.beatOffset = 0.0;
+    mixed.loudness = -10.0;
+    mixed.dynamicRange = 6.0;
+    mixed.lowConfidence = false;
+    mixed.bpmConfidence = 0.75;
+    LiveMusic::Part quietPart;
+    quietPart.start = 0.0; quietPart.end = 40.0;
+    quietPart.type = "verse"; quietPart.label = "Quiet Verse";
+    LiveMusic::Part loudPart;
+    loudPart.start = 40.0; loudPart.end = 80.0;
+    loudPart.type = "chorus"; loudPart.label = "Loud Chorus";
+    mixed.parts << quietPart << loudPart;
+    for (double t = 0.0; t <= 80.0; t += 1.0)
+    {
+        LiveMusic::TimelinePoint p;
+        p.time = t;
+        const bool quiet = t < 40.0;
+        p.rmsDb = quiet ? -24.0 : -9.0;
+        p.low = quiet ? 0.10 : 0.78;
+        p.mid = quiet ? 0.26 : 0.55;
+        p.high = quiet ? 0.22 : 0.50;
+        p.novelty = quiet ? 0.08 : 0.72;
+        mixed.timeline.append(p);
+    }
+    playback.duration = mixed.duration;
+    engine.setSong(mixed);
+    engine.setPlayback(playback);
+
+    int quietTotal = 0, quietCalm = 0;
+    for (double pos = 4.0; pos < 36.0; pos += 0.37)
+    {
+        const LiveMusic::FrameInfo fi = engine.frameInfo(pos);
+        quietTotal++;
+        if (calmScenes.contains(fi.scene))
+            quietCalm++;
+    }
+    QVERIFY2(quietCalm * 5 >= quietTotal * 4,
+             qPrintable(QString("quiet verse calm=%1 total=%2")
+                        .arg(quietCalm).arg(quietTotal)));
+
+    int loudTotal = 0, loudCalm = 0;
+    for (double pos = 44.0; pos < 76.0; pos += 0.37)
+    {
+        const LiveMusic::FrameInfo fi = engine.frameInfo(pos);
+        loudTotal++;
+        if (calmScenes.contains(fi.scene))
+            loudCalm++;
+    }
+    QVERIFY2(loudCalm * 4 < loudTotal,
+             qPrintable(QString("loud chorus calm=%1 total=%2")
+                        .arg(loudCalm).arg(loudTotal)));
+}
+
+void LiveMusicEngine_Test::strongBeatLeftRightVariation()
+{
+    Fixture *left = addFixture("Showtec", "Compact Par 18 MKII", "6 Channel", 0);
+    Fixture *right = addFixture("Showtec", "Compact Par 18 MKII", "6 Channel", 6);
+    QVERIFY(left != NULL);
+    QVERIFY(right != NULL);
+    m_doc->monitorProperties()->setFixturePosition(
+                left->id(), 0, 0, QVector3D(1000.0f, 2000.0f, 0.0f));
+    m_doc->monitorProperties()->setFixturePosition(
+                right->id(), 0, 0, QVector3D(5000.0f, 2000.0f, 0.0f));
+
+    LiveMusic::LiveMusicEngine engine(m_doc);
+    LiveMusic::FixtureConfig c1;
+    c1.fixtureId = left->id();
+    c1.allChannels = true;
+    LiveMusic::FixtureConfig c2;
+    c2.fixtureId = right->id();
+    c2.allChannels = true;
+    engine.setFixtures(QList<LiveMusic::FixtureConfig>() << c1 << c2);
+    LiveMusic::ShowSettings settings;
+    settings.style = LiveMusic::StyleEDM;
+    settings.colorMode = LiveMusic::ColorRainbow;
+    settings.energy = 100;
+    settings.changeBars = 1;
+    settings.allowColor = true;
+    settings.allowStrobe = false;
+    engine.setSettings(settings);
+
+    bool foundSong = false;
+    int startBeat = -1;
+    for (int seed = 0; seed < 40 && foundSong == false; seed++)
+    {
+        LiveMusic::Song song;
+        song.id = QString("strong-beat-%1").arg(seed);
+        song.title = QString("Strong Beat Anthem %1").arg(seed);
+        song.artist = "Test";
+        song.genre = "EDM";
+        song.duration = 60.0;
+        song.bpm = 120.0;
+        song.beatOffset = 0.0;
+        song.loudness = -8.0;
+        song.dynamicRange = 5.0;
+        song.lowConfidence = false;
+        song.bpmConfidence = 0.85;
+        LiveMusic::Part verse;
+        verse.start = 0.0; verse.end = 16.0;
+        verse.type = "verse"; verse.label = "Verse 1";
+        LiveMusic::Part chorus;
+        chorus.start = 16.0; chorus.end = 60.0;
+        chorus.type = "chorus"; chorus.label = "Chorus 1";
+        song.parts << verse << chorus;
+        for (double t = 0.0; t <= 60.0; t += 1.0)
+        {
+            LiveMusic::TimelinePoint p;
+            p.time = t;
+            p.rmsDb = -9.0;
+            p.low = 0.78;
+            p.mid = 0.55;
+            p.high = 0.50;
+            p.novelty = 0.72;
+            song.timeline.append(p);
+        }
+        LiveMusic::Playback playback = makePlayback();
+        playback.duration = song.duration;
+        engine.setSong(song);
+        engine.setPlayback(playback);
+
+        for (int b = 8; b < 112 && startBeat < 0 && foundSong == false; b++)
+        {
+            bool fourInRow = true;
+            for (int k = 0; k < 4; k++)
+            {
+                const LiveMusic::FrameInfo fi =
+                        engine.frameInfo((b + k) * 0.5 + 0.01);
+                if (fi.scene != int(LiveMusic::SceneLeftRightBeats))
+                {
+                    fourInRow = false;
+                    break;
+                }
+            }
+            if (fourInRow)
+            {
+                startBeat = b;
+                foundSong = true;
+            }
+        }
+    }
+    QVERIFY2(foundSong, "strong beat did not select the left/right beat scene");
+
+    // 120 BPM -> 0.5 s per beat. Across four beats the active side must go
+    // left, right, left, right while the inactive side briefly blacks out.
+    const double beatDur = 0.5;
+    for (int k = 0; k < 4; k++)
+    {
+        const double beatTime = (startBeat + k) * beatDur;
+        const double early = beatTime + 0.015;
+        const double late = beatTime + 0.36;
+        const LiveMusic::FrameInfo earlyInfo = engine.frameInfo(early);
+        QCOMPARE(earlyInfo.scene, int(LiveMusic::SceneLeftRightBeats));
+        const QMap<QPair<quint32, quint32>, uchar> earlyFrame =
+                engine.render(early);
+        const QMap<QPair<quint32, quint32>, uchar> lateFrame =
+                engine.render(late);
+        const int leftEarly = int(earlyFrame.value(
+                QPair<quint32, quint32>(left->id(), 0)));
+        const int rightEarly = int(earlyFrame.value(
+                QPair<quint32, quint32>(right->id(), 0)));
+        const int leftLate = int(lateFrame.value(
+                QPair<quint32, quint32>(left->id(), 0)));
+        const int rightLate = int(lateFrame.value(
+                QPair<quint32, quint32>(right->id(), 0)));
+        if ((k % 2) == 0)
+        {
+            QVERIFY2(leftEarly > rightEarly + 40,
+                     qPrintable(QString("beat %1 left=%2 right=%3")
+                                .arg(k).arg(leftEarly).arg(rightEarly)));
+            QVERIFY2(rightEarly <= 4,
+                     qPrintable(QString("beat %1 right off=%2")
+                                .arg(k).arg(rightEarly)));
+            QVERIFY2(rightLate > rightEarly,
+                     qPrintable(QString("beat %1 right afterglow=%2 early=%3")
+                                .arg(k).arg(rightLate).arg(rightEarly)));
+        }
+        else
+        {
+            QVERIFY2(rightEarly > leftEarly + 40,
+                     qPrintable(QString("beat %1 left=%2 right=%3")
+                                .arg(k).arg(leftEarly).arg(rightEarly)));
+            QVERIFY2(leftEarly <= 4,
+                     qPrintable(QString("beat %1 left off=%2")
+                                .arg(k).arg(leftEarly)));
+            QVERIFY2(leftLate > leftEarly,
+                     qPrintable(QString("beat %1 left afterglow=%2 early=%3")
+                                .arg(k).arg(leftLate).arg(leftEarly)));
+        }
+    }
+
+    // Strong-beat sections must still rotate through several other effects
+    // rather than repeating only the side-to-side look.
+    QSet<int> strongScenes;
+    for (double pos = 16.5; pos < 59.0; pos += 0.5)
+        strongScenes.insert(engine.frameInfo(pos).scene);
+    QVERIFY(strongScenes.size() >= 3);
+    QVERIFY(strongScenes.contains(int(LiveMusic::SceneLeftRightBeats)));
+}
+
 QTEST_MAIN(LiveMusicEngine_Test)
 
 void LiveMusicEngine_Test::wholeStageCoverageAndBeat()

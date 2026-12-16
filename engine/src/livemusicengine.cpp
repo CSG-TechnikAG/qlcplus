@@ -227,6 +227,7 @@ QString sceneName(int scene)
     case SceneSunrise: return QObject::tr("Sunrise");
     case SceneDrift: return QObject::tr("Drift");
     case SceneRoomWash: return QObject::tr("Room Wash");
+    case SceneLeftRightBeats: return QObject::tr("Left/Right Beats");
     default: return QObject::tr("Auto");
     }
 }
@@ -682,7 +683,9 @@ static int scoreStyleKeywords(const QString &rawText, int style)
         // Acoustic / Ballad
         { StyleAcoustic, "classical", 5 }, { StyleAcoustic, "acoustic", 5 },
         { StyleAcoustic, "piano", 2 }, { StyleAcoustic, "ballad", 4 },
-        { StyleAcoustic, "folk", 4 }, { StyleAcoustic, "unplugged", 4 },
+        { StyleAcoustic, "folk", 4 }, { StyleAcoustic, "folk rock", 5 },
+        { StyleAcoustic, "soft rock", 5 }, { StyleAcoustic, "acoustic rock", 5 },
+        { StyleAcoustic, "unplugged", 4 },
         { StyleAcoustic, "singer songwriter", 4 }, { StyleAcoustic, "orchestra", 4 },
         { StyleAcoustic, "orchestral", 4 }, { StyleAcoustic, "chamber", 3 },
         { StyleAcoustic, "ambient", 2 }, { StyleAcoustic, "chill", 2 },
@@ -1618,6 +1621,30 @@ void LiveMusicEngine::timelineBands(const Song &song, double position,
     high = clamp01(lerp(a.high, b.high, t));
 }
 
+static double timelineNoveltyAt(const Song &song, double position)
+{
+    if (song.timeline.isEmpty())
+        return 0.0;
+
+    int lo = 0;
+    int hi = song.timeline.size() - 1;
+    while (lo < hi)
+    {
+        const int m = (lo + hi) / 2;
+        if (song.timeline.at(m).time < position)
+            lo = m + 1;
+        else
+            hi = m;
+    }
+    const int i0 = qMax(0, lo - 1);
+    const int i1 = qMin(song.timeline.size() - 1, lo);
+    const TimelinePoint &a = song.timeline.at(i0);
+    const TimelinePoint &b = song.timeline.at(i1);
+    const double span = qMax(0.001, b.time - a.time);
+    const double t = clamp01((position - a.time) / span);
+    return clamp01(lerp(a.novelty, b.novelty, t));
+}
+
 static bool dropIsBuildLike(const Drop &drop)
 {
     const QString text = (drop.type + " " + drop.label).toLower();
@@ -1910,6 +1937,7 @@ static double sceneCycleBeats(int scene)
     case SceneSunrise: return 32.0;
     case SceneDrift: return 28.0;
     case SceneRoomWash: return 16.0;
+    case SceneLeftRightBeats: return 4.0;
     default: return 4.0;
     }
 }
@@ -1977,6 +2005,26 @@ static bool sceneIsCalmScene(int scene)
     }
 }
 
+// Smooth fade/wave looks that read especially well in quiet, beat-light
+// passages. They should dominate over sharp rhythmic looks in calm songs.
+static bool sceneIsGentleFadeOrWave(int scene)
+{
+    switch (scene)
+    {
+    case SceneColorFade:
+    case SceneDrift:
+    case SceneSoftChase:
+    case SceneBreathe:
+    case SceneAmbientGlow:
+    case SceneMoonlight:
+    case SceneRoomWash:
+    case SceneSunrise:
+        return true;
+    default:
+        return false;
+    }
+}
+
 static bool sceneIsFlashyScene(int scene)
 {
     switch (scene)
@@ -1993,6 +2041,7 @@ static bool sceneIsFlashyScene(int scene)
     case SceneChecker:
     case SceneAlternating:
     case SceneHeartbeat:
+    case SceneLeftRightBeats:
         return true;
     default:
         return false;
@@ -2037,6 +2086,7 @@ static double sceneEnergyScore(int scene)
     case SceneSparkle: return 0.86;
     case SceneBlink: return 0.86;
     case SceneAlternating: return 0.88;
+    case SceneLeftRightBeats: return 0.91;
     case ScenePrismRush: return 0.88;
     case ScenePinwheel: return 0.90;
     case SceneBallyhoo: return 0.92;
@@ -2066,6 +2116,7 @@ static double sceneBeatSyncScore(int scene)
     case SceneBallyhoo: return 1.00;
     case SceneMarquee: return 0.95;
     case SceneAlternating: return 0.98;
+    case SceneLeftRightBeats: return 1.00;
     case SceneColorWave: return 0.85;
     case SceneRipple: return 0.88;
     case SceneSparkle: return 0.90;
@@ -2113,6 +2164,7 @@ static int movementFromScene(int scene)
         return MoveFigure8;
     case SceneBallyhoo:
     case SceneAlternating:
+    case SceneLeftRightBeats:
     case SceneChecker:
         return MoveBallyhoo;
     case SceneSmokeBreak:
@@ -2196,10 +2248,63 @@ double LiveMusicEngine::songCalmness(const FrameInfo &info) const
     else if (bpm > 125.0) calm -= 0.04;
 
     const double measured = info.stableEnergy;
-    calm += (0.55 - measured) * 0.45;
+    calm += (0.55 - measured) * 0.50;
+
+    // Quiet masters and very dynamic material are usually ballads/soft songs.
+    if (m_song.loudness < -15.0)
+        calm += qMin(0.10, (-15.0 - m_song.loudness) * 0.030);
+    else if (m_song.loudness > -10.5)
+        calm -= qMin(0.05, (m_song.loudness + 10.5) * 0.014);
 
     if (m_song.dynamicRange > 10.0)
-        calm += 0.04;
+        calm += 0.04 + qMin(0.03, (m_song.dynamicRange - 10.0) * 0.006);
+
+    // Beat-less / gentle passages: weak low-end (few kicks/bass hits) and low
+    // transient novelty indicate a soft song even when its genre tag is Pop,
+    // Rock or Unknown (e.g. acoustic ballads like "The Sound of Silence").
+    const double bandTotal = info.stableLow + info.stableMid + info.stableHigh;
+    const bool hasBandMix = bandTotal > 0.001;
+    const double lowShare = hasBandMix
+            ? info.stableLow / qMax(0.001, bandTotal) : 1.0;
+    const double upperAverage = (info.stableMid + info.stableHigh) * 0.5;
+    double gentleEvidence = 0.0;
+    if (hasBandMix)
+    {
+        if (info.stableLow < 0.34 && upperAverage > 0.10)
+            calm += 0.02 + (0.34 - info.stableLow) * 0.34;
+        else if (info.stableLow < 0.46 && lowShare < 0.28)
+            calm += 0.06;
+
+        if (info.stableLow > 0.68 && info.stableEnergy > 0.64)
+            calm -= 0.05;
+
+        const double lowGentle = clamp01((0.38 - info.stableLow) / 0.30);
+        const double shareGentle = clamp01((0.35 - lowShare) / 0.25);
+        gentleEvidence = qMax(gentleEvidence,
+                              0.70 * lowGentle + 0.30 * shareGentle);
+    }
+    if (info.stableNovelty > 0.001)
+    {
+        if (info.stableNovelty < 0.34)
+            calm += (0.34 - info.stableNovelty) * 0.24;
+        else if (info.stableNovelty > 0.62)
+            calm -= qMin(0.07, (info.stableNovelty - 0.62) * 0.25);
+        gentleEvidence = qMax(gentleEvidence,
+                              clamp01((0.38 - info.stableNovelty) / 0.30)
+                              * 0.90);
+    }
+    if (m_song.timeline.isEmpty() == false && measured < 0.46)
+    {
+        gentleEvidence = qMax(gentleEvidence,
+                              clamp01((0.46 - measured) / 0.26) * 0.80);
+    }
+    if (gentleEvidence > 0.0)
+        calm = qMax(calm, lerp(calm, 0.76, clamp01(gentleEvidence)));
+
+    if ((info.section == SectionVerse || info.section == SectionBridge)
+            && measured < 0.42)
+        calm += 0.03;
+
     int realDrops = 0;
     foreach (const Drop &drop, m_song.drops)
     {
@@ -2248,6 +2353,14 @@ int LiveMusicEngine::sceneAt(const FrameInfo &info) const
     case SectionOutro: sectionTarget = 0.34; break;
     case SectionBridge: sectionTarget = 0.52; break;
     default: sectionTarget = 0.56; break;
+    }
+
+    // Ballads and quiet passages should stay on gentle fade/wave looks even
+    // in nominal choruses and bridges instead of jumping to busy beat scenes.
+    if (calmness > 0.60 && section != SectionDrop && section != SectionBuild)
+    {
+        const double calmBlend = clamp01((calmness - 0.60) / 0.25);
+        sectionTarget *= lerp(1.0, 0.60, calmBlend);
     }
 
     // How hard the song/section drives the show right now. This is the main
@@ -2314,11 +2427,9 @@ int LiveMusicEngine::sceneAt(const FrameInfo &info) const
             continue;
 
         const double se = sceneEnergyScore(scene);
-        if (calmness > 0.68
-                && (section == SectionIntro || section == SectionVerse
-                    || section == SectionBreakdown || section == SectionOutro
-                    || section == SectionUnknown)
-                && se > 0.52)
+        const double calmCutoff = (calmness > 0.78) ? 0.46 : 0.52;
+        if (calmness > 0.68 && section != SectionBuild && section != SectionDrop
+                && se > calmCutoff)
             continue;
         const double diff = (se - target) / 0.17;
         double weight = 10.0 * std::exp(-0.5 * diff * diff);
@@ -2349,7 +2460,7 @@ int LiveMusicEngine::sceneAt(const FrameInfo &info) const
             else if (section == SectionChorus)
                 weight *= 0.72;
             else if (calmness > 0.55 || info.tempoStable == false || quietPassage)
-                weight *= 1.35;
+                weight *= 1.35 + qMin(0.55, qMax(0.0, calmness - 0.60) * 1.6);
             else if (section == SectionVerse && calmness < 0.35)
                 weight *= 0.80;
         }
@@ -2357,6 +2468,16 @@ int LiveMusicEngine::sceneAt(const FrameInfo &info) const
                  && section != SectionBuild && section != SectionDrop)
         {
             weight *= 0.55;
+        }
+        if (calmness > 0.58 && section != SectionBuild && section != SectionDrop)
+        {
+            const double gentle = clamp01((calmness - 0.58) / 0.25) * 0.45;
+            if (sceneIsGentleFadeOrWave(scene))
+                weight *= 1.55 + gentle * 1.25;
+            else if (calmScene)
+                weight *= 0.72;
+            else if (se > 0.50)
+                weight *= 0.72;
         }
         if (section == SectionBuild)
         {
@@ -2716,7 +2837,8 @@ QColor LiveMusicEngine::colorAt(const FrameInfo &info, int fixtureIndex,
 LiveMusicEngine::HeadLook LiveMusicEngine::sampleEffect(
         const FrameInfo &info, double position, int scene,
         double u, double v, int ordinal, int headCount,
-        const QList<QColor> &palette, quint32 seed, bool strobeAllowed) const
+        const QList<QColor> &palette, quint32 seed, bool strobeAllowed,
+        double calmness) const
 {
     HeadLook look;
     look.color = palette.isEmpty() ? QColor("#FF2020") : palette.first();
@@ -3000,6 +3122,28 @@ LiveMusicEngine::HeadLook LiveMusicEngine::sampleEffect(
         look.color = on ? c0 : c1;
         break;
     }
+    case SceneLeftRightBeats:
+    {
+        // Strong-beat variation: left, right, left, right across four beats.
+        // At each beat switch the inactive side drops briefly to black before
+        // settling into a low afterglow, making the side change unmistakable.
+        const int beatInPhrase = ((info.beat % 4) + 4) % 4;
+        const bool isLeft = u < 0.5;
+        const bool leftActive = (beatInPhrase % 2) == 0;
+        const bool active = (isLeft == leftActive);
+        const double beatSeconds = 60.0 / qMax(20.0, info.bpm);
+        const double blackoutPhase = qBound(
+                    0.04, 0.10 / qMax(0.05, beatSeconds), 0.30);
+        if (active)
+            look.level = clamp01((0.78 + 0.22 * pulse())
+                                 * energyScale * sectionScale);
+        else if (beatPhase < blackoutPhase)
+            look.level = 0.0;
+        else
+            look.level = clamp01(0.08 * energyScale * sectionScale);
+        look.color = isLeft ? c0 : c1;
+        break;
+    }
     case SceneColorWave:
     {
         const double w = wave(u * 1.4 + v * 1.1 - beatPos / 3.5);
@@ -3279,7 +3423,8 @@ LiveMusicEngine::HeadLook LiveMusicEngine::sampleEffect(
     // Whole-stage coverage floor for sparse or traveling effects. Individual
     // fixtures may still dip for a beat during an alternating chase, but no
     // side or front position sits completely dark for an extended period.
-    if (sceneIsStrobeLike(scene) == false && scene != SceneBuild)
+    if (sceneIsStrobeLike(scene) == false && scene != SceneBuild
+            && scene != SceneLeftRightBeats)
     {
         double floorLevel = 0.10;
         switch (scene)
@@ -3332,6 +3477,14 @@ LiveMusicEngine::HeadLook LiveMusicEngine::sampleEffect(
         if (info.section == SectionIntro || info.section == SectionOutro
                 || info.section == SectionBreakdown)
             pulseDepth *= 0.85;
+
+        // In calm songs/parts let slow fades and waves dominate instead of
+        // pulsing visibly with every beat.
+        const double calmBlend = clamp01((calmness - 0.52) / 0.26);
+        if (calmBlend > 0.0)
+            pulseDepth *= lerp(1.0,
+                               sceneIsCalmScene(scene) ? 0.20 : 0.50,
+                               calmBlend);
         pulseDepth = clamp01(pulseDepth);
         const double beatPulse = pulse();
         const double factor = (1.0 - 0.50 * pulseDepth)
@@ -4269,11 +4422,18 @@ FrameInfo LiveMusicEngine::frameInfo(double position) const
         }
     }
 
-    auto averagedEnergy = [&](double from, double to) -> double
+    auto averagedFeatures = [&](double from, double to,
+                                double &low, double &mid, double &high,
+                                double &novelty) -> double
     {
+        low = mid = high = novelty = 0.0;
         if (m_song.timeline.isEmpty() || to <= from + 0.001)
             return -1.0;
-        double sum = 0.0;
+        double sumE = 0.0;
+        double sumL = 0.0;
+        double sumM = 0.0;
+        double sumH = 0.0;
+        double sumN = 0.0;
         int count = 0;
         const int samples = 7;
         for (int i = 0; i < samples; i++)
@@ -4283,11 +4443,23 @@ FrameInfo LiveMusicEngine::frameInfo(double position) const
             const double e = timelineEnergy(m_song, t);
             if (e >= 0.0)
             {
-                sum += e;
+                double l = 0.0, m = 0.0, h = 0.0;
+                timelineBands(m_song, t, l, m, h);
+                sumE += e;
+                sumL += l;
+                sumM += m;
+                sumH += h;
+                sumN += timelineNoveltyAt(m_song, t);
                 count++;
             }
         }
-        return count > 0 ? clamp01(sum / double(count)) : -1.0;
+        if (count <= 0)
+            return -1.0;
+        low = clamp01(sumL / double(count));
+        mid = clamp01(sumM / double(count));
+        high = clamp01(sumH / double(count));
+        novelty = clamp01(sumN / double(count));
+        return clamp01(sumE / double(count));
     };
 
     bool inSpecial = false;
@@ -4420,10 +4592,18 @@ FrameInfo LiveMusicEngine::frameInfo(double position) const
         info.sceneEnd = sceneEnd;
         info.sectionOccurrence = occurrence;
 
-        double selectionEnergy = averagedEnergy(sceneStart, sceneEnd);
+        double stableLow = 0.0, stableMid = 0.0, stableHigh = 0.0;
+        double stableNovelty = 0.0;
+        double selectionEnergy = averagedFeatures(sceneStart, sceneEnd,
+                                                  stableLow, stableMid,
+                                                  stableHigh, stableNovelty);
         if (selectionEnergy < 0.0)
             selectionEnergy = sectionBaseEnergy(info.section) / 100.0;
         info.stableEnergy = clamp01(selectionEnergy);
+        info.stableLow = stableLow;
+        info.stableMid = stableMid;
+        info.stableHigh = stableHigh;
+        info.stableNovelty = stableNovelty;
         info.scene = sceneAt(info);
         info.sceneName = sceneName(info.scene);
         info.riserVariant = riserVariantAt(position, info.section);
@@ -4461,10 +4641,18 @@ FrameInfo LiveMusicEngine::frameInfo(double position) const
         selection.sceneStart = start;
         selection.sceneEnd = nominalEnd;
         selection.drop = dropStrength(m_song, start);
-        double stable = averagedEnergy(start, nominalEnd);
+        double stableLow = 0.0, stableMid = 0.0, stableHigh = 0.0;
+        double stableNovelty = 0.0;
+        double stable = averagedFeatures(start, nominalEnd, stableLow,
+                                         stableMid, stableHigh,
+                                         stableNovelty);
         if (stable < 0.0)
             stable = sectionBaseEnergy(selection.section) / 100.0;
         selection.stableEnergy = clamp01(stable);
+        selection.stableLow = stableLow;
+        selection.stableMid = stableMid;
+        selection.stableHigh = stableHigh;
+        selection.stableNovelty = stableNovelty;
         return sceneAt(selection);
     };
 
@@ -4568,10 +4756,18 @@ FrameInfo LiveMusicEngine::frameInfo(double position) const
     info.sceneEnd = activeRendition.end;
     info.sectionOccurrence = occurrence;
 
-    double selectionEnergy = averagedEnergy(info.sceneStart, info.sceneEnd);
+    double stableLow = 0.0, stableMid = 0.0, stableHigh = 0.0;
+    double stableNovelty = 0.0;
+    double selectionEnergy = averagedFeatures(info.sceneStart, info.sceneEnd,
+                                              stableLow, stableMid,
+                                              stableHigh, stableNovelty);
     if (selectionEnergy < 0.0)
         selectionEnergy = sectionBaseEnergy(info.section) / 100.0;
     info.stableEnergy = clamp01(selectionEnergy);
+    info.stableLow = stableLow;
+    info.stableMid = stableMid;
+    info.stableHigh = stableHigh;
+    info.stableNovelty = stableNovelty;
     info.scene = activeRendition.scene;
     info.sceneName = sceneName(info.scene);
     info.riserVariant = riserVariantAt(position, info.section);
@@ -4695,7 +4891,7 @@ QMap<QPair<quint32, quint32>, uchar> LiveMusicEngine::render(double position,
                                          quint32(profile.fixture->id() * 131u + quint32(h) * 17u + 5u));
             HeadLook look = sampleEffect(info, position, info.scene,
                                          head.x, head.y, headOrdinal, totalHeads,
-                                         palette, seed, strobeActive);
+                                         palette, seed, strobeActive, calmness);
             look.level = clamp01(look.level * fixtureScale);
             if (look.level <= 0.002)
                 look.level = 0.0;

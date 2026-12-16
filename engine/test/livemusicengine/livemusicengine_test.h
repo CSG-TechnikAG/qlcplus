@@ -47,6 +47,8 @@ private slots:
     void confidenceWeighting();
     void saturatedColorsAndRiserVariants();
     void nerveWhiteBarAccents();
+    void calmBalladAndQuietParts();
+    void strongBeatLeftRightVariation();
 
 private:
     Fixture *addFixture(const QString &manufacturer, const QString &model,

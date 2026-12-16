@@ -128,6 +128,7 @@ enum Scene
     SceneSunrise,
     SceneDrift,
     SceneRoomWash,
+    SceneLeftRightBeats,
     SceneCount
 };
 
@@ -296,7 +297,9 @@ struct FrameInfo
 {
     FrameInfo() : position(0), bpm(0), beat(0), bar(0), phrase(0),
                   beatPhase(0), barPhase(0), energy(0), drop(0),
-                  low(0.0), mid(0.0), high(0.0), stableEnergy(0.5), tempoStable(true),
+                  low(0.0), mid(0.0), high(0.0), stableEnergy(0.5),
+                  stableLow(0.0), stableMid(0.0), stableHigh(0.0),
+                  stableNovelty(0.0), tempoStable(true),
                   section(SectionUnknown), style(StyleUnknown), scene(ScenePulse),
                   sceneSlot(0), sceneStart(0), sceneEnd(0), sectionOccurrence(0),
                   riserVariant(0), playing(false), activeFixtures(0), outputChannels(0) { }
@@ -314,6 +317,10 @@ struct FrameInfo
     double mid;
     double high;
     double stableEnergy; //!< stable energy average for the current rendition
+    double stableLow;    //!< stable low-band average for the rendition
+    double stableMid;
+    double stableHigh;
+    double stableNovelty; //!< average transient novelty for the rendition
     bool tempoStable;
     int section;
     int style;
@@ -513,7 +520,7 @@ private:
     HeadLook sampleEffect(const FrameInfo &info, double position, int scene,
                           double u, double v, int ordinal, int headCount,
                           const QList<QColor> &palette, quint32 seed,
-                          bool strobeAllowed) const;
+                          bool strobeAllowed, double calmness) const;
     void rebuildFogSchedule();
     double fogLevelAt(double position) const;
     bool strobeAllowedAt(const FrameInfo &info, double position,
