@@ -23,6 +23,7 @@
 #include "monitorgraphicsview.h"
 #include "monitorfixtureitem.h"
 #include "monitorproperties.h"
+#include "doc.h"
 
 MonitorFixturePropertiesEditor::MonitorFixturePropertiesEditor(
         MonitorFixtureItem *fxItem, MonitorGraphicsView *gfxView,
@@ -87,12 +88,16 @@ void MonitorFixturePropertiesEditor::slotSetPosition()
     m_fxItem->setPos(m_gfxView->realPositionToPixels(itemPos.x(), itemPos.y()));
     m_fxItem->setRealPosition(itemPos);
     m_props->setFixturePosition(m_fxItem->fixtureID(), 0, 0,QVector3D(itemPos.x(), itemPos.y(), 0));
+    if (m_gfxView->doc() != NULL)
+        m_gfxView->doc()->setModified();
 }
 
 void MonitorFixturePropertiesEditor::slotRotationChanged(int value)
 {
     m_fxItem->setRotation(value);
     m_props->setFixtureRotation(m_fxItem->fixtureID(), 0, 0, QVector3D(0, value, 0));
+    if (m_gfxView->doc() != NULL)
+        m_gfxView->doc()->setModified();
 }
 
 void MonitorFixturePropertiesEditor::slotGelColorClicked()
@@ -108,6 +113,8 @@ void MonitorFixturePropertiesEditor::slotGelColorClicked()
         pm.fill(newColor);
         m_gelColorButton->setIcon(QIcon(pm));
         m_fxItem->slotUpdateValues();
+        if (m_gfxView->doc() != NULL)
+            m_gfxView->doc()->setModified();
     }
 }
 
@@ -117,5 +124,7 @@ void MonitorFixturePropertiesEditor::slotGelResetClicked()
     m_fxItem->setGelColor(QColor());
     m_props->setFixtureGelColor(m_fxItem->fixtureID(), 0, 0, QColor());
     m_fxItem->slotUpdateValues();
+    if (m_gfxView->doc() != NULL)
+        m_gfxView->doc()->setModified();
 }
 

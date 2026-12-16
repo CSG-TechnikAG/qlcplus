@@ -22,6 +22,7 @@
 #include <QQuaternion>
 #include <QDebug>
 #include <QFont>
+#include <cmath>
 
 #include "monitorproperties.h"
 #include "qlcfixturedef.h"
@@ -103,6 +104,7 @@ void MonitorProperties::reset()
     m_lightItems.clear();
     m_genericItems.clear();
     m_commonBackgroundImage = QString();
+    m_customBackgroundImages.clear();
 }
 
 /********************************************************************
@@ -643,6 +645,9 @@ bool MonitorProperties::loadXML(QXmlStreamReader &root, const Doc *mainDocument)
         return false;
     }
 
+    m_commonBackgroundImage.clear();
+    m_customBackgroundImages.clear();
+
     QXmlStreamAttributes attrs = root.attributes();
 
     if (attrs.hasAttribute(KXMLQLCMonitorDisplay) == false)
@@ -685,25 +690,53 @@ bool MonitorProperties::loadXML(QXmlStreamReader &root, const Doc *mainDocument)
         }
         else if (root.name() == KXMLQLCMonitorGrid)
         {
-            int w = 5, h = 3, d = 5;
+            // Grid dimensions are real numbers (metres or feet) and may be
+            // fractional. Parse them as doubles, not ints, otherwise values
+            // like "10.5" are read as 0 and the room width resets on load.
+            auto readGridValue = [&tAttrs](const QString &name,
+                                           double fallback) -> double
+            {
+                if (tAttrs.hasAttribute(name) == false)
+                    return fallback;
+                bool ok = false;
+                const double value =
+                        tAttrs.value(name).toString().toDouble(&ok);
+                if (ok == false || std::isfinite(value) == false
+                        || value <= 0.0)
+                    return fallback;
+                return value;
+            };
+
+            double w = GRID_DEFAULT_WIDTH;
+            double h = GRID_DEFAULT_HEIGHT;
+            double d = GRID_DEFAULT_DEPTH;
             if (tAttrs.hasAttribute(KXMLQLCMonitorGridWidth))
-                w = tAttrs.value(KXMLQLCMonitorGridWidth).toString().toInt();
+                w = readGridValue(KXMLQLCMonitorGridWidth,
+                                  GRID_DEFAULT_WIDTH);
             if (tAttrs.hasAttribute(KXMLQLCMonitorGridHeight))
-                h = tAttrs.value(KXMLQLCMonitorGridHeight).toString().toInt();
+                h = readGridValue(KXMLQLCMonitorGridHeight,
+                                  GRID_DEFAULT_HEIGHT);
             if (tAttrs.hasAttribute(KXMLQLCMonitorGridDepth))
-                d = tAttrs.value(KXMLQLCMonitorGridDepth).toString().toInt();
+                d = readGridValue(KXMLQLCMonitorGridDepth,
+                                  GRID_DEFAULT_DEPTH);
             else
                 d = h; // backward compatibility
 
             if (tAttrs.hasAttribute(KXMLQLCMonitorGridUnits))
-                setGridUnits(GridUnits(tAttrs.value(KXMLQLCMonitorGridUnits).toString().toInt()));
-
-            if (tAttrs.hasAttribute(KXMLQLCMonitorPointOfView))
-                setPointOfView(PointOfView(tAttrs.value(KXMLQLCMonitorPointOfView).toString().toInt()));
-            else
-                setPointOfView(Undefined);
+                setGridUnits(GridUnits(tAttrs.value(
+                        KXMLQLCMonitorGridUnits).toString().toInt()));
 
             setGridSize(QVector3D(w, h, d));
+
+            // Saved fixture coordinates are already expressed in the saved
+            // view, so restore the POV directly instead of transforming the
+            // items with setPointOfView().
+            if (tAttrs.hasAttribute(KXMLQLCMonitorPointOfView))
+                m_pointOfView = PointOfView(tAttrs.value(
+                        KXMLQLCMonitorPointOfView).toString().toInt());
+            else
+                m_pointOfView = Undefined;
+
             root.skipCurrentElement();
         }
         else if (root.name() == KXMLQLCMonitorStageItem)
@@ -895,7 +928,7 @@ bool MonitorProperties::saveXML(QXmlStreamWriter *doc, const Doc *mainDocument) 
         doc->writeTextElement(KXMLQLCMonitorCommonBackground,
                               mainDocument->normalizeComponentPath(commonBackgroundImage()));
     }
-    else if (customBackgroundList().isEmpty() == false)
+    if (customBackgroundList().isEmpty() == false)
     {
         QMapIterator <quint32, QString> it(customBackgroundList());
         while (it.hasNext() == true)
@@ -910,9 +943,12 @@ bool MonitorProperties::saveXML(QXmlStreamWriter *doc, const Doc *mainDocument) 
     }
 
     doc->writeStartElement(KXMLQLCMonitorGrid);
-    doc->writeAttribute(KXMLQLCMonitorGridWidth, QString::number(gridSize().x()));
-    doc->writeAttribute(KXMLQLCMonitorGridHeight, QString::number(gridSize().y()));
-    doc->writeAttribute(KXMLQLCMonitorGridDepth, QString::number(gridSize().z()));
+    doc->writeAttribute(KXMLQLCMonitorGridWidth,
+                        QString::number(gridSize().x(), 'g', 8));
+    doc->writeAttribute(KXMLQLCMonitorGridHeight,
+                        QString::number(gridSize().y(), 'g', 8));
+    doc->writeAttribute(KXMLQLCMonitorGridDepth,
+                        QString::number(gridSize().z(), 'g', 8));
     doc->writeAttribute(KXMLQLCMonitorGridUnits, QString::number(gridUnits()));
     if (m_pointOfView != Undefined)
         doc->writeAttribute(KXMLQLCMonitorPointOfView, QString::number(pointOfView()));

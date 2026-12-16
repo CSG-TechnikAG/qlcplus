@@ -32,6 +32,8 @@ private slots:
     void lightItems();
     void lightItemsXML();
     void genericItems();
+    void environmentXML();
+    void legacyGridXML();
     void reset();
 };
 

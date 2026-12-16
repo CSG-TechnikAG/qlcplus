@@ -646,6 +646,7 @@ void Monitor::slotChooseFont()
     {
         m_monitorWidget->setFont(f);
         m_props->setFont(f);
+        m_doc->setModified();
     }
 }
 
@@ -657,6 +658,7 @@ void Monitor::slotChannelStyleTriggered()
     action->setChecked(true);
     m_props->setChannelStyle(MonitorProperties::ChannelStyle(action->data().toInt()));
     emit channelStyleChanged(m_props->channelStyle());
+    m_doc->setModified();
 }
 
 void Monitor::slotValueStyleTriggered()
@@ -667,6 +669,7 @@ void Monitor::slotValueStyleTriggered()
     action->setChecked(true);
     m_props->setValueStyle(MonitorProperties::ValueStyle(action->data().toInt()));
     emit valueStyleChanged(m_props->valueStyle());
+    m_doc->setModified();
 }
 
 void Monitor::slotSwitchMode()
@@ -676,6 +679,7 @@ void Monitor::slotSwitchMode()
 
     m_props->setDisplayMode(MonitorProperties::DisplayMode(action->data().toInt()));
     showCurrentView();
+    m_doc->setModified();
 }
 
 /****************************************************************************
@@ -773,6 +777,7 @@ void Monitor::slotGridWidthChanged(double value)
 
     m_graphicsView->setGridSize(QSizeF(value, m_gridHSpin->value()));
     m_props->setGridSize(QVector3D(value, m_props->gridSize().y(), m_gridHSpin->value()));
+    m_doc->setModified();
 
     if (StageGeometry::instance() != NULL)
         StageGeometry::instance()->notifyRoomChanged();
@@ -784,6 +789,7 @@ void Monitor::slotGridHeightChanged(double value)
 
     m_graphicsView->setGridSize(QSizeF(m_gridWSpin->value(), value));
     m_props->setGridSize(QVector3D(m_gridWSpin->value(), m_props->gridSize().y(), value));
+    m_doc->setModified();
 
     if (StageGeometry::instance() != NULL)
         StageGeometry::instance()->notifyRoomChanged();
@@ -833,6 +839,7 @@ void Monitor::slotStageGeometryChanged()
     sg->setStageOffset(m_stageOffXSpin->value(), m_stageOffYSpin->value());
     sg->setStageHeight(m_stageHeightSpin->value());
     sg->setRoomHeight(m_roomHSpin->value());
+    m_doc->setModified();
 }
 
 QPointF Monitor::worldToMonitorMm(double x, double y) const
@@ -903,6 +910,7 @@ void Monitor::slotGridUnitsChanged(int index)
         m_graphicsView->setGridMetrics(304.8);
 
     m_props->setGridUnits(units);
+    m_doc->setModified();
 
     if (StageGeometry::instance() != NULL)
         StageGeometry::instance()->notifyRoomChanged();
@@ -966,6 +974,7 @@ void Monitor::slotShowLabels(bool visible)
 
     m_props->setLabelsVisible(visible);
     m_graphicsView->showFixturesLabels(visible);
+    m_doc->setModified();
 }
 
 void Monitor::slotFixtureMoved(quint32 fid, QPointF pos)

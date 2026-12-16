@@ -135,6 +135,112 @@ void MonitorProperties_Test::genericItems()
     QCOMPARE(mp.containsItem(id), false);
 }
 
+void MonitorProperties_Test::environmentXML()
+{
+    Doc doc(this);
+    MonitorProperties props;
+    props.setDisplayMode(MonitorProperties::Graphics);
+    props.setChannelStyle(MonitorProperties::RelativeChannels);
+    props.setValueStyle(MonitorProperties::PercentageValues);
+    props.setGridSize(QVector3D(7.5f, 3.25f, 11.75f));
+    props.setGridUnits(MonitorProperties::Feet);
+    props.setLabelsVisible(true);
+    props.setFixturePosition(10, 0, 0, QVector3D(1234.5f, -678.25f, 0));
+    props.setFixtureRotation(10, 0, 0, QVector3D(0, 45.5f, 0));
+    props.setFixtureGelColor(10, 0, 0, QColor(Qt::red));
+    props.setCommonBackgroundImage("common.png");
+    props.setCustomBackgroundItem(42, "custom.png");
+
+    QByteArray xmlData;
+    QBuffer buffer(&xmlData);
+    QVERIFY(buffer.open(QIODevice::WriteOnly));
+    QXmlStreamWriter writer(&buffer);
+    writer.writeStartDocument();
+    QVERIFY(props.saveXML(&writer, &doc));
+    writer.writeEndDocument();
+    buffer.close();
+
+    MonitorProperties loaded;
+    QXmlStreamReader reader(xmlData);
+    bool loadedOk = false;
+    while (reader.atEnd() == false)
+    {
+        if (reader.readNextStartElement())
+        {
+            if (reader.name() == KXMLQLCMonitorProperties)
+            {
+                loadedOk = loaded.loadXML(reader, &doc);
+                break;
+            }
+        }
+    }
+    QVERIFY(loadedOk);
+
+    QCOMPARE(loaded.displayMode(), MonitorProperties::Graphics);
+    QCOMPARE(loaded.channelStyle(), MonitorProperties::RelativeChannels);
+    QCOMPARE(loaded.valueStyle(), MonitorProperties::PercentageValues);
+    QCOMPARE(loaded.gridSize(), QVector3D(7.5f, 3.25f, 11.75f));
+    QCOMPARE(loaded.gridUnits(), MonitorProperties::Feet);
+    QCOMPARE(loaded.labelsVisible(), true);
+    QCOMPARE(loaded.fixturePosition(10, 0, 0),
+             QVector3D(1234.5f, -678.25f, 0));
+    QCOMPARE(loaded.fixtureRotation(10, 0, 0), QVector3D(0, 45.5f, 0));
+    QCOMPARE(loaded.fixtureGelColor(10, 0, 0), QColor(Qt::red));
+    QVERIFY(loaded.commonBackgroundImage().contains("common.png"));
+    QVERIFY(loaded.customBackground(42).contains("custom.png"));
+
+    loaded.reset();
+    QVERIFY(loaded.customBackgroundList().isEmpty());
+    QVERIFY(loaded.commonBackgroundImage().isEmpty());
+}
+
+void MonitorProperties_Test::legacyGridXML()
+{
+    Doc doc(this);
+
+    auto loadMonitor = [&doc](const QByteArray &xml,
+                              MonitorProperties &out) -> bool
+    {
+        QXmlStreamReader reader(xml);
+        while (reader.atEnd() == false)
+        {
+            if (reader.readNextStartElement()
+                    && reader.name() == KXMLQLCMonitorProperties)
+                return out.loadXML(reader, &doc);
+        }
+        return false;
+    };
+
+    // Fractional dimensions must survive, a saved POV must not transform
+    // positions on load, and legacy files without Depth derive it from Height.
+    MonitorProperties loaded;
+    QVERIFY(loadMonitor(
+        "<Monitor DisplayMode=\"1\" ShowLabels=\"0\">"
+        "<FxItem ID=\"10\" XPos=\"1234.5\" YPos=\"-678.25\" Rotation=\"45.5\"/>"
+        "<Grid Width=\"9.5\" Height=\"4.25\" Depth=\"12.75\" Units=\"1\" POV=\"1\"/>"
+        "</Monitor>", loaded));
+    QCOMPARE(loaded.gridSize(), QVector3D(9.5f, 4.25f, 12.75f));
+    QCOMPARE(loaded.gridUnits(), MonitorProperties::Feet);
+    QCOMPARE(loaded.pointOfView(), MonitorProperties::TopView);
+    QCOMPARE(loaded.fixturePosition(10, 0, 0),
+             QVector3D(1234.5f, -678.25f, 0));
+
+    MonitorProperties legacy;
+    QVERIFY(loadMonitor(
+        "<Monitor DisplayMode=\"1\">"
+        "<Grid Width=\"8.5\" Height=\"4.5\" Units=\"0\"/>"
+        "</Monitor>", legacy));
+    QCOMPARE(legacy.gridSize(), QVector3D(8.5f, 4.5f, 4.5f));
+
+    // A broken legacy width of 0 must not leave the room at zero width.
+    MonitorProperties broken;
+    QVERIFY(loadMonitor(
+        "<Monitor DisplayMode=\"1\">"
+        "<Grid Width=\"0\" Height=\"3.5\" Depth=\"10\" Units=\"0\"/>"
+        "</Monitor>", broken));
+    QCOMPARE(broken.gridSize(), QVector3D(5.0f, 3.5f, 10.0f));
+}
+
 void MonitorProperties_Test::reset()
 {
     MonitorProperties mp;

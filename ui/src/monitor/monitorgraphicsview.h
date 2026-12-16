@@ -55,6 +55,9 @@ public:
     /** Set the measure unit to use */
     void setGridMetrics(float value);
 
+    /** Owning document, so editors can mark the workspace modified. */
+    Doc *doc() const { return m_doc; }
+
     /** Get the currently selected fixture ID.
      *  Fixture::invalidId is returned if none is selected */
     quint32 selectedFixtureID() const;
