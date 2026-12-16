@@ -215,6 +215,18 @@ public:
      */
     virtual void writeUniverse(quint32 universe, quint32 output, const QByteArray& data, bool dataChanged);
 
+    /**
+     * Send a raw MIDI/plugin message directly to the specified output line.
+     * This is used for device initialisation messages which are not part of
+     * normal DMX output (e.g. SysEx configuration or mode selection messages).
+     * Plugins that do not support raw messages return false.
+     *
+     * @param output The output line to send the message to
+     * @param data The raw message bytes
+     * @return true if the message was sent successfully, otherwise false
+     */
+    virtual bool sendRawData(quint32 output, const QByteArray& data);
+
     /*************************************************************************
      * Inputs
      *************************************************************************/

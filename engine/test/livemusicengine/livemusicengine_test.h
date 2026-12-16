@@ -40,6 +40,11 @@ private slots:
     void energyBalance();
     void structureAndTempoStability();
     void sceneStability();
+    void riserAndSegmentedBpm();
+    void wholeStageCoverageAndBeat();
+    void effectDurationsAndSpecialEvents();
+    void riserBuildSurge();
+    void confidenceWeighting();
 
 private:
     Fixture *addFixture(const QString &manufacturer, const QString &model,

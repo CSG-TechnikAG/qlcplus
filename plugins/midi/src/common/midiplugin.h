@@ -92,6 +92,9 @@ public:
     /** @reimp */
     void writeUniverse(quint32 universe, quint32 output, const QByteArray& data, bool dataChanged) override;
 
+    /** @reimp */
+    bool sendRawData(quint32 output, const QByteArray& data) override;
+
 private:
     /** Get an output device by its output index */
     MidiOutputDevice* outputDevice(quint32 output) const;

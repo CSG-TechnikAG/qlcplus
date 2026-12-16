@@ -44,6 +44,8 @@
 #include "inputoutputmap.h"
 #include "outputpatch.h"
 #include "inputpatch.h"
+#include "ioplugincache.h"
+#include "qlcioplugin.h"
 #include "doc.h"
 
 #define KColumnUniverse     0
@@ -55,6 +57,7 @@
 #define KColumnOutputNum    6
 
 #define SETTINGS_SPLITTER "inputmanager/splitter"
+#define SETTINGS_AUTO_INIT_NOVATION "inputmanager/autoInitNovation"
 
 InputOutputManager* InputOutputManager::s_instance = NULL;
 
@@ -66,6 +69,8 @@ InputOutputManager::InputOutputManager(QWidget* parent, Doc* doc)
     , m_deleteUniverseAction(NULL)
     , m_uniNameEdit(NULL)
     , m_uniPassthroughCheck(NULL)
+    , m_autoInitNovationCheck(NULL)
+    , m_initNovationAction(NULL)
     , m_editor(NULL)
     , m_editorUniverse(UINT_MAX)
 {
@@ -129,6 +134,23 @@ InputOutputManager::InputOutputManager(QWidget* parent, Doc* doc)
         dialog.exec();
     });
     m_toolbar->addAction(songRequestAction);
+
+    m_initNovationAction = new QAction(AppIcons::icon("refresh-cw", 24),
+                                       tr("Init Novation"), this);
+    m_initNovationAction->setToolTip(tr("Initialize connected Novation Launchpad X and Launchkey MK4 devices"));
+    connect(m_initNovationAction, &QAction::triggered,
+            this, &InputOutputManager::slotInitNovationClicked);
+    m_toolbar->addAction(m_initNovationAction);
+
+    m_autoInitNovationCheck = new QCheckBox(tr("Auto-init Novation on load"), this);
+    m_autoInitNovationCheck->setToolTip(tr("Automatically initialize Novation devices when a project is loaded"));
+    QFont checkFont = QApplication::font();
+    checkFont.setPixelSize(13);
+    m_autoInitNovationCheck->setFont(checkFont);
+    m_toolbar->addWidget(m_autoInitNovationCheck);
+    connect(m_autoInitNovationCheck, &QCheckBox::toggled,
+            this, &InputOutputManager::slotAutoInitNovationToggled);
+
     m_toolbar->addSeparator();
 
     QLabel *uniLabel = new QLabel(tr("Universe name:"));
@@ -191,6 +213,9 @@ InputOutputManager::InputOutputManager(QWidget* parent, Doc* doc)
     QVariant var = settings.value(SETTINGS_SPLITTER);
     if (var.isValid() == true)
         m_splitter->restoreState(var.toByteArray());
+
+    m_autoInitNovationCheck->setChecked(
+                settings.value(SETTINGS_AUTO_INIT_NOVATION, false).toBool());
 }
 
 InputOutputManager::~InputOutputManager()
@@ -445,6 +470,134 @@ void InputOutputManager::slotPassthroughChanged(bool checked)
     int uniIdx = m_list->currentRow();
     m_ioMap->setUniversePassthrough(uniIdx, checked);
     m_doc->inputOutputMap()->saveDefaults();
+}
+
+namespace
+{
+bool isDawPortName(const QString &name)
+{
+    const QString lower = name.toLower();
+    return lower.contains("daw")
+            || lower.contains("midi 2")
+            || lower.contains("midiin2")
+            || lower.contains("midiout2")
+            || lower.contains("in 2")
+            || lower.contains("out 2")
+            || lower.contains("in2")
+            || lower.contains("out2");
+}
+
+bool isLaunchpadXName(const QString &name)
+{
+    const QString lower = name.toLower();
+    return lower.contains("launchpad x") || lower.contains("lpx");
+}
+
+bool isLaunchkeyMk4Name(const QString &name)
+{
+    const QString lower = name.toLower();
+    return (lower.contains("launchkey")
+            && (lower.contains("mk4") || lower.contains("mk 4")))
+            || lower.contains("lkmk4");
+}
+}
+
+int InputOutputManager::initializeNovationDevices()
+{
+    if (m_doc == NULL || m_doc->ioPluginCache() == NULL)
+        return 0;
+
+    QLCIOPlugin *midiPlugin = m_doc->ioPluginCache()->plugin(QStringLiteral("MIDI"));
+    if (midiPlugin == NULL)
+        return 0;
+
+    // Launchpad X SysEx messages (sent to the LPX MIDI interface):
+    //  - enable both internal and external LED feedback
+    //  - select the Programmer layout
+    //  - switch from Live mode to Programmer mode
+    const QByteArray lpEnableFeedback = QByteArray::fromHex("F0002029020C0A0101F7");
+    const QByteArray lpProgrammerLayout = QByteArray::fromHex("F0002029020C007FF7");
+    const QByteArray lpProgrammerMode = QByteArray::fromHex("F0002029020C0E01F7");
+
+    // Launchkey MK4 DAW mode messages (sent to the DAW In/Out interface):
+    //  - enable DAW mode
+    //  - enable feature controls
+    const QByteArray lkEnableDawMode = QByteArray::fromHex("9F0C7F");
+    const QByteArray lkEnableFeatures = QByteArray::fromHex("9F0B7F");
+
+    const QStringList outputNames = midiPlugin->outputs();
+    int initialized = 0;
+
+    QList<int> launchpadTargets;
+    QList<int> launchpadFallback;
+    QList<int> launchkeyTargets;
+    QList<int> launchkeyFallback;
+
+    for (int i = 0; i < outputNames.size(); i++)
+    {
+        const QString &name = outputNames.at(i);
+
+        if (isLaunchpadXName(name))
+        {
+            launchpadFallback.append(i);
+            // Programmer mode lives on the LPX MIDI interface, not on the
+            // DAW interface (which is the first Windows interface).
+            if (name.contains("daw", Qt::CaseInsensitive) == false)
+                launchpadTargets.append(i);
+        }
+        else if (isLaunchkeyMk4Name(name))
+        {
+            launchkeyFallback.append(i);
+            if (isDawPortName(name))
+                launchkeyTargets.append(i);
+        }
+    }
+
+    if (launchpadTargets.isEmpty())
+        launchpadTargets = launchpadFallback;
+    if (launchkeyTargets.isEmpty())
+        launchkeyTargets = launchkeyFallback;
+
+    for (int output : launchpadTargets)
+    {
+        bool sent = false;
+        sent |= midiPlugin->sendRawData(output, lpEnableFeedback);
+        sent |= midiPlugin->sendRawData(output, lpProgrammerLayout);
+        sent |= midiPlugin->sendRawData(output, lpProgrammerMode);
+        if (sent)
+            initialized++;
+    }
+
+    for (int output : launchkeyTargets)
+    {
+        bool sent = midiPlugin->sendRawData(output, lkEnableDawMode);
+        sent |= midiPlugin->sendRawData(output, lkEnableFeatures);
+        if (sent)
+            initialized++;
+    }
+
+    qDebug() << "[InputOutputManager] Initialized Novation devices:" << initialized;
+    return initialized;
+}
+
+void InputOutputManager::autoInitializeNovation()
+{
+    QSettings settings;
+    if (settings.value(SETTINGS_AUTO_INIT_NOVATION, false).toBool() == false)
+        return;
+
+    initializeNovationDevices();
+}
+
+void InputOutputManager::slotInitNovationClicked()
+{
+    initializeNovationDevices();
+}
+
+void InputOutputManager::slotAutoInitNovationToggled(bool checked)
+{
+    QSettings settings;
+    settings.setValue(SETTINGS_AUTO_INIT_NOVATION, checked);
 }
 
 void InputOutputManager::showEvent(QShowEvent *ev)

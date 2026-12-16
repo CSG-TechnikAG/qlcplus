@@ -2292,6 +2292,9 @@ bool App::loadXML(QXmlStreamReader& doc, bool goToConsole, bool fromMemory)
 
     m_doc->inputOutputMap()->startUniverses();
 
+    if (InputOutputManager::instance() != NULL)
+        InputOutputManager::instance()->autoInitializeNovation();
+
     return true;
 }
 

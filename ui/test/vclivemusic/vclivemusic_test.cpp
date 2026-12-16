@@ -7,6 +7,8 @@
 
 #include <QtTest>
 #include <QBuffer>
+#include <QLabel>
+#include <QPushButton>
 #include <QSignalSpy>
 #include <QSlider>
 #include <QXmlStreamReader>
@@ -19,9 +21,11 @@
 #include "vclivemusicpreset.h"
 #include "songrequestclient.h"
 #include "components/appswitch.h"
+#include "flowlayout.h"
 #include "vclivemusic_test.h"
 #include "qlcinputsource.h"
 #include "vcwidget.h"
+#include "theme.h"
 #include "doc.h"
 #undef private
 #undef protected
@@ -142,6 +146,8 @@ void VCLiveMusic_Test::saveLoad()
     QVERIFY(loaded.loadXML(reader) == true);
 
     QCOMPARE(loaded.liveEnabled(), true);
+    QCOMPARE(loaded.m_enableSwitch->isChecked(), true);
+    QTRY_COMPARE_WITH_TIMEOUT(loaded.m_enableSwitch->m_progress, 1.0, 500);
     QCOMPARE(loaded.presets().size(), 1);
     QCOMPARE(loaded.currentPreset()->m_name, QString("Warm"));
     QCOMPARE(loaded.currentPreset()->m_settings.energy, 77);
@@ -213,8 +219,50 @@ void VCLiveMusic_Test::uiPolish()
     QVERIFY(live.m_volumeSlider != NULL);
     QVERIFY(live.m_volumeButton != NULL);
     QVERIFY(live.m_thumbnail != NULL);
+    QVERIFY(live.m_beatIndicator != NULL);
+    QCOMPARE(live.m_beatIndicator->objectName(), QString("LiveMusicBeatIndicator"));
+    QCOMPARE(live.m_beatIndicator->property("beatActive").toBool(), false);
     QVERIFY(live.m_volumeSlider->minimum() == 0);
     QVERIFY(live.m_volumeSlider->maximum() == 100);
+
+    // Beat indicator blinks with the engine's detected beat and marks
+    // downbeats, without switching on when playback is paused.
+    live.m_song.bpm = 128.0;
+    live.m_playback.playing = true;
+    LiveMusic::FrameInfo beatInfo;
+    beatInfo.bpm = 128.0;
+    beatInfo.beat = 0;
+    beatInfo.beatPhase = 0.0;
+    beatInfo.tempoStable = true;
+    live.m_lastUIUpdate = 0;
+    live.updateUI(beatInfo);
+    QCOMPARE(live.m_beatIndicator->property("beatActive").toBool(), true);
+    QCOMPARE(live.m_beatIndicator->property("beatDownbeat").toBool(), true);
+    QCOMPARE(live.m_beatIndicator->property("beatBpm").toDouble(), 128.0);
+
+    beatInfo.beat = 1;
+    beatInfo.beatPhase = 0.5;
+    live.m_lastUIUpdate = 0;
+    live.updateUI(beatInfo);
+    QCOMPARE(live.m_beatIndicator->property("beatActive").toBool(), true);
+    QCOMPARE(live.m_beatIndicator->property("beatDownbeat").toBool(), false);
+
+    live.m_playback.playing = false;
+    live.m_lastUIUpdate = 0;
+    live.updateUI(beatInfo);
+    QCOMPARE(live.m_beatIndicator->property("beatActive").toBool(), false);
+    live.m_playback.playing = false;
+
+    // The info line shows the local (segmented) BPM when it differs from the
+    // global song BPM.
+    live.m_song.bpm = 100.0;
+    live.m_playback.playing = true;
+    beatInfo.bpm = 125.0;
+    live.m_lastUIUpdate = 0;
+    live.updateUI(beatInfo);
+    QVERIFY2(live.m_infoLabel->text().contains(QString::number(125.0, 'f', 1)),
+             qPrintable(live.m_infoLabel->text()));
+    live.m_playback.playing = false;
 
     live.setLiveEnabled(true);
     QVERIFY(live.m_enableSwitch->isChecked() == true);
@@ -248,6 +296,58 @@ void VCLiveMusic_Test::uiPolish()
     QCOMPARE(parsed.bpmSegments.at(1).start, 10.0);
     QCOMPARE(parsed.bpmSegments.at(1).end, 20.0);
     QCOMPARE(parsed.bpmSegments.at(1).bpm, 128.0);
+
+    QJsonObject riserRoot = analysis;
+    riserRoot.insert("risers", QJsonArray()
+                     << QJsonObject({{"startSeconds", 20.0}, {"peakSeconds", 23.0},
+                                     {"endSeconds", 25.0}, {"startBpm", 128.0},
+                                     {"peakBpm", 420.0}, {"endBpm", 128.0},
+                                     {"confidence", 0.8}}));
+    const LiveMusic::Song parsedRiser = SongRequestClient::analysisFromJson(
+                "test-key", riserRoot, QJsonObject());
+    QCOMPARE(parsedRiser.risers.size(), 1);
+    QCOMPARE(parsedRiser.risers.first().peak, 23.0);
+    QCOMPARE(parsedRiser.risers.first().peakBpm, 420.0);
+}
+
+void VCLiveMusic_Test::uiLayoutAndToggle()
+{
+    Theme::instance()->apply(Theme::Dark, QColor("#2D8CFF"), false, false);
+
+    QWidget parent;
+    parent.resize(500, 300);
+    VCLiveMusic live(&parent, m_doc);
+    live.addPreset(makePreset(1, "A fairly wide preset name"));
+    live.resize(QSize(400, 185));
+    parent.show();
+    live.show();
+    QApplication::processEvents();
+
+    QVERIFY(live.m_presetContainer->height() >= live.m_presetLayout->heightForWidth(live.m_presetContainer->width()));
+    QVERIFY(live.m_presetButtons.isEmpty() == false);
+    for (QPushButton *button : live.m_presetButtons.keys())
+    {
+        const QRect buttonGeometry = button->geometry();
+        QVERIFY2(live.m_presetContainer->rect().contains(buttonGeometry) == true,
+                 qPrintable(QString("preset button clipped: %1,%2 %3x%4 in %5x%6")
+                            .arg(buttonGeometry.x()).arg(buttonGeometry.y())
+                            .arg(buttonGeometry.width()).arg(buttonGeometry.height())
+                            .arg(live.m_presetContainer->width())
+                            .arg(live.m_presetContainer->height())));
+        QVERIFY(buttonGeometry.bottom() < live.m_presetContainer->height());
+    }
+
+    // Programmatic state changes must update the AppSwitch visual state
+    // without requiring a user click to animate it into position.
+    live.setLiveEnabled(true);
+    QCOMPARE(live.m_enableSwitch->isChecked(), true);
+    QCOMPARE(live.m_enableSwitch->m_progress, 1.0);
+
+    live.setLiveEnabled(false);
+    QCOMPARE(live.m_enableSwitch->isChecked(), false);
+    QCOMPARE(live.m_enableSwitch->m_progress, 0.0);
+
+    Theme::instance()->apply(Theme::Classic, QColor("#2D8CFF"), false, false);
 }
 
 QTEST_MAIN(VCLiveMusic_Test)

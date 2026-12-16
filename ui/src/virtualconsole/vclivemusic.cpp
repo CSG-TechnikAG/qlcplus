@@ -25,6 +25,7 @@
 #include <QXmlStreamWriter>
 
 #include <algorithm>
+#include <cmath>
 
 #include "vclivemusic.h"
 #include "vclivemusicproperties.h"
@@ -118,6 +119,138 @@ protected:
 private:
     QImage m_image;
     bool m_hasImage;
+};
+
+/*****************************************************************************
+ * BeatIndicatorWidget
+ *****************************************************************************/
+
+class BeatIndicatorWidget final : public QWidget
+{
+public:
+    explicit BeatIndicatorWidget(QWidget *parent = NULL)
+        : QWidget(parent)
+        , m_playing(false)
+        , m_beatKnown(false)
+        , m_bpm(0.0)
+        , m_phase(1.0)
+        , m_beatIndex(0)
+        , m_tempoStable(true)
+        , m_drop(false)
+    {
+        setObjectName("LiveMusicBeatIndicator");
+        setFixedSize(22, 22);
+        setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
+        setProperty("beatActive", false);
+        setProperty("beatBpm", 0.0);
+        setProperty("beatPhase", 1.0);
+        setProperty("beatDownbeat", false);
+        setProperty("beatStable", true);
+        setToolTip(tr("Synchronized beat: idle"));
+        connect(Theme::instance(), &Theme::changed, this, [this]() { update(); });
+    }
+
+    void setBeat(bool playing, bool beatKnown, double bpm, double phase,
+                 int beatIndex, bool tempoStable, bool drop)
+    {
+        m_playing = playing;
+        m_beatKnown = beatKnown;
+        m_bpm = bpm;
+        m_phase = qBound(0.0, phase, 1.0);
+        m_beatIndex = qMax(0, beatIndex);
+        m_tempoStable = tempoStable;
+        m_drop = drop;
+
+        const bool active = m_playing && m_beatKnown;
+        setProperty("beatActive", active);
+        setProperty("beatBpm", m_bpm);
+        setProperty("beatPhase", m_phase);
+        setProperty("beatDownbeat", active && (m_beatIndex % 4 == 0));
+        setProperty("beatStable", m_tempoStable);
+
+        if (active)
+        {
+            QString text = tr("Synchronized beat: %1 BPM  •  bar %2, beat %3")
+                    .arg(m_bpm, 0, 'f', 1)
+                    .arg(m_beatIndex / 4 + 1)
+                    .arg(m_beatIndex % 4 + 1);
+            if (m_tempoStable == false)
+                text += tr("  (tempo uncertain)");
+            if (m_drop)
+                text += tr("  •  DROP");
+            setToolTip(text);
+        }
+        else if (m_playing && m_beatKnown == false)
+        {
+            setToolTip(tr("Synchronized beat: waiting for song analysis"));
+        }
+        else
+        {
+            setToolTip(tr("Synchronized beat: idle"));
+        }
+        update();
+    }
+
+protected:
+    void paintEvent(QPaintEvent *) override
+    {
+        Theme *theme = Theme::instance();
+        QPainter painter(this);
+        painter.setRenderHint(QPainter::Antialiasing, true);
+
+        const QRectF bounds = QRectF(rect()).adjusted(1.0, 1.0, -1.0, -1.0);
+        const QPointF centre = bounds.center();
+        const bool active = m_playing && m_beatKnown;
+        const bool downbeat = active && (m_beatIndex % 4 == 0);
+        const double pulse = active ? std::pow(1.0 - m_phase, 2.2) : 0.0;
+
+        // Outer ring
+        painter.setPen(QPen(theme->color(Theme::Border), 1.0));
+        painter.setBrush(theme->color(Theme::SurfaceHover));
+        painter.drawEllipse(bounds);
+
+        QColor led = active ? theme->accent() : theme->color(Theme::TextDim);
+        if (active && m_tempoStable == false)
+            led = led.darker(130);
+
+        // Soft glow around the pulse
+        if (active && pulse > 0.01)
+        {
+            QColor halo = led;
+            halo.setAlpha(int((downbeat ? 95.0 : 65.0) * pulse));
+            painter.setPen(Qt::NoPen);
+            painter.setBrush(halo);
+            const double haloRadius = bounds.width() * 0.5;
+            painter.drawEllipse(centre, haloRadius, haloRadius);
+        }
+
+        // LED body: grows and brightens sharply on the beat, then decays
+        const double baseRadius = downbeat ? 4.8 : 4.0;
+        const double radius = baseRadius + pulse * (downbeat ? 4.4 : 3.4);
+        QColor body = led;
+        body.setAlpha(active ? int(105.0 + 150.0 * pulse) : 75);
+        painter.setPen(Qt::NoPen);
+        painter.setBrush(body);
+        painter.drawEllipse(centre, radius, radius);
+
+        if (active && pulse > 0.55)
+        {
+            QColor highlight = QColor(Qt::white);
+            highlight.setAlpha(int((pulse - 0.55) / 0.45 * 155.0));
+            painter.setBrush(highlight);
+            const double hotRadius = radius * 0.36;
+            painter.drawEllipse(centre, hotRadius, hotRadius);
+        }
+    }
+
+private:
+    bool m_playing;
+    bool m_beatKnown;
+    double m_bpm;
+    double m_phase;
+    int m_beatIndex;
+    bool m_tempoStable;
+    bool m_drop;
 };
 
 /*****************************************************************************
@@ -279,6 +412,9 @@ VCLiveMusic::VCLiveMusic(QWidget *parent, Doc *doc)
     m_sceneLabel->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
     m_sceneLabel->setFont(smallFont);
     controlsLayout->addWidget(m_sceneLabel, 1);
+    controlsLayout->addSpacing(3);
+    m_beatIndicator = new BeatIndicatorWidget(this);
+    controlsLayout->addWidget(m_beatIndicator, 0, Qt::AlignVCenter);
     mainLayout->addLayout(controlsLayout);
 
     m_presetContainer = new QWidget(this);
@@ -398,9 +534,7 @@ void VCLiveMusic::setLiveEnabled(bool enabled)
         return;
 
     m_liveEnabled = enabled;
-    m_enableSwitch->blockSignals(true);
     m_enableSwitch->setChecked(enabled);
-    m_enableSwitch->blockSignals(false);
 
     if (enabled)
     {
@@ -522,7 +656,6 @@ void VCLiveMusic::rebuildPresetWidgets()
         button->setAutoDefault(false);
         button->setMinimumWidth(56);
         button->setMaximumWidth(130);
-        button->setFixedHeight(22);
         button->setFocusPolicy(Qt::TabFocus);
         m_presetLayout->addWidget(button);
         m_presetButtons.insert(button, preset);
@@ -813,6 +946,16 @@ void VCLiveMusic::clearOutput()
 
 void VCLiveMusic::updateUI(const LiveMusic::FrameInfo &info)
 {
+    if (m_beatIndicator != NULL)
+    {
+        const bool beatKnown = (m_song.bpm > 20.0
+                                || m_song.bpmSegments.isEmpty() == false);
+        static_cast<BeatIndicatorWidget *>(m_beatIndicator)->setBeat(
+                    m_playback.playing, beatKnown, info.bpm,
+                    info.beatPhase, info.beat, info.tempoStable,
+                    info.drop > 0.15);
+    }
+
     const qint64 now = QDateTime::currentMSecsSinceEpoch();
     if (now - m_lastUIUpdate < 90 && m_lastUIUpdate != 0)
         return;
@@ -843,7 +986,9 @@ void VCLiveMusic::updateUI(const LiveMusic::FrameInfo &info)
                              song, Qt::ElideRight, qMax(40, m_songLabel->width() - 4)));
     m_songLabel->setToolTip(artist.isEmpty() ? song : QString("%1 — %2").arg(title, artist));
 
-    const double bpm = (m_song.bpm > 20.0) ? m_song.bpm : info.bpm;
+    // Show the local segmented BPM when the engine is following a tempo
+    // segment; fall back to the global song BPM before analysis arrives.
+    const double bpm = (info.bpm > 20.0) ? info.bpm : m_song.bpm;
     QString infoText;
     if (artist.isEmpty() == false)
         infoText = artist + QString("  •  ");
@@ -873,9 +1018,7 @@ void VCLiveMusic::updateUI(const LiveMusic::FrameInfo &info)
     else
         m_progressBar->setValue(0);
 
-    m_enableSwitch->blockSignals(true);
     m_enableSwitch->setChecked(m_liveEnabled);
-    m_enableSwitch->blockSignals(false);
 
     m_liveLabel->setStyleSheet(QString("color: %1;").arg(
             (m_liveEnabled ? theme->accent() : theme->color(Theme::TextDim)).name()));

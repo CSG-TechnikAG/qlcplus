@@ -32,6 +32,7 @@ class QCheckBox;
 class QToolBar;
 class QTimer;
 class QIcon;
+class QAction;
 
 class InputOutputMap;
 class OutputPatch;
@@ -56,6 +57,17 @@ public:
 
     /** Get the singleton instance */
     static InputOutputManager* instance();
+
+    /**
+     * Switch connected Novation Launchpad X and Launchkey MK4 devices into
+     * the operating mode expected by their QLC+ input profiles.
+     *
+     * @return Number of MIDI output lines that were initialized
+     */
+    int initializeNovationDevices();
+
+    /** Initialize Novation devices if the auto-init option is enabled. */
+    void autoInitializeNovation();
 
 private:
     static InputOutputManager* s_instance;
@@ -94,6 +106,8 @@ private slots:
     void slotUniverseNameChanged(QString name);
     void slotUniverseAdded(quint32 universe);
     void slotPassthroughChanged(bool checked);
+    void slotInitNovationClicked();
+    void slotAutoInitNovationToggled(bool checked);
 
 protected:
     /** @reimp */
@@ -107,6 +121,8 @@ private:
     QAction* m_deleteUniverseAction;
     QLineEdit *m_uniNameEdit;
     QCheckBox *m_uniPassthroughCheck;
+    QCheckBox *m_autoInitNovationCheck;
+    QAction *m_initNovationAction;
     QListWidget *m_list;
     QIcon m_icon;
     QTimer* m_timer;

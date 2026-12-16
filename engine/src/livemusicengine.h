@@ -170,6 +170,19 @@ struct BpmSegment
     double confidence;
 };
 
+struct Riser
+{
+    Riser() : start(0), peak(0), end(0), startBpm(0), peakBpm(0),
+              endBpm(0), confidence(0) { }
+    double start;
+    double peak;
+    double end;
+    double startBpm;
+    double peakBpm;
+    double endBpm;
+    double confidence;
+};
+
 struct Song
 {
     Song() : duration(0), bpm(0), beatOffset(0), bpmConfidence(0.5),
@@ -191,6 +204,7 @@ struct Song
     QList<Part> parts;
     QVector<TimelinePoint> timeline;
     QList<BpmSegment> bpmSegments;
+    QList<Riser> risers;
 
     bool hasAnalysis() const { return bpm > 20.0; }
 };

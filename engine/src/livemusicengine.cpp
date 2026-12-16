@@ -863,6 +863,11 @@ void LiveMusicEngine::setSong(const Song &song)
     {
         return a.start < b.start;
     });
+    std::sort(m_song.risers.begin(), m_song.risers.end(),
+              [](const Riser &a, const Riser &b)
+    {
+        return a.start < b.start;
+    });
     m_dirty = true;
     m_fogDirty = true;
 }
@@ -1542,7 +1547,9 @@ static bool dropIsRealDrop(const Drop &drop)
 static double dropImpactSeconds(double bpm, double confidence)
 {
     const double beatDuration = 60.0 / qMax(20.0, bpm);
-    const double bars = confidence >= 0.65 ? 4.0 : 3.0;
+    const double c = clamp01(confidence);
+    // Impact length scales continuously with the detector confidence.
+    const double bars = 2.0 + 2.0 * c;
     return qBound(3.0, bars * 4.0 * beatDuration, 9.0);
 }
 
@@ -1581,6 +1588,23 @@ static const Drop *activeBuildDrop(const Song &song, double position,
     return NULL;
 }
 
+static const Riser *activeRiser(const Song &song, double position,
+                               double *endTime = NULL)
+{
+    foreach (const Riser &riser, song.risers)
+    {
+        if (riser.confidence < 0.20 || riser.end <= riser.start + 0.05)
+            continue;
+        if (position >= riser.start - 0.25 && position < riser.end)
+        {
+            if (endTime != NULL)
+                *endTime = riser.end;
+            return &riser;
+        }
+    }
+    return NULL;
+}
+
 static const Drop *activeRealDrop(const Song &song, double position,
                                   double bpm, double *endTime = NULL)
 {
@@ -1603,16 +1627,17 @@ int LiveMusicEngine::sectionAt(const Song &song, double position) const
 {
     const double bpm = qMax(20.0, bpmAt(song, position));
 
-    // A dedicated build-up / riser marker takes precedence over the coarse
-    // song parts and lasts until the drop it leads into.
-    if (activeBuildDrop(song, position) != NULL)
-        return SectionBuild;
-
     // Real drops (not build-up markers) own a short impact window of a few
     // bars. After that the underlying song part takes over again so the
     // post-drop groove is matched by the actual following section.
     if (activeRealDrop(song, position, bpm) != NULL)
         return SectionDrop;
+
+    // A riser / build-up marker takes precedence over the coarse song parts
+    // and lasts until the drop it leads into.
+    if (activeRiser(song, position) != NULL
+            || activeBuildDrop(song, position) != NULL)
+        return SectionBuild;
 
     int partSection = SectionUnknown;
     foreach (const Part &part, song.parts)
@@ -1656,11 +1681,14 @@ double LiveMusicEngine::dropStrength(const Song &song, double position) const
         if (dropIsRealDrop(drop) == false || drop.confidence < 0.15)
             continue;
         const double dt = position - drop.time;
-        if (dt < 0.0 || dt > 4.0)
+        const double confidence = clamp01(drop.confidence);
+        const double decayWindow = 1.2 + 2.8 * confidence;
+        if (dt < 0.0 || dt > decayWindow)
             continue;
-        double s = qMax(0.35, drop.confidence) * std::exp(-dt / 1.35);
+        // Both the flash strength and how long it lingers follow confidence.
+        double s = confidence * std::exp(-dt / (0.85 + 0.65 * confidence));
         if (dt < 0.12)
-            s = qMax(s, 0.85);
+            s = qMax(s, 0.35 + 0.55 * confidence);
         strength = qMax(strength, s);
     }
     return clamp01(strength);
@@ -1680,9 +1708,10 @@ double LiveMusicEngine::buildStrength(const Song &song, double position) const
             end = drop.time + 6.0;
         if (position < drop.time - 0.25 || position >= end)
             continue;
+        const double confidence = clamp01(drop.confidence);
         const double span = qMax(1.5, end - drop.time);
         const double progress = clamp01((position - drop.time + 0.25) / span);
-        best = qMax(best, smoothStep(progress));
+        best = qMax(best, smoothStep(progress) * (0.45 + 0.55 * confidence));
     }
 
     // Normal anticipation before a real drop.
@@ -1693,8 +1722,35 @@ double LiveMusicEngine::buildStrength(const Song &song, double position) const
         const double dt = drop.time - position;
         if (dt <= 0.0 || dt > 8.0)
             continue;
-        const double s = 1.0 - smoothStep(dt / 8.0);
+        const double confidence = clamp01(drop.confidence);
+        const double s = (1.0 - smoothStep(dt / 8.0)) * (0.45 + 0.55 * confidence);
         best = qMax(best, s);
+    }
+
+    // Detected accelerating risers: climb to the fast peak and hold the
+    // build-up energy until the beat returns to normal. Low-confidence
+    // risers stay subtler than clearly detected ones.
+    foreach (const Riser &riser, song.risers)
+    {
+        if (riser.confidence < 0.20 || riser.end <= riser.start + 0.05)
+            continue;
+        if (position < riser.start - 0.25 || position >= riser.end)
+            continue;
+        const double confidenceScale = 0.50 + 0.50 * clamp01(riser.confidence);
+        const double peakTime = qBound(riser.start + 0.15,
+                                       riser.peak > riser.start ? riser.peak
+                                                                : riser.start + 0.5,
+                                       riser.end);
+        if (position <= peakTime)
+        {
+            const double progress = clamp01((position - riser.start + 0.25)
+                                            / qMax(0.2, peakTime - riser.start + 0.25));
+            best = qMax(best, smoothStep(progress) * confidenceScale);
+        }
+        else
+        {
+            best = qMax(best, 0.92 * confidenceScale);
+        }
     }
 
     // Song parts explicitly labelled pre-chorus / build / rise.
@@ -1716,6 +1772,100 @@ static bool sceneIsStrobeLike(int scene)
 {
     return scene == SceneStrobeDrop || scene == SceneWhiteOut
             || scene == SceneStrobeChase;
+}
+
+// Full visual cycle of each effect in beats. Effects whose cycle is longer
+// than the configured scene interval are allowed to run their complete
+// cycle before the next scene switch, unless a structural event interrupts
+// them (in which case the selector avoids starting them).
+static double sceneCycleBeats(int scene)
+{
+    switch (scene)
+    {
+    case ScenePulse: return 1.0;
+    case SceneColorChase: return 4.0;
+    case SceneRainbowSweep: return 4.0;
+    case SceneDualTone: return 4.0;
+    case SceneStrobeDrop: return 1.0;
+    case SceneGoboSpin: return 3.0;
+    case ScenePrismRush: return 2.0;
+    case SceneFanWave: return 4.0;
+    case SceneFigureEight: return 3.0;
+    case SceneSmokeBreak: return 5.0;
+    case SceneBuild: return 4.0;
+    case SceneWhiteOut: return 8.0;
+    case SceneBallyhoo: return 4.0;
+    case SceneMarquee: return 8.0;
+    case SceneAlternating: return 4.0;
+    case SceneColorWave: return 3.5;
+    case SceneRipple: return 3.0;
+    case SceneSparkle: return 4.0;
+    case SceneTwinkle: return 4.0;
+    case SceneComet: return 6.0;
+    case SceneScannerSweep: return 8.0;
+    case SceneColorWipe: return 12.0;
+    case ScenePinwheel: return 8.0;
+    case SceneSplitChase: return 4.0;
+    case SceneStrobeChase: return 1.0;
+    case SceneBreathe: return 8.0;
+    case SceneHeartbeat: return 1.0;
+    case SceneBlink: return 4.0;
+    case SceneChecker: return 4.0;
+    case SceneVULevels: return 4.0;
+    case SceneFireflies: return 4.0;
+    case SceneAmbientGlow: return 16.0;
+    case SceneColorFade: return 24.0;
+    case SceneSoftChase: return 16.0;
+    case SceneMoonlight: return 20.0;
+    case SceneSunrise: return 32.0;
+    case SceneDrift: return 28.0;
+    case SceneRoomWash: return 16.0;
+    default: return 4.0;
+    }
+}
+
+// The next structural moment that hands the show to a dedicated effect
+// (riser/build, drop impact or the next song part). Long looks must not be
+// triggered shortly before one of these moments because they would be cut.
+static double nextSpecialStart(const Song &song, double time)
+{
+    double next = (song.duration > time + 0.001) ? song.duration : 1.0e9;
+
+    foreach (const Part &part, song.parts)
+    {
+        if (part.start > time + 0.001)
+            next = qMin(next, part.start);
+        if (part.end > time + 0.001 && part.end < next)
+            next = qMin(next, part.end);
+    }
+
+    const double preBuildLead = 8.0 * 0.5333829368376322;
+    foreach (const Drop &drop, song.drops)
+    {
+        if (dropIsBuildLike(drop))
+        {
+            const double start = drop.time - 0.25;
+            if (start > time + 0.001)
+                next = qMin(next, qMax(0.0, start));
+        }
+        else if (drop.confidence >= 0.2)
+        {
+            const double start = drop.time - preBuildLead;
+            if (start > time + 0.001)
+                next = qMin(next, qMax(0.0, start));
+        }
+    }
+
+    foreach (const Riser &riser, song.risers)
+    {
+        if (riser.confidence < 0.20 || riser.end <= riser.start + 0.05)
+            continue;
+        const double start = riser.start - 0.25;
+        if (start > time + 0.001)
+            next = qMin(next, qMax(0.0, start));
+    }
+
+    return next;
 }
 
 static bool sceneIsCalmScene(int scene)
@@ -1804,6 +1954,52 @@ static double sceneEnergyScore(int scene)
     case SceneStrobeChase: return 0.95;
     case SceneStrobeDrop: return 0.98;
     default: return 0.58;
+    }
+}
+
+static double sceneBeatSyncScore(int scene)
+{
+    switch (scene)
+    {
+    case ScenePulse: return 0.95;
+    case SceneColorChase: return 0.90;
+    case SceneRainbowSweep: return 0.85;
+    case SceneDualTone: return 0.90;
+    case SceneStrobeDrop: return 1.00;
+    case SceneGoboSpin: return 0.75;
+    case ScenePrismRush: return 0.82;
+    case SceneFanWave: return 0.88;
+    case SceneFigureEight: return 0.90;
+    case SceneSmokeBreak: return 0.25;
+    case SceneBuild: return 0.95;
+    case SceneWhiteOut: return 1.00;
+    case SceneBallyhoo: return 1.00;
+    case SceneMarquee: return 0.95;
+    case SceneAlternating: return 0.98;
+    case SceneColorWave: return 0.85;
+    case SceneRipple: return 0.88;
+    case SceneSparkle: return 0.90;
+    case SceneTwinkle: return 0.82;
+    case SceneComet: return 0.92;
+    case SceneScannerSweep: return 0.80;
+    case SceneColorWipe: return 0.90;
+    case ScenePinwheel: return 0.92;
+    case SceneSplitChase: return 0.92;
+    case SceneStrobeChase: return 1.00;
+    case SceneBreathe: return 0.45;
+    case SceneHeartbeat: return 0.98;
+    case SceneBlink: return 0.95;
+    case SceneChecker: return 0.98;
+    case SceneVULevels: return 0.78;
+    case SceneFireflies: return 0.40;
+    case SceneAmbientGlow: return 0.32;
+    case SceneColorFade: return 0.35;
+    case SceneSoftChase: return 0.48;
+    case SceneMoonlight: return 0.30;
+    case SceneSunrise: return 0.38;
+    case SceneDrift: return 0.36;
+    case SceneRoomWash: return 0.42;
+    default: return 0.55;
     }
 }
 
@@ -1973,6 +2169,21 @@ int LiveMusicEngine::sceneAt(const FrameInfo &info) const
     const double target = clamp01(sectionTarget * drive
                                   + (info.stableEnergy - 0.60) * 0.35);
 
+    // Do not trigger an effect that cannot finish its cycle before the next
+    // riser, drop or song part. The scene start is used (not the current
+    // playback position) so the selected look stays stable for the whole
+    // rendition while the event approaches.
+    const double startTime = qMax(0.0, info.sceneStart);
+    double availableBeats = 1.0e9;
+    const double nextEvent = nextSpecialStart(m_song, startTime);
+    if (nextEvent < 1.0e8 && nextEvent > startTime + 0.001)
+    {
+        const double selectionBpm = qMax(20.0, info.bpm);
+        const double b0 = beatPositionAt(m_song, startTime, selectionBpm, NULL);
+        const double b1 = beatPositionAt(m_song, nextEvent, selectionBpm, NULL);
+        availableBeats = qMax(0.0, b1 - b0);
+    }
+
     QList<QPair<int, int> > pool;
     for (int scene = 0; scene < int(SceneCount); scene++)
     {
@@ -2007,6 +2218,11 @@ int LiveMusicEngine::sceneAt(const FrameInfo &info) const
         if (section == SectionDrop && scene == SceneSmokeBreak)
             continue;
 
+        // A look whose choreography cannot complete before the next special
+        // effect must not be triggered now.
+        if (sceneCycleBeats(scene) > availableBeats + 0.05)
+            continue;
+
         const double se = sceneEnergyScore(scene);
         if (calmness > 0.68
                 && (section == SectionIntro || section == SectionVerse
@@ -2016,6 +2232,16 @@ int LiveMusicEngine::sceneAt(const FrameInfo &info) const
             continue;
         const double diff = (se - target) / 0.17;
         double weight = 10.0 * std::exp(-0.5 * diff * diff);
+
+        // Prefer looks that visibly lock to the detected beat, especially in
+        // rhythmic sections with a stable tempo.
+        if (info.tempoStable && calmness < 0.62 && quietPassage == false
+                && (section == SectionVerse || section == SectionChorus
+                    || section == SectionDrop || section == SectionUnknown))
+        {
+            const double sync = sceneBeatSyncScore(scene);
+            weight *= 0.58 + 0.98 * sync;
+        }
 
         if (flashy)
         {
@@ -2060,7 +2286,7 @@ int LiveMusicEngine::sceneAt(const FrameInfo &info) const
     }
 
     if (pool.isEmpty())
-        pool.append(QPair<int, int>(SceneAmbientGlow, 100));
+        pool.append(QPair<int, int>(ScenePulse, 100));
 
     const quint32 songSeed = hashString(m_song.id + m_song.title + m_song.artist);
     const quint32 roleSeed = hashMix(songSeed, quint32(section * 131 + 17));
@@ -2360,10 +2586,6 @@ LiveMusicEngine::HeadLook LiveMusicEngine::sampleEffect(
     {
         return int(std::floor(qMax(0.0, beatPos) * subdivision));
     };
-    auto spatialSlot = [u]() -> double
-    {
-        return u;
-    };
 
     switch (scene)
     {
@@ -2377,18 +2599,20 @@ LiveMusicEngine::HeadLook LiveMusicEngine::sampleEffect(
     case SceneColorChase:
     {
         const double pass = frac(beatPos / 4.0);
-        const double d = frac(spatialSlot() - pass + 1.0);
-        const bool active = d < 0.34;
-        look.level = active ? (0.64 + 0.36 * (1.0 - d / 0.34)) * energyScale
-                            : 0.06 * energyScale;
-        look.color = (int(std::floor(beatPos / 4.0)) % 2 == 0) ? c0 : c1;
+        const double d = frac(u - pass + 1.0);
+        const double band = d < 0.44 ? smoothStep(1.0 - d / 0.44) : 0.0;
+        const bool first = (int(std::floor(beatPos / 4.0)) % 2 == 0);
+        const QColor baseColor = first ? c0 : c1;
+        const QColor chaseColor = first ? c1 : c0;
+        look.level = clamp01((0.16 + 0.76 * band) * energyScale * sectionScale);
+        look.color = mixColor(baseColor, chaseColor, 0.25 + 0.75 * band);
         break;
     }
     case SceneRainbowSweep:
     {
         const double sweep = frac(beatPos / 4.0);
         const double d = frac(u - sweep + 1.0);
-        const bool active = d < 0.42;
+        const double band = d < 0.50 ? smoothStep(1.0 - d / 0.50) : 0.0;
         if (m_settings.colorMode == ColorRainbow || m_settings.colorMode == ColorAuto)
         {
             double hue = std::fmod(u * 240.0 + v * 90.0 - position * 55.0, 360.0);
@@ -2398,17 +2622,17 @@ LiveMusicEngine::HeadLook LiveMusicEngine::sampleEffect(
         }
         else
         {
-            look.color = mixColor(c0, c1, d / 0.42);
+            look.color = mixColor(c0, c1, clamp01(0.15 + 0.65 * band));
         }
-        look.level = active ? smoothStep(1.0 - d / 0.42) * (0.78 + 0.22 * energyScale)
-                            : 0.05 * energyScale;
+        look.level = clamp01((0.15 + 0.76 * band)
+                             * (0.78 + 0.22 * energyScale) * sectionScale);
         break;
     }
     case SceneDualTone:
     {
-        const bool left = (v > 0.65) ? (u < 0.5) : (u < 0.5);
+        const bool left = u < 0.5;
         look.color = left ? c0 : c1;
-        look.level = clamp01((0.42 + 0.55 * pulse() + drop * 0.15)
+        look.level = clamp01((0.40 + 0.58 * pulse() + drop * 0.15)
                              * energyScale * sectionScale);
         break;
     }
@@ -2448,7 +2672,8 @@ LiveMusicEngine::HeadLook LiveMusicEngine::sampleEffect(
     case SceneFanWave:
     {
         const double w = wave(u * 2.2 + v * 0.5 - beatPos / 4.0);
-        look.level = w > 0.18 ? smoothStep((w - 0.18) / 0.82) * energyScale : 0.0;
+        look.level = clamp01((0.14 + 0.72 * smoothStep(w))
+                             * energyScale * sectionScale);
         look.color = mixColor(c0, c1, w);
         break;
     }
@@ -2456,7 +2681,8 @@ LiveMusicEngine::HeadLook LiveMusicEngine::sampleEffect(
     {
         const double w = wave(u * 2.0 + std::sin(v * M_PI * 2.0) * 0.4
                               - beatPos / 3.0);
-        look.level = clamp01((0.10 + 0.70 * smoothStep(w)) * energyScale * sectionScale);
+        look.level = clamp01((0.14 + 0.68 * smoothStep(w))
+                             * energyScale * sectionScale);
         look.color = mixColor(c0, c1, w);
         break;
     }
@@ -2469,13 +2695,24 @@ LiveMusicEngine::HeadLook LiveMusicEngine::sampleEffect(
     }
     case SceneBuild:
     {
-        const double p = clamp01(0.12 + 0.88 * build);
-        const double threshold = frac(beatPos / 4.0) * 0.25 + p * 0.9;
-        const bool on = u <= threshold;
-        look.level = on ? clamp01((0.35 + 0.65 * p) * energyScale) : 0.0;
-        look.color = mixColor(c0, c1, u);
-        if (on && build > 0.75 && beatPhase < 0.12)
-            look.level = 1.0;
+        // Whole-stage build-up: a rising wash floods every fixture while
+        // faster and faster sweeps and the beat pulse add urgency. At the
+        // peak the stage turns almost white-hot so the drop lands clearly.
+        const double p = clamp01(0.22 + 0.78 * build);
+        const double sweepBeats = 4.0 * qMax(0.28, 1.0 - 0.72 * build);
+        const double phase = frac(beatPos / sweepBeats);
+        const double sweep = 1.0 - std::fabs(2.0 * phase - 1.0);
+        const double d = (u - sweep) / 0.20;
+        const double band = std::exp(-0.5 * d * d);
+        const double beatPulse = pulse();
+        const double base = 0.20 + 0.60 * p;
+        double level = base + (0.16 + 0.28 * p) * band
+                + (0.16 + 0.10 * p) * beatPulse;
+        level = clamp01(level * (0.72 + 0.28 * energyScale));
+        look.level = level;
+        const QColor sweepColor = mixColor(c0, c1, clamp01(0.15 + 0.70 * sweep));
+        look.color = mixColor(sweepColor, QColor(Qt::white),
+                              clamp01(0.12 + 0.48 * build + 0.10 * beatPulse));
         break;
     }
     case SceneWhiteOut:
@@ -2501,139 +2738,132 @@ LiveMusicEngine::HeadLook LiveMusicEngine::sampleEffect(
     }
     case SceneMarquee:
     {
-        const int slotCount = 10;
-        const int slot = qBound(0, int(std::floor(u * slotCount)), slotCount - 1);
+        // Two opposite marquee waves keep both sides and the front moving
+        // over a visible whole-stage base wash instead of leaving most of
+        // the stage black for several beats.
+        const double pass = frac(beatPos / 8.0);
+        const double d1 = frac(u - pass + 1.0);
+        const double d2 = frac((1.0 - u) - pass + 1.0);
+        const double b1 = d1 < 0.36 ? smoothStep(1.0 - d1 / 0.36) : 0.0;
+        const double b2 = d2 < 0.36 ? smoothStep(1.0 - d2 / 0.36) : 0.0;
+        const double band = qMax(b1, b2);
         const int step = quantisedStep(1.0);
-        const int pos = ((slot - step) % slotCount + slotCount) % slotCount;
-        const int active = pos < 3 ? pos : 99;
-        if (active < 3)
-        {
-            look.level = active == 0 ? 1.0 : (active == 1 ? 0.55 : 0.22);
-            look.color = (step / 2) % 2 == 0 ? c0 : c1;
-        }
-        else
-            look.level = 0.0;
+        const QColor baseColor = ((step / 2) % 2 == 0) ? c0 : c1;
+        look.level = clamp01((0.16 + 0.74 * band) * energyScale * sectionScale);
+        look.color = mixColor(baseColor, c1, band * 0.35);
         break;
     }
     case SceneAlternating:
     {
         const int group = (ordinal + (info.beat / 2)) % 2;
         const bool on = group == 0;
-        look.level = onOff(on, 0.95 * energyScale) + (on ? 0.0 : 0.08 * energyScale);
+        look.level = onOff(on, 0.94 * energyScale) + (on ? 0.0 : 0.14 * energyScale);
         look.color = on ? c0 : c1;
         break;
     }
     case SceneColorWave:
     {
         const double w = wave(u * 1.4 + v * 1.1 - beatPos / 3.5);
-        look.level = w > 0.30 ? smoothStep((w - 0.30) / 0.70) * energyScale : 0.0;
+        look.level = clamp01((0.14 + 0.74 * smoothStep(w))
+                             * energyScale * sectionScale);
         look.color = mixColor(c0, c1, w);
         break;
     }
     case SceneRipple:
     {
-        const double phase = frac(centreDist * 2.2 - beatPos / 3.0);
-        const bool active = phase < 0.32;
-        look.level = active ? std::pow(1.0 - phase / 0.32, 1.3) * energyScale : 0.0;
-        look.color = (int(std::floor(centreDist * 2.2 - beatPos / 2.0)) % 2 == 0) ? c0 : c1;
+        const double ring = 0.5 + 0.5 * std::cos(
+                    (centreDist * 2.2 - beatPos / 3.0) * 2.0 * M_PI);
+        look.level = clamp01((0.16 + 0.74 * smoothStep(ring))
+                             * energyScale * sectionScale);
+        look.color = mixColor(c0, c1, clamp01(0.20 + 0.60 * ring
+                                              + 0.12 * std::sin(u * M_PI * 2.0)));
         break;
     }
     case SceneSparkle:
     {
-        const int step = quantisedStep(0.5);
+        const int step = quantisedStep(1.0);
         const quint32 r = hashMix(seed, quint32(step * 7919 + 17)) % 100u;
-        const bool on = int(r) < (24 + int(info.energy * 18.0));
-        if (on)
-        {
-            const double local = frac(beatPos * 0.5);
-            look.level = std::pow(std::sin(local * M_PI), 1.6) * 0.92 * energyScale;
-            look.color = (r % 3 == 0) ? c1 : c0;
-        }
-        else
-            look.level = 0.08 * energyScale;
+        const bool accent = int(r) < (14 + int(info.energy * 12.0));
+        const double p = pulse();
+        look.level = clamp01((accent ? 0.40 + 0.45 * p : 0.13)
+                             * energyScale * sectionScale);
+        look.color = mixColor(c0, c1, 0.42);
         break;
     }
     case SceneTwinkle:
     {
         const int step = quantisedStep(0.5);
         const quint32 r = hashMix(seed, quint32(step + 101)) % 100u;
-        if (int(r) < 24)
-        {
-            const double local = frac(beatPos * 0.5);
-            look.level = std::pow(std::sin(local * M_PI), 2.0) * 0.85 * energyScale;
-            look.color = (r % 2 == 0) ? c0 : c1;
-        }
-        else
-            look.level = 0.10 * energyScale;
+        const bool accent = int(r) < (16 + int(info.energy * 10.0));
+        look.level = clamp01((accent ? 0.42 : 0.13)
+                             * energyScale * sectionScale);
+        look.color = mixColor(c0, c1, 0.42);
         break;
     }
     case SceneComet:
     {
         const double head = frac(beatPos / 6.0);
         const double d = frac(head - u + 1.0);
-        const bool on = d < 0.28;
-        look.level = on ? std::pow(1.0 - d / 0.28, 1.6) * energyScale : 0.0;
-        look.color = mixColor(c1, c0, 1.0 - d / 0.28);
+        const double comet = d < 0.34 ? std::pow(1.0 - d / 0.34, 1.5) : 0.0;
+        look.level = clamp01((0.14 + 0.78 * comet)
+                             * energyScale * sectionScale);
+        look.color = mixColor(c0, c1, clamp01(0.22 + 0.60 * comet));
         break;
     }
     case SceneScannerSweep:
     {
-        const double scanner = 0.5 + 0.45 * std::sin(beatPos / 8.0 * 2.0 * M_PI);
-        const double target = (v > 0.6) ? 1.0 - scanner : scanner;
-        const double d = std::fabs(u - target);
-        const double width = 0.16 + 0.06 * energyScale;
-        const bool on = d < width;
-        look.level = on ? std::pow(1.0 - d / width, 1.4) * energyScale : 0.0;
-        look.color = c0;
+        const double scanner = 0.5 + 0.42 * std::sin(beatPos / 8.0 * 2.0 * M_PI);
+        const double mirror = 1.0 - scanner;
+        const double width = 0.24;
+        const double d1 = (u - scanner) / width;
+        const double d2 = (u - mirror) / width;
+        const double b1 = std::exp(-0.5 * d1 * d1);
+        const double b2 = std::exp(-0.5 * d2 * d2);
+        const double beam = qMax(b1, b2);
+        look.level = clamp01((0.16 + 0.70 * beam)
+                             * energyScale * sectionScale);
+        look.color = mixColor(c0, c1, clamp01(0.25 + 0.55 * b1));
         break;
     }
     case SceneColorWipe:
     {
+        // Symmetrical two-way colour wipe over a fully lit stage. The new
+        // colour sweeps left->right, then the old colour sweeps right->left;
+        // neither direction leaves the opposite side in darkness.
         const double cycle = frac(beatPos / 12.0);
-        double threshold = 0.0;
-        bool visible = true;
-        bool second = false;
-        if (cycle < 0.40)
-        {
-            threshold = cycle / 0.40;
-        }
-        else if (cycle < 0.55)
-        {
-            threshold = 1.0;
-        }
-        else if (cycle < 0.85)
-        {
-            threshold = 1.0 - (cycle - 0.55) / 0.30;
-            second = true;
-        }
-        else
-        {
-            visible = false;
-        }
-        const bool on = visible && u <= threshold;
-        look.level = on ? 0.95 * energyScale : 0.0;
-        look.color = second ? c1 : c0;
+        const bool forward = cycle < 0.5;
+        const double p = forward ? smoothStep(cycle / 0.5)
+                                 : smoothStep((cycle - 0.5) / 0.5);
+        const double coord = forward ? u : (1.0 - u);
+        const double edge = smoothStep(clamp01((p - coord) * 5.0 + 0.5));
+        const QColor from = forward ? c0 : c1;
+        const QColor to = forward ? c1 : c0;
+        look.color = mixColor(from, to, edge);
+        look.level = clamp01(lerp(0.66, 0.94, edge)
+                             * energyScale * sectionScale);
         break;
     }
     case ScenePinwheel:
     {
         const double angle = std::atan2(v - 0.5, u - 0.5)
                 + beatPos / 8.0 * 2.0 * M_PI;
-        const int wedges = 6;
-        const int wedge = int(std::floor((angle / (2.0 * M_PI) + 0.5) * wedges));
-        const bool on = ((wedge % 2) + 2) % 2 == 0;
-        look.level = on ? 0.92 * energyScale : 0.0;
-        look.color = on ? c0 : c1;
+        const double wedgePhase = (angle / (2.0 * M_PI) + 0.5) * 6.0;
+        const double wedge = 0.5 + 0.5 * std::cos(wedgePhase * 2.0 * M_PI);
+        look.level = clamp01((0.20 + 0.68 * smoothStep(wedge))
+                             * energyScale * sectionScale);
+        look.color = mixColor(c0, c1, wedge * 0.75);
         break;
     }
     case SceneSplitChase:
     {
         const double edgeDist = (u < 0.5) ? u * 2.0 : (1.0 - u) * 2.0;
-        const double moving = 0.5 + 0.5 * std::sin(beatPos / 4.0 * 2.0 * M_PI);
-        const double d = std::fabs(edgeDist - moving);
-        const bool on = d < 0.22;
-        look.level = on ? std::pow(1.0 - d / 0.22, 1.5) * energyScale : 0.0;
-        look.color = (u < 0.5) ? c0 : c1;
+        const double moving = 0.5 - 0.5 * std::cos(beatPos / 4.0 * 2.0 * M_PI);
+        const double d = (edgeDist - moving) / 0.34;
+        const double band = std::exp(-0.5 * d * d);
+        look.level = clamp01((0.15 + 0.74 * band)
+                             * energyScale * sectionScale);
+        look.color = mixColor(c0, c1, clamp01(0.18 + 0.55 * edgeDist
+                                              + 0.20 * band));
         break;
     }
     case SceneStrobeChase:
@@ -2670,13 +2900,13 @@ LiveMusicEngine::HeadLook LiveMusicEngine::sampleEffect(
             hit = 1.0 - (beatPhase - 0.22) / 0.13;
         if (hit > 0.02)
         {
-            look.level = (0.35 + 0.65 * hit) * energyScale;
+            look.level = (0.36 + 0.62 * hit) * energyScale;
             look.color = mixColor(c0, c1, hit * 0.25);
         }
         else
         {
-            look.level = 0.10 * energyScale;
-            look.color = c0;
+            look.level = 0.14 * energyScale;
+            look.color = mixColor(c0, c1, 0.35);
         }
         break;
     }
@@ -2689,47 +2919,50 @@ LiveMusicEngine::HeadLook LiveMusicEngine::sampleEffect(
         const double edge = qMin(frac(beatPos / 4.0) / 0.08,
                                  qMax(0.0, 1.0 - cycle) / 0.08);
         const double blend = qMin(1.0, edge);
-        look.level = (on ? 0.12 + 0.84 * blend : 0.12) * energyScale;
+        look.level = (on ? 0.16 + 0.78 * blend : 0.14) * energyScale;
         look.color = (info.bar % 2 == 0) ? c0 : c1;
         break;
     }
     case SceneChecker:
     {
+        // Musical checkerboard: every two beats swaps which cells are bright
+        // while the other half stays on a visible complementary wash. The
+        // per-beat pulse (below) supplies the beat, so this never becomes a
+        // high-frequency strobe.
         const int columns = (headCount > 8) ? 6 : 4;
         const int rows = (v > 0.01 && v < 0.99) ? 3 : 1;
         const int cx = qBound(0, int(std::floor(u * columns)), columns - 1);
         const int cy = qBound(0, int(std::floor(v * rows)), rows - 1);
-        const double subdivision = (info.section == SectionDrop
-                                    || info.section == SectionChorus) ? 4.0 : 2.0;
-        const int step = int(std::floor(qMax(0.0, beatPos) * subdivision));
+        const int step = int(std::floor(qMax(0.0, beatPos) / 2.0));
         const bool on = ((cx + cy + step) % 2) == 0;
-        look.level = onOff(on, 0.95 * energyScale);
-        look.color = ((cx + cy) % 2 == 0) ? c0 : c1;
+        look.level = clamp01((on ? 0.84 : 0.24) * energyScale * sectionScale);
+        look.color = on ? c0 : mixColor(c0, c1, 0.60);
         break;
     }
     case SceneVULevels:
     {
-        const double height = clamp01(0.15 + (0.35 + 0.55 * info.low) * energyScale);
-        const int column = qBound(0, int(std::floor(u * 8.0)), 7);
-        const double columnBoost = (column % 2 == 0) ? 1.0 : 0.85;
-        const double threshold = height * columnBoost;
-        const bool on = v <= threshold;
-        look.level = on ? 0.90 * energyScale : 0.0;
-        look.color = (v > threshold * 0.72) ? c1 : c0;
+        // Level-meter columns rise with the bass/beat but every fixture
+        // keeps a base glow so the front row never drops out completely.
+        const double height = clamp01((0.36 + (0.28 + 0.35 * info.low))
+                                      * (0.85 + 0.15 * energyScale)
+                                      + 0.10 * pulse());
+        const double inBar = smoothStep((height * 1.15 - v) * 6.0 + 0.5);
+        look.level = clamp01((0.16 + 0.72 * inBar)
+                             * energyScale * sectionScale);
+        look.color = mixColor(c0, c1, clamp01(0.20 + 0.55 * inBar
+                                              + 0.15 * v));
         break;
     }
     case SceneFireflies:
     {
-        const int step = quantisedStep(0.25);
+        const int step = quantisedStep(0.5);
         const quint32 r = hashMix(seed, quint32(step + 53)) % 100u;
-        if (int(r) < 16)
-        {
-            const double flicker = 0.55 + 0.45 * std::sin(beatPos * 2.0 + (seed % 7));
-            look.level = clamp01(flicker) * 0.55 * energyScale;
-            look.color = (r % 2 == 0) ? c0 : c1;
-        }
-        else
-            look.level = 0.09 * energyScale;
+        const bool accent = int(r) < (12 + int(info.energy * 10.0));
+        const double glow = 0.5 + 0.5 * std::sin(beatPos * M_PI
+                                                 + (seed % 7));
+        look.level = clamp01((accent ? 0.34 + 0.24 * glow : 0.13)
+                             * energyScale * sectionScale);
+        look.color = mixColor(c0, c1, 0.42);
         break;
     }
     case SceneAmbientGlow:
@@ -2804,6 +3037,69 @@ LiveMusicEngine::HeadLook LiveMusicEngine::sampleEffect(
     }
     }
 
+    // Whole-stage coverage floor for sparse or traveling effects. Individual
+    // fixtures may still dip for a beat during an alternating chase, but no
+    // side or front position sits completely dark for an extended period.
+    if (sceneIsStrobeLike(scene) == false && scene != SceneBuild)
+    {
+        double floorLevel = 0.10;
+        switch (scene)
+        {
+        case SceneColorChase:
+        case SceneRainbowSweep:
+        case SceneFanWave:
+        case SceneMarquee:
+        case SceneColorWave:
+        case SceneRipple:
+        case SceneSparkle:
+        case SceneTwinkle:
+        case SceneComet:
+        case SceneScannerSweep:
+        case ScenePinwheel:
+        case SceneSplitChase:
+        case SceneChecker:
+        case SceneVULevels:
+        case SceneFireflies:
+            floorLevel = 0.14;
+            break;
+        default:
+            break;
+        }
+        floorLevel *= 0.72 + 0.28 * energyScale;
+        if (look.level < floorLevel)
+        {
+            const QColor fill = mixColor(c0, c1, 0.38);
+            const double blend = clamp01(1.0 - look.level
+                                         / qMax(0.001, floorLevel));
+            look.color = mixColor(look.color, fill, blend);
+            look.level = floorLevel;
+        }
+    }
+
+    // Keep every look visibly locked to the beat: a short attack on each
+    // detected beat, stronger in rhythmic sections and in the build-up,
+    // subtle but still readable in calm passages.
+    if (sceneIsStrobeLike(scene) == false)
+    {
+        const bool rhythmicSection = info.section == SectionVerse
+                || info.section == SectionChorus || info.section == SectionDrop;
+        double pulseDepth = rhythmicSection ? 0.34 : 0.24;
+        if (info.section == SectionBuild)
+            pulseDepth = 0.50;
+        if (info.tempoStable == false)
+            pulseDepth *= 0.65;
+        if (sceneIsCalmScene(scene))
+            pulseDepth *= 0.70;
+        if (info.section == SectionIntro || info.section == SectionOutro
+                || info.section == SectionBreakdown)
+            pulseDepth *= 0.85;
+        pulseDepth = clamp01(pulseDepth);
+        const double beatPulse = pulse();
+        const double factor = (1.0 - 0.50 * pulseDepth)
+                + 1.05 * pulseDepth * beatPulse;
+        look.level = clamp01(look.level * factor);
+    }
+
     // A drop hits across the whole stage, even if the current scene is not
     // a dedicated strobe scene.
     if (info.drop > 0.01)
@@ -2840,18 +3136,16 @@ bool LiveMusicEngine::segmentReliable(const BpmSegment &segment, double fallback
     if (segment.bpm <= 20.0 || fallback <= 20.0)
         return false;
     const double confidence = clamp01(segment.confidence);
-    const double required = qMax(0.20, clamp01(globalConfidence) * 0.35);
+    const double required = qMax(0.18, clamp01(globalConfidence) * 0.30);
     const double ratio = std::fabs(segment.bpm - fallback) / fallback;
     if (confidence < required)
         return false;
-    if (ratio <= 0.09)
-        return true;
-    // A very confident, sustained segment may follow a real tempo change,
-    // but noisy low-confidence estimates never get to jump the beat.
     const double duration = segment.end - segment.start;
-    if (confidence >= 0.60 && ratio <= 0.40 && duration >= 6.0)
+    if (ratio <= 0.20 && duration >= 3.0)
         return true;
-    return confidence >= 0.55 && ratio <= 0.16 && duration >= 8.0;
+    // A confident, sustained segment may follow a real tempo change (or a
+    // slow/fast section), while low-confidence estimates still fall back.
+    return confidence >= 0.50 && ratio <= 0.45 && duration >= 2.0;
 }
 
 double LiveMusicEngine::effectiveSegmentBpm(const BpmSegment &segment,
@@ -2861,7 +3155,7 @@ double LiveMusicEngine::effectiveSegmentBpm(const BpmSegment &segment,
     if (segmentReliable(segment, fallback, globalConfidence) == false)
         return fallback;
     const double confidence = clamp01(segment.confidence);
-    const double weight = clamp01((confidence - 0.15) / 0.45);
+    const double weight = clamp01((confidence - 0.12) / 0.25);
     return lerp(fallback, segment.bpm, weight);
 }
 
@@ -3303,8 +3597,10 @@ FrameInfo LiveMusicEngine::frameInfo(double position) const
             || info.section == SectionOutro)
         changeBars = qMin(32, changeBars * 2);
     const double beatDuration = 60.0 / qMax(20.0, info.bpm);
+    const double slotBeats = qMax(4.0, changeBars * 4.0);
+
     int partIndex = -1;
-    double partStart = m_song.beatOffset;
+    double partStart = qMax(0.0, m_song.beatOffset);
     double partEnd = -1.0;
     for (int i = 0; i < m_song.parts.size(); i++)
     {
@@ -3333,122 +3629,75 @@ FrameInfo LiveMusicEngine::frameInfo(double position) const
         }
     }
 
-    const double anchorBeat = beatPositionAt(m_song, partStart, baseBpm, NULL);
-    const int localBar = qMax(0, int(std::floor((beatPos - anchorBeat + 1e-6) / 4.0)));
-    const int sceneSlot = localBar / changeBars;
-    const double startBeat = anchorBeat + sceneSlot * changeBars * 4.0;
-    double sceneStart = partStart;
-    if (sceneSlot > 0)
-        sceneStart = timeAtBeat(m_song, startBeat, partStart,
-                                qMax(partStart, position), baseBpm);
-    if (sceneStart > position)
-        sceneStart = position;
-
-    const double endBeat = anchorBeat + (sceneSlot + 1) * changeBars * 4.0;
-    double sceneEnd = position + changeBars * 4.0 * beatDuration;
-    if (partEnd > position)
+    // Structural intervals owned by special effects: risers, build-up
+    // markers, pre-drop builds and drop impacts. Normal scene renditions
+    // stop at their boundaries and may not start a look that would be cut
+    // short by them.
+    struct SpecialInterval
     {
-        const double partEndBeat = beatPositionAt(m_song, partEnd, baseBpm, NULL);
-        if (endBeat >= partEndBeat)
-            sceneEnd = partEnd;
-        else
-            sceneEnd = timeAtBeat(m_song, endBeat, position, partEnd, baseBpm);
+        SpecialInterval(double s = 0.0, double e = 0.0) : start(s), end(e) { }
+        double start;
+        double end;
+    };
+    QList<SpecialInterval> specials;
+    const double preBuildLead = 8.0 * 0.5333829368376322;
+    foreach (const Riser &riser, m_song.risers)
+    {
+        if (riser.confidence < 0.20 || riser.end <= riser.start + 0.05)
+            continue;
+        specials.append(SpecialInterval(qMax(0.0, riser.start - 0.25),
+                                        riser.end));
     }
-    else if (m_song.duration > position)
+    foreach (const Drop &drop, m_song.drops)
     {
-        const double durationBeat = beatPositionAt(m_song, m_song.duration,
-                                                   baseBpm, NULL);
-        if (endBeat >= durationBeat)
-            sceneEnd = m_song.duration;
-        else
-            sceneEnd = timeAtBeat(m_song, endBeat, position, m_song.duration,
-                                  baseBpm);
-    }
-    if (sceneEnd <= position)
-        sceneEnd = position + changeBars * 4.0 * beatDuration;
-
-    // Align the visual rendition boundaries with structural events so that
-    // risers, drop impacts and the post-drop section transition cleanly.
-    double buildEnd = -1.0;
-    const Drop *buildDrop = activeBuildDrop(m_song, position, &buildEnd);
-    double dropEnd = -1.0;
-    const Drop *realDrop = activeRealDrop(m_song, position, info.bpm, &dropEnd);
-    if (buildDrop != NULL)
-    {
-        const double buildStart = qMax(0.0, buildDrop->time);
-        if (position >= buildStart)
-            sceneStart = qMax(sceneStart, buildStart);
-        sceneEnd = qMin(sceneEnd, buildEnd);
-    }
-    else if (realDrop != NULL)
-    {
-        sceneStart = qMin(position, qMax(0.0, realDrop->time));
-        sceneEnd = dropEnd;
-        if (partEnd > position)
-            sceneEnd = qMin(sceneEnd, partEnd);
-    }
-    else if (info.section == SectionBuild)
-    {
-        const double nextDrop = nextRealDropAfter(m_song, position, 8.0);
-        if (nextDrop > position + 0.05)
+        if (dropIsBuildLike(drop))
         {
-            double lo = qMax(sceneStart, nextDrop - 8.0);
-            double hi = position;
-            if (lo < hi
-                    && buildStrength(m_song, lo) <= 0.45
-                    && buildStrength(m_song, hi) > 0.45)
-            {
-                for (int i = 0; i < 20; i++)
-                {
-                    const double mid = (lo + hi) * 0.5;
-                    if (buildStrength(m_song, mid) < 0.45)
-                        lo = mid;
-                    else
-                        hi = mid;
-                }
-                sceneStart = qMax(sceneStart, hi);
-            }
-            sceneEnd = qMin(sceneEnd, nextDrop);
+            double end = nextRealDropAfter(m_song, drop.time, 24.0);
+            if (end < 0.0)
+                end = drop.time + 6.0;
+            specials.append(SpecialInterval(qMax(0.0, drop.time - 0.25),
+                                            end));
+        }
+        else if (drop.confidence >= 0.2)
+        {
+            const double dropBpm = qMax(20.0, bpmAt(m_song, drop.time));
+            const double impact = dropImpactSeconds(dropBpm, drop.confidence);
+            specials.append(SpecialInterval(qMax(0.0, drop.time - preBuildLead),
+                                            drop.time + impact));
         }
     }
-    else
+    std::sort(specials.begin(), specials.end(),
+              [](const SpecialInterval &a, const SpecialInterval &b)
     {
-        double lastDropEnd = -1.0;
-        foreach (const Drop &drop, m_song.drops)
+        return a.start < b.start;
+    });
+    QList<SpecialInterval> mergedSpecials;
+    foreach (const SpecialInterval &interval, specials)
+    {
+        if (interval.end <= interval.start + 0.01)
+            continue;
+        if (mergedSpecials.isEmpty() == false
+                && interval.start <= mergedSpecials.last().end + 0.05)
         {
-            if (dropIsRealDrop(drop) == false || drop.confidence < 0.2)
-                continue;
-            const double duration = dropImpactSeconds(info.bpm, drop.confidence);
-            const double end = drop.time + duration;
-            if (end <= position && end > lastDropEnd)
-                lastDropEnd = end;
+            if (interval.end > mergedSpecials.last().end)
+                mergedSpecials.last().end = interval.end;
         }
-        if (lastDropEnd > sceneStart && lastDropEnd <= position)
-            sceneStart = lastDropEnd;
+        else
+        {
+            mergedSpecials.append(interval);
+        }
     }
-    if (sceneStart > position)
-        sceneStart = position;
-    if (sceneEnd <= position)
-        sceneEnd = position + changeBars * 4.0 * beatDuration;
 
-    info.sceneSlot = sceneSlot;
-    info.sceneStart = sceneStart;
-    info.sceneEnd = sceneEnd;
-    info.sectionOccurrence = occurrence;
-
-    // Average audio energy over the whole rendition. Scene choice and
-    // fixture gating use this stable value, never the interpolated frame
-    // energy, so a moving timeline value can never make a scene or fixture
-    // flicker on/off several times per second.
-    double selectionEnergy = -1.0;
-    if (m_song.timeline.isEmpty() == false && sceneEnd > sceneStart + 0.001)
+    auto averagedEnergy = [&](double from, double to) -> double
     {
+        if (m_song.timeline.isEmpty() || to <= from + 0.001)
+            return -1.0;
         double sum = 0.0;
         int count = 0;
         const int samples = 7;
         for (int i = 0; i < samples; i++)
         {
-            const double t = sceneStart + (sceneEnd - sceneStart)
+            const double t = from + (to - from)
                     * (double(i) + 0.5) / double(samples);
             const double e = timelineEnergy(m_song, t);
             if (e >= 0.0)
@@ -3457,13 +3706,291 @@ FrameInfo LiveMusicEngine::frameInfo(double position) const
                 count++;
             }
         }
-        if (count > 0)
-            selectionEnergy = sum / double(count);
+        return count > 0 ? clamp01(sum / double(count)) : -1.0;
+    };
+
+    bool inSpecial = false;
+    foreach (const SpecialInterval &interval, mergedSpecials)
+    {
+        if (position >= interval.start && position < interval.end)
+        {
+            inSpecial = true;
+            break;
+        }
     }
+
+    if (inSpecial)
+    {
+        // Special structural renditions (riser / build / drop impact) keep
+        // their dedicated boundaries and looks.
+        const double anchorPart = (partIndex >= 0) ? partStart
+                                                   : qMax(0.0, m_song.beatOffset);
+        const double anchorBeat = beatPositionAt(m_song, anchorPart, baseBpm, NULL);
+        const int localBar = qMax(0, int(std::floor(
+                    (beatPos - anchorBeat + 1e-6) / 4.0)));
+        const int sceneSlot = localBar / changeBars;
+        const double startBeat = anchorBeat + sceneSlot * changeBars * 4.0;
+        double sceneStart = anchorPart;
+        if (sceneSlot > 0)
+            sceneStart = timeAtBeat(m_song, startBeat, anchorPart,
+                                    qMax(anchorPart, position), baseBpm);
+        if (sceneStart > position)
+            sceneStart = position;
+
+        const double endBeat = anchorBeat + (sceneSlot + 1) * changeBars * 4.0;
+        double sceneEnd = position + changeBars * 4.0 * beatDuration;
+        if (partEnd > position)
+        {
+            const double partEndBeat = beatPositionAt(m_song, partEnd,
+                                                      baseBpm, NULL);
+            if (endBeat >= partEndBeat)
+                sceneEnd = partEnd;
+            else
+                sceneEnd = timeAtBeat(m_song, endBeat, position, partEnd,
+                                      baseBpm);
+        }
+        else if (m_song.duration > position)
+        {
+            const double durationBeat = beatPositionAt(m_song, m_song.duration,
+                                                       baseBpm, NULL);
+            if (endBeat >= durationBeat)
+                sceneEnd = m_song.duration;
+            else
+                sceneEnd = timeAtBeat(m_song, endBeat, position, m_song.duration,
+                                      baseBpm);
+        }
+        if (sceneEnd <= position)
+            sceneEnd = position + changeBars * 4.0 * beatDuration;
+
+        double buildEnd = -1.0;
+        const Drop *buildDrop = activeBuildDrop(m_song, position, &buildEnd);
+        double dropEnd = -1.0;
+        const Drop *realDrop = activeRealDrop(m_song, position, info.bpm,
+                                              &dropEnd);
+        double riserEnd = -1.0;
+        const Riser *riser = activeRiser(m_song, position, &riserEnd);
+        if (realDrop != NULL)
+        {
+            sceneStart = qMin(position, qMax(0.0, realDrop->time));
+            sceneEnd = dropEnd;
+            if (partEnd > position)
+                sceneEnd = qMin(sceneEnd, partEnd);
+        }
+        else if (riser != NULL)
+        {
+            if (position >= riser->start)
+                sceneStart = qMax(sceneStart, riser->start);
+            sceneEnd = qMin(sceneEnd, riserEnd);
+        }
+        else if (buildDrop != NULL)
+        {
+            const double buildStart = qMax(0.0, buildDrop->time);
+            if (position >= buildStart)
+                sceneStart = qMax(sceneStart, buildStart);
+            sceneEnd = qMin(sceneEnd, buildEnd);
+        }
+        else if (info.section == SectionBuild)
+        {
+            const double nextDrop = nextRealDropAfter(m_song, position, 8.0);
+            if (nextDrop > position + 0.05)
+            {
+                double lo = qMax(sceneStart, nextDrop - 8.0);
+                double hi = position;
+                if (lo < hi
+                        && buildStrength(m_song, lo) <= 0.45
+                        && buildStrength(m_song, hi) > 0.45)
+                {
+                    for (int i = 0; i < 20; i++)
+                    {
+                        const double mid = (lo + hi) * 0.5;
+                        if (buildStrength(m_song, mid) < 0.45)
+                            lo = mid;
+                        else
+                            hi = mid;
+                    }
+                    sceneStart = qMax(sceneStart, hi);
+                }
+                sceneEnd = qMin(sceneEnd, nextDrop);
+            }
+        }
+        else
+        {
+            double lastDropEnd = -1.0;
+            foreach (const Drop &drop, m_song.drops)
+            {
+                if (dropIsRealDrop(drop) == false || drop.confidence < 0.2)
+                    continue;
+                const double duration = dropImpactSeconds(info.bpm,
+                                                          drop.confidence);
+                const double end = drop.time + duration;
+                if (end <= position && end > lastDropEnd)
+                    lastDropEnd = end;
+            }
+            if (lastDropEnd > sceneStart && lastDropEnd <= position)
+                sceneStart = lastDropEnd;
+        }
+        if (sceneStart > position)
+            sceneStart = position;
+        if (sceneEnd <= position)
+            sceneEnd = position + changeBars * 4.0 * beatDuration;
+
+        info.sceneSlot = sceneSlot;
+        info.sceneStart = sceneStart;
+        info.sceneEnd = sceneEnd;
+        info.sectionOccurrence = occurrence;
+
+        double selectionEnergy = averagedEnergy(sceneStart, sceneEnd);
+        if (selectionEnergy < 0.0)
+            selectionEnergy = sectionBaseEnergy(info.section) / 100.0;
+        info.stableEnergy = clamp01(selectionEnergy);
+        info.scene = sceneAt(info);
+        info.sceneName = sceneName(info.scene);
+        info.activeFixtures = m_fixtures.size();
+        return info;
+    }
+
+    // Normal section: plan renditions from the start of the song part to
+    // the current position. Every effect gets at least one full slot unless
+    // its own cycle is longer, in which case the rendition is extended
+    // until the cycle completes. Effects that cannot complete before the
+    // next structural event are excluded by sceneAt().
+    const double planStart = (partIndex >= 0) ? partStart
+                                              : qMax(0.0, m_song.beatOffset);
+    double planEnd = (partIndex >= 0) ? partEnd
+                                      : ((m_song.duration > planStart)
+                                         ? m_song.duration
+                                         : position + slotBeats * beatDuration);
+    if (planEnd <= planStart + 0.001)
+        planEnd = position + slotBeats * beatDuration;
+
+    const double anchorBeat = beatPositionAt(m_song, planStart, baseBpm, NULL);
+
+    auto sceneForRendition = [&](double start, int slot,
+                                 double nominalEnd) -> int
+    {
+        FrameInfo selection;
+        selection.position = start;
+        selection.bpm = qMax(20.0, bpmAt(m_song, start));
+        selection.tempoStable = tempoStableAt(m_song, start);
+        selection.section = sectionAt(m_song, start);
+        selection.style = info.style;
+        selection.sceneSlot = slot;
+        selection.sectionOccurrence = occurrence;
+        selection.sceneStart = start;
+        selection.sceneEnd = nominalEnd;
+        selection.drop = dropStrength(m_song, start);
+        double stable = averagedEnergy(start, nominalEnd);
+        if (stable < 0.0)
+            stable = sectionBaseEnergy(selection.section) / 100.0;
+        selection.stableEnergy = clamp01(stable);
+        return sceneAt(selection);
+    };
+
+    struct Rendition
+    {
+        Rendition() : start(0), end(0), slot(0), scene(ScenePulse) { }
+        double start;
+        double end;
+        int slot;
+        int scene;
+    };
+
+    Rendition activeRendition;
+    bool haveRendition = false;
+    double cursor = planStart;
+    int lastSlot = -1;
+
+    for (int guard = 0; guard < 400; guard++)
+    {
+        bool skipped = false;
+        foreach (const SpecialInterval &interval, mergedSpecials)
+        {
+            if (cursor >= interval.start - 1e-6 && cursor < interval.end - 1e-6)
+            {
+                cursor = qMin(planEnd, interval.end);
+                skipped = true;
+                break;
+            }
+        }
+        if (skipped)
+        {
+            if (cursor >= planEnd - 1e-6)
+                break;
+            continue;
+        }
+
+        double stop = planEnd;
+        foreach (const SpecialInterval &interval, mergedSpecials)
+        {
+            if (interval.start > cursor + 0.001)
+                stop = qMin(stop, interval.start);
+        }
+        if (stop <= cursor + 1e-6)
+        {
+            stop = planEnd;
+            if (stop <= cursor + 1e-6)
+                break;
+        }
+
+        const double startBeat = beatPositionAt(m_song, cursor, baseBpm, NULL);
+        int rawSlot = qMax(0, int(std::floor(
+                    (startBeat - anchorBeat + 1e-6) / slotBeats)));
+        if (rawSlot <= lastSlot)
+            rawSlot = lastSlot + 1;
+
+        const double stopBeat = beatPositionAt(m_song, stop, baseBpm, NULL);
+        double nominalEnd = stop;
+        const double nominalTarget = startBeat + slotBeats;
+        if (stopBeat >= nominalTarget)
+            nominalEnd = timeAtBeat(m_song, nominalTarget, cursor, stop, baseBpm);
+
+        const int scene = sceneForRendition(cursor, rawSlot, nominalEnd);
+        const double cycleBeats = sceneCycleBeats(scene);
+        const double requiredBeats = qMax(slotBeats, cycleBeats);
+        const double targetBeat = startBeat + requiredBeats;
+        double endTime = stop;
+        if (stopBeat >= targetBeat - 1e-6)
+            endTime = timeAtBeat(m_song, targetBeat, cursor, stop, baseBpm);
+        if (endTime <= cursor + 0.001)
+            endTime = qMin(stop, cursor + 0.05);
+
+        activeRendition.start = cursor;
+        activeRendition.end = endTime;
+        activeRendition.slot = rawSlot;
+        activeRendition.scene = scene;
+        haveRendition = true;
+        lastSlot = rawSlot;
+
+        if (position < endTime - 1e-6)
+            break;
+        cursor = endTime;
+        if (cursor >= planEnd - 1e-6)
+            break;
+    }
+
+    if (haveRendition == false)
+    {
+        activeRendition.start = qMax(planStart, position);
+        activeRendition.end = activeRendition.start + slotBeats * beatDuration;
+        activeRendition.slot = 0;
+        activeRendition.scene = sceneAt(info);
+    }
+
+    if (activeRendition.start > position)
+        activeRendition.start = position;
+    if (activeRendition.end <= position)
+        activeRendition.end = position + slotBeats * beatDuration;
+
+    info.sceneSlot = activeRendition.slot;
+    info.sceneStart = activeRendition.start;
+    info.sceneEnd = activeRendition.end;
+    info.sectionOccurrence = occurrence;
+
+    double selectionEnergy = averagedEnergy(info.sceneStart, info.sceneEnd);
     if (selectionEnergy < 0.0)
         selectionEnergy = sectionBaseEnergy(info.section) / 100.0;
     info.stableEnergy = clamp01(selectionEnergy);
-    info.scene = sceneAt(info);
+    info.scene = activeRendition.scene;
     info.sceneName = sceneName(info.scene);
     info.activeFixtures = m_fixtures.size();
 

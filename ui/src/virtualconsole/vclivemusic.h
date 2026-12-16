@@ -195,6 +195,7 @@ private:
     QLabel *m_infoLabel;
     QLabel *m_sceneLabel;
     QLabel *m_timeLabel;
+    QWidget *m_beatIndicator;
     QProgressBar *m_progressBar;
     QWidget *m_presetContainer;
     FlowLayout *m_presetLayout;

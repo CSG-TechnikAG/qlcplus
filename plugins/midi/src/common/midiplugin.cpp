@@ -24,6 +24,7 @@
 #endif
 
 #include <QDebug>
+#include <QThread>
 
 #include "configuremidiplugin.h"
 #include "midioutputdevice.h"
@@ -199,6 +200,41 @@ void MidiPlugin::writeUniverse(quint32 universe, quint32 output, const QByteArra
     MidiOutputDevice* dev = outputDevice(output);
     if (dev != NULL && dataChanged)
         dev->writeUniverse(data);
+}
+
+bool MidiPlugin::sendRawData(quint32 output, const QByteArray &data)
+{
+    MidiOutputDevice* dev = outputDevice(output);
+    if (dev == NULL || data.isEmpty())
+        return false;
+
+    const bool wasOpen = dev->isOpen();
+    if (wasOpen == false && dev->open() == false)
+        return false;
+
+    if (uchar(data.at(0)) == 0xF0)
+    {
+        dev->writeSysEx(data);
+    }
+    else if (data.size() == 3)
+    {
+        dev->writeFeedback(uchar(data.at(0)), uchar(data.at(1)), uchar(data.at(2)));
+    }
+    else
+    {
+        if (wasOpen == false)
+            dev->close();
+        return false;
+    }
+
+    if (wasOpen == false)
+    {
+        // Let the platform MIDI stack flush short messages before closing
+        // the temporarily opened device.
+        QThread::msleep(10);
+        dev->close();
+    }
+    return true;
 }
 
 MidiOutputDevice* MidiPlugin::outputDevice(quint32 output) const

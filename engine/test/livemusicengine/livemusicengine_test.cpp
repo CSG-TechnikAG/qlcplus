@@ -17,6 +17,7 @@
 #include "qlcfile.h"
 #include "fixture.h"
 #include "doc.h"
+#include "monitorproperties.h"
 
 #include "livemusicengine_test.h"
 #include "../common/resource_paths.h"
@@ -543,15 +544,15 @@ void LiveMusicEngine_Test::effectLibrary()
         LiveMusic::FrameInfo info;
         const QMap<QPair<quint32, quint32>, uchar> frame = engine.render(pos, &info);
         scenes.insert(info.scene);
-        bool anyOn = false;
-        bool anyOff = false;
+        int minLevel = 255;
+        int maxLevel = 0;
         for (int h = 0; h < 12; h++)
         {
-            const uchar v = frame.value(QPair<quint32, quint32>(nerve->id(), 8 + h * 5));
-            if (v > 10) anyOn = true;
-            else anyOff = true;
+            const int v = int(frame.value(QPair<quint32, quint32>(nerve->id(), 8 + h * 5)));
+            minLevel = qMin(minLevel, v);
+            maxLevel = qMax(maxLevel, v);
         }
-        if (anyOn && anyOff)
+        if (maxLevel > 10 && minLevel < maxLevel * 0.65)
             sawOffSegment = true;
     }
     QVERIFY(scenes.size() >= 3);
@@ -1350,4 +1351,588 @@ void LiveMusicEngine_Test::sceneStability()
     QVERIFY2(derbyChanges <= 2, qPrintable(QString("derby gating changes %1").arg(derbyChanges)));
 }
 
+
+void LiveMusicEngine_Test::riserAndSegmentedBpm()
+{
+    LiveMusic::Song song = makeSong();
+    song.id = "riser-segments";
+    song.title = "Riser Segment Test";
+    song.artist = "Test";
+    song.genre = "EDM";
+    song.bpm = 100.0;
+    song.bpmConfidence = 0.7;
+    song.lowConfidence = false;
+    song.duration = 60.0;
+    song.parts.clear();
+    song.drops.clear();
+    LiveMusic::Part verse;
+    verse.start = 0.0; verse.end = 60.0;
+    verse.type = "verse"; verse.label = "Verse 1";
+    song.parts.append(verse);
+
+    LiveMusic::BpmSegment s1;
+    s1.start = 0.0; s1.end = 30.0; s1.bpm = 100.0; s1.confidence = 0.45;
+    LiveMusic::BpmSegment s2;
+    s2.start = 30.0; s2.end = 45.0; s2.bpm = 120.0; s2.confidence = 0.55;
+    LiveMusic::BpmSegment s3;
+    s3.start = 45.0; s3.end = 60.0; s3.bpm = 90.0; s3.confidence = 0.40;
+    song.bpmSegments << s1 << s2 << s3;
+
+    LiveMusic::Riser riser;
+    riser.start = 10.0;
+    riser.peak = 14.0;
+    riser.end = 16.0;
+    riser.startBpm = 100.0;
+    riser.peakBpm = 360.0;
+    riser.endBpm = 100.0;
+    riser.confidence = 0.7;
+    song.risers.append(riser);
+
+    Fixture *par = addFixture("Showtec", "Compact Par 18 MKII", "6 Channel", 0);
+    QVERIFY(par != NULL);
+    LiveMusic::LiveMusicEngine engine(m_doc);
+    LiveMusic::FixtureConfig config;
+    config.fixtureId = par->id();
+    config.allChannels = true;
+    engine.setFixtures(QList<LiveMusic::FixtureConfig>() << config);
+    LiveMusic::ShowSettings settings;
+    settings.style = LiveMusic::StyleEDM;
+    settings.energy = 100;
+    engine.setSettings(settings);
+    engine.setSong(song);
+    LiveMusic::Playback playback = makePlayback();
+    playback.duration = song.duration;
+    engine.setPlayback(playback);
+
+    // Segmented BPM is followed locally (with a stable beat grid).
+    QVERIFY(qAbs(engine.frameInfo(5.0).bpm - 100.0) < 0.5);
+    QVERIFY(qAbs(engine.frameInfo(35.0).bpm - 120.0) < 0.5);
+    QVERIFY(qAbs(engine.frameInfo(50.0).bpm - 90.0) < 0.5);
+    QVERIFY(engine.frameInfo(35.0).beat > engine.frameInfo(5.0).beat);
+
+    const LiveMusic::FrameInfo rise = engine.frameInfo(12.0);
+    QCOMPARE(rise.section, int(LiveMusic::SectionBuild));
+    QCOMPARE(rise.scene, int(LiveMusic::SceneBuild));
+    QCOMPARE(engine.frameInfo(15.0).scene, int(LiveMusic::SceneBuild));
+
+    // After the riser returns to the normal tempo the regular verse resumes.
+    const LiveMusic::FrameInfo after = engine.frameInfo(16.5);
+    QCOMPARE(after.section, int(LiveMusic::SectionVerse));
+    QVERIFY(after.scene != LiveMusic::SceneBuild);
+    QVERIFY(after.sceneStart <= after.position + 1e-6);
+}
+
+void LiveMusicEngine_Test::confidenceWeighting()
+{
+    Fixture *par = addFixture("Showtec", "Compact Par 18 MKII", "6 Channel", 0);
+    QVERIFY(par != NULL);
+
+    LiveMusic::LiveMusicEngine engine(m_doc);
+    LiveMusic::FixtureConfig config;
+    config.fixtureId = par->id();
+    config.allChannels = true;
+    engine.setFixtures(QList<LiveMusic::FixtureConfig>() << config);
+    LiveMusic::ShowSettings settings;
+    settings.style = LiveMusic::StyleEDM;
+    settings.energy = 70;
+    settings.allowStrobe = false;
+    settings.changeBars = 4;
+    engine.setSettings(settings);
+
+    LiveMusic::Song base = makeSong();
+    base.id = "confidence-drop";
+    base.title = "Confidence Drop";
+    base.artist = "Test";
+    base.genre = "EDM";
+    base.duration = 60.0;
+    base.bpm = 120.0;
+    base.parts.clear();
+    base.drops.clear();
+    base.risers.clear();
+    LiveMusic::Part verse;
+    verse.start = 0.0; verse.end = 60.0;
+    verse.type = "verse"; verse.label = "Verse 1";
+    base.parts << verse;
+
+    LiveMusic::Song strong = base;
+    LiveMusic::Drop strongDrop;
+    strongDrop.time = 10.0;
+    strongDrop.confidence = 0.95;
+    strongDrop.type = "drop";
+    strongDrop.label = "Drop";
+    strong.drops << strongDrop;
+
+    LiveMusic::Song weak = base;
+    LiveMusic::Drop weakDrop = strongDrop;
+    weakDrop.confidence = 0.25;
+    weak.drops << weakDrop;
+
+    LiveMusic::Playback playback = makePlayback();
+    playback.duration = strong.duration;
+    engine.setPlayback(playback);
+
+    engine.setSong(strong);
+    const LiveMusic::FrameInfo strongInfo = engine.frameInfo(15.0);
+    const LiveMusic::FrameInfo strongPlacement = engine.frameInfo(10.5);
+    engine.setSong(weak);
+    const LiveMusic::FrameInfo weakInfo = engine.frameInfo(15.0);
+    const LiveMusic::FrameInfo weakPlacement = engine.frameInfo(10.5);
+    QCOMPARE(strongInfo.section, int(LiveMusic::SectionDrop));
+    QVERIFY2(weakInfo.section != int(LiveMusic::SectionDrop),
+             "low-confidence drop impact should end earlier");
+    QVERIFY(strongPlacement.drop > weakPlacement.drop + 0.20);
+
+    // Riser confidence scales the build brightness instead of treating a
+    // weak and a strong detection identically.
+    LiveMusic::Song strongRiser = base;
+    LiveMusic::Riser riser;
+    riser.start = 10.0; riser.peak = 14.0; riser.end = 16.0;
+    riser.startBpm = 120.0; riser.peakBpm = 280.0; riser.endBpm = 120.0;
+    riser.confidence = 0.95;
+    strongRiser.risers << riser;
+    LiveMusic::Song weakRiser = strongRiser;
+    weakRiser.risers[0].confidence = 0.20;
+
+    auto rgbSum = [&](const QMap<QPair<quint32, quint32>, uchar> &frame) -> int
+    {
+        return int(frame.value(QPair<quint32, quint32>(par->id(), 1)))
+             + int(frame.value(QPair<quint32, quint32>(par->id(), 2)))
+             + int(frame.value(QPair<quint32, quint32>(par->id(), 3)));
+    };
+    engine.setSong(strongRiser);
+    const int strongLevel = rgbSum(engine.render(14.2));
+    engine.setSong(weakRiser);
+    const int weakLevel = rgbSum(engine.render(14.2));
+    QVERIFY2(strongLevel > weakLevel + 30,
+             qPrintable(QString("strong riser level %1 weak %2")
+                        .arg(strongLevel).arg(weakLevel)));
+}
+
 QTEST_MAIN(LiveMusicEngine_Test)
+
+void LiveMusicEngine_Test::wholeStageCoverageAndBeat()
+{
+    struct Placed
+    {
+        Fixture *fixture;
+        int group; // 0 left, 1 right, 2 front
+    };
+    QList<Placed> placed;
+    const double xs[] = { 1300, 1300, 1300, 1300,
+                          5100, 5100, 5100, 5100,
+                          3200, 1400, 5000 };
+    const double ys[] = { 1600, 2200, 2800, 3400,
+                          1600, 2200, 2800, 3400,
+                          4700, 4600, 4640 };
+    const int groups[] = { 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2 };
+    quint32 address = 0;
+    for (int i = 0; i < 11; i++)
+    {
+        Fixture *fixture = addFixture("Showtec", "Compact Par 18 MKII",
+                                      "6 Channel", address);
+        QVERIFY(fixture != NULL);
+        address += 6;
+        m_doc->monitorProperties()->setFixturePosition(
+                    fixture->id(), 0, 0,
+                    QVector3D(float(xs[i]), float(ys[i]), 2.5f));
+        Placed p;
+        p.fixture = fixture;
+        p.group = groups[i];
+        placed.append(p);
+    }
+
+    LiveMusic::Song song = makeSong();
+    song.id = "stage-coverage";
+    song.title = "Whole Stage";
+    song.artist = "Test";
+    song.genre = "Dance";
+    song.duration = 60.0;
+    song.bpm = 128.0;
+    song.beatOffset = 0.0;
+    song.lowConfidence = false;
+    song.bpmConfidence = 0.7;
+    song.parts.clear();
+    song.drops.clear();
+    LiveMusic::Part verse;
+    verse.start = 0.0; verse.end = 30.0;
+    verse.type = "verse"; verse.label = "Verse 1";
+    LiveMusic::Part chorus;
+    chorus.start = 30.0; chorus.end = 60.0;
+    chorus.type = "chorus"; chorus.label = "Chorus 1";
+    song.parts << verse << chorus;
+
+    LiveMusic::LiveMusicEngine engine(m_doc);
+    QList<LiveMusic::FixtureConfig> configs;
+    foreach (const Placed &p, placed)
+    {
+        LiveMusic::FixtureConfig config;
+        config.fixtureId = p.fixture->id();
+        config.allChannels = true;
+        configs << config;
+    }
+    engine.setFixtures(configs);
+    LiveMusic::ShowSettings settings;
+    settings.style = LiveMusic::StyleParty;
+    settings.colorMode = LiveMusic::ColorRainbow;
+    settings.energy = 100;
+    settings.changeBars = 2;
+    settings.allowStrobe = false;
+    settings.allowColor = true;
+    settings.allowMovement = true;
+    settings.allowSmoke = false;
+    engine.setSettings(settings);
+    engine.setSong(song);
+    LiveMusic::Playback playback = makePlayback();
+    playback.duration = song.duration;
+    playback.title = song.title;
+    playback.artist = song.artist;
+    engine.setPlayback(playback);
+
+    auto brightness = [&](const QMap<QPair<quint32, quint32>, uchar> &frame,
+                          Fixture *fixture) -> int
+    {
+        return int(frame.value(QPair<quint32, quint32>(fixture->id(), 0)));
+    };
+
+    QVector<int> darkFrames(placed.size(), 0);
+    int maxDarkFrames = 0;
+    double groupBeatOn[3] = { 0.0, 0.0, 0.0 };
+    double groupBeatOff[3] = { 0.0, 0.0, 0.0 };
+    int beatSamples = 0;
+    const double fps = 30.0;
+    for (int step = 0; step <= int(song.duration * fps); step++)
+    {
+        const double pos = double(step) / fps;
+        const QMap<QPair<quint32, quint32>, uchar> frame = engine.render(pos);
+        for (int i = 0; i < placed.size(); i++)
+        {
+            const int v = brightness(frame, placed.at(i).fixture);
+            if (v < 4)
+            {
+                darkFrames[i]++;
+                maxDarkFrames = qMax(maxDarkFrames, darkFrames[i]);
+            }
+            else
+            {
+                darkFrames[i] = 0;
+            }
+        }
+    }
+    // No lamp may sit dark for more than a short accent gap.
+    QVERIFY2(maxDarkFrames <= int(0.25 * fps),
+             qPrintable(QString("longest dark run = %1 frames").arg(maxDarkFrames)));
+
+    // Beat pulse must be readable on every stage area (left, right, front).
+    const double beatDuration = 60.0 / song.bpm;
+    const int firstBeat = int(std::ceil(32.0 / beatDuration));
+    for (int b = 0; b < 50; b++)
+    {
+        const double beatTime = (firstBeat + b) * beatDuration;
+        const double onPos = beatTime + 0.015;
+        const double offPos = beatTime + 0.82 * beatDuration;
+        if (onPos > 58.0 || offPos > 58.0)
+            break;
+        const LiveMusic::FrameInfo onInfo = engine.frameInfo(onPos);
+        const LiveMusic::FrameInfo offInfo = engine.frameInfo(offPos);
+        if (onInfo.sceneStart != offInfo.sceneStart)
+            continue;
+        const QMap<QPair<quint32, quint32>, uchar> onFrame = engine.render(onPos);
+        const QMap<QPair<quint32, quint32>, uchar> offFrame = engine.render(offPos);
+        for (int i = 0; i < placed.size(); i++)
+        {
+            const int g = placed.at(i).group;
+            groupBeatOn[g] += brightness(onFrame, placed.at(i).fixture);
+            groupBeatOff[g] += brightness(offFrame, placed.at(i).fixture);
+        }
+        beatSamples++;
+    }
+    QVERIFY(beatSamples > 10);
+    for (int g = 0; g < 3; g++)
+    {
+        QVERIFY2(groupBeatOn[g] > groupBeatOff[g] * 1.05,
+                 qPrintable(QString("group %1 on=%2 off=%3")
+                            .arg(g).arg(groupBeatOn[g]).arg(groupBeatOff[g])));
+    }
+}
+
+static double testSceneCycleBeats(int scene)
+{
+    switch (scene)
+    {
+    case LiveMusic::ScenePulse: return 1.0;
+    case LiveMusic::SceneColorChase: return 4.0;
+    case LiveMusic::SceneRainbowSweep: return 4.0;
+    case LiveMusic::SceneDualTone: return 4.0;
+    case LiveMusic::SceneStrobeDrop: return 1.0;
+    case LiveMusic::SceneGoboSpin: return 3.0;
+    case LiveMusic::ScenePrismRush: return 2.0;
+    case LiveMusic::SceneFanWave: return 4.0;
+    case LiveMusic::SceneFigureEight: return 3.0;
+    case LiveMusic::SceneSmokeBreak: return 5.0;
+    case LiveMusic::SceneBuild: return 4.0;
+    case LiveMusic::SceneWhiteOut: return 8.0;
+    case LiveMusic::SceneBallyhoo: return 4.0;
+    case LiveMusic::SceneMarquee: return 8.0;
+    case LiveMusic::SceneAlternating: return 4.0;
+    case LiveMusic::SceneColorWave: return 3.5;
+    case LiveMusic::SceneRipple: return 3.0;
+    case LiveMusic::SceneSparkle: return 4.0;
+    case LiveMusic::SceneTwinkle: return 4.0;
+    case LiveMusic::SceneComet: return 6.0;
+    case LiveMusic::SceneScannerSweep: return 8.0;
+    case LiveMusic::SceneColorWipe: return 12.0;
+    case LiveMusic::ScenePinwheel: return 8.0;
+    case LiveMusic::SceneSplitChase: return 4.0;
+    case LiveMusic::SceneStrobeChase: return 1.0;
+    case LiveMusic::SceneBreathe: return 8.0;
+    case LiveMusic::SceneHeartbeat: return 1.0;
+    case LiveMusic::SceneBlink: return 4.0;
+    case LiveMusic::SceneChecker: return 4.0;
+    case LiveMusic::SceneVULevels: return 4.0;
+    case LiveMusic::SceneFireflies: return 4.0;
+    case LiveMusic::SceneAmbientGlow: return 16.0;
+    case LiveMusic::SceneColorFade: return 24.0;
+    case LiveMusic::SceneSoftChase: return 16.0;
+    case LiveMusic::SceneMoonlight: return 20.0;
+    case LiveMusic::SceneSunrise: return 32.0;
+    case LiveMusic::SceneDrift: return 28.0;
+    case LiveMusic::SceneRoomWash: return 16.0;
+    default: return 4.0;
+    }
+}
+
+void LiveMusicEngine_Test::effectDurationsAndSpecialEvents()
+{
+    // Long calm effects must run their full cycle instead of being cut at
+    // the regular scene-slot boundary.
+    bool sawLongEffect = false;
+    for (int s = 0; s < 8 && sawLongEffect == false; s++)
+    {
+        LiveMusic::Song song;
+        song.id = QString("long-effect-%1").arg(s);
+        song.title = QString("Quiet Waves %1").arg(s);
+        song.artist = "Test";
+        song.genre = "Acoustic";
+        song.duration = 180.0;
+        song.bpm = 90.0;
+        song.loudness = -20.0;
+        song.dynamicRange = 12.0;
+        song.lowConfidence = false;
+        song.bpmConfidence = 0.75;
+        LiveMusic::Part part;
+        part.start = 0.0; part.end = 180.0;
+        part.type = "verse"; part.label = "Verse 1";
+        song.parts << part;
+
+        LiveMusic::LiveMusicEngine engine(m_doc);
+        LiveMusic::ShowSettings settings;
+        settings.style = LiveMusic::StyleAuto;
+        settings.energy = 80;
+        settings.changeBars = 4;
+        engine.setSettings(settings);
+        engine.setSong(song);
+        LiveMusic::Playback playback = makePlayback();
+        playback.duration = song.duration;
+        engine.setPlayback(playback);
+
+        // Collect complete renditions by scanning their boundary times.
+        QList<double> starts;
+        double last = -1.0;
+        for (double pos = 0.0; pos < song.duration - 0.1; pos += 0.1)
+        {
+            const LiveMusic::FrameInfo fi = engine.frameInfo(pos);
+            if (fi.sceneStart != last)
+            {
+                starts.append(fi.sceneStart);
+                last = fi.sceneStart;
+            }
+        }
+        for (int i = 0; i < starts.size(); i++)
+        {
+            const double start = starts.at(i);
+            const LiveMusic::FrameInfo begin = engine.frameInfo(start + 0.02);
+            const double end = begin.sceneEnd;
+            if (end >= song.duration - 0.05)
+                continue;
+            const double durationBeats = (end - start) * song.bpm / 60.0;
+            const double cycle = testSceneCycleBeats(begin.scene);
+            const double expected = qMax(16.0, cycle);
+            QVERIFY2(durationBeats >= expected - 0.4,
+                     qPrintable(QString("scene %1 lasted %2 beats, expected %3")
+                                .arg(LiveMusic::sceneName(begin.scene))
+                                .arg(durationBeats).arg(expected)));
+            if (cycle > 16.0)
+                sawLongEffect = true;
+        }
+    }
+    QVERIFY(sawLongEffect);
+
+    // A long effect must not be triggered when the next riser is too close.
+    LiveMusic::Song riserSong;
+    riserSong.id = "special-before-riser";
+    riserSong.title = "Riser Soon";
+    riserSong.artist = "Test";
+    riserSong.genre = "EDM";
+    riserSong.duration = 60.0;
+    riserSong.bpm = 120.0;
+    riserSong.lowConfidence = false;
+    riserSong.bpmConfidence = 0.8;
+    LiveMusic::Part verse;
+    verse.start = 0.0; verse.end = 60.0;
+    verse.type = "verse"; verse.label = "Verse 1";
+    riserSong.parts << verse;
+    LiveMusic::Riser riser;
+    riser.start = 8.0;
+    riser.peak = 10.0;
+    riser.end = 11.0;
+    riser.startBpm = 120.0;
+    riser.peakBpm = 260.0;
+    riser.endBpm = 120.0;
+    riser.confidence = 0.8;
+    riserSong.risers << riser;
+
+    LiveMusic::LiveMusicEngine engine2(m_doc);
+    LiveMusic::ShowSettings settings2;
+    settings2.style = LiveMusic::StyleEDM;
+    settings2.energy = 100;
+    settings2.changeBars = 4;
+    settings2.allowStrobe = false;
+    engine2.setSettings(settings2);
+    engine2.setSong(riserSong);
+    LiveMusic::Playback playback2 = makePlayback();
+    playback2.duration = riserSong.duration;
+    engine2.setPlayback(playback2);
+
+    const double specialStart = riser.start - 0.25;
+    const double availableBeats = specialStart * riserSong.bpm / 60.0;
+    for (double pos = 0.0; pos < specialStart - 0.05; pos += 0.15)
+    {
+        const LiveMusic::FrameInfo fi = engine2.frameInfo(pos);
+        const double cycle = testSceneCycleBeats(fi.scene);
+        QVERIFY2(cycle <= availableBeats + 0.05,
+                 qPrintable(QString("scene %1 cycle %2 triggered with only %3 beats before riser at %4")
+                            .arg(LiveMusic::sceneName(fi.scene))
+                            .arg(cycle).arg(availableBeats).arg(pos)));
+        QVERIFY(fi.sceneEnd <= specialStart + 0.05);
+    }
+    // The riser itself gets its dedicated build look and runs to its end.
+    const LiveMusic::FrameInfo buildInfo = engine2.frameInfo(8.5);
+    QCOMPARE(buildInfo.section, int(LiveMusic::SectionBuild));
+    QCOMPARE(buildInfo.scene, int(LiveMusic::SceneBuild));
+    const LiveMusic::FrameInfo after = engine2.frameInfo(11.2);
+    QVERIFY(after.scene != LiveMusic::SceneBuild);
+    QVERIFY(after.sceneStart >= riser.end - 0.05);
+
+    // If a riser is really close, even short-cycle scenes are still chosen
+    // only if their cycle fits; otherwise the fallback pulse is complete.
+    LiveMusic::Song tight = riserSong;
+    tight.id = "special-tight";
+    tight.risers[0].start = 3.0;
+    tight.risers[0].peak = 4.0;
+    tight.risers[0].end = 4.5;
+    engine2.setSong(tight);
+    const double tightStart = 2.75;
+    const double tightBeats = tightStart * tight.bpm / 60.0;
+    for (double pos = 0.0; pos < tightStart - 0.05; pos += 0.15)
+    {
+        const LiveMusic::FrameInfo fi = engine2.frameInfo(pos);
+        QVERIFY2(testSceneCycleBeats(fi.scene) <= tightBeats + 0.05,
+                 qPrintable(QString("tight scene %1 cycle %2 available %3")
+                            .arg(LiveMusic::sceneName(fi.scene))
+                            .arg(testSceneCycleBeats(fi.scene)).arg(tightBeats)));
+    }
+}
+
+void LiveMusicEngine_Test::riserBuildSurge()
+{
+    QList<Fixture *> fixtures;
+    const double xs[] = { 1300.0, 3200.0, 5100.0 };
+    quint32 address = 0;
+    for (int i = 0; i < 3; i++)
+    {
+        Fixture *par = addFixture("Showtec", "Compact Par 18 MKII",
+                                  "6 Channel", address);
+        QVERIFY(par != NULL);
+        address += 6;
+        m_doc->monitorProperties()->setFixturePosition(
+                    par->id(), 0, 0, QVector3D(float(xs[i]), 4600.0f, 2.5f));
+        fixtures.append(par);
+    }
+
+    LiveMusic::Song song = makeSong();
+    song.id = "riser-surge";
+    song.title = "Big Riser";
+    song.artist = "Test";
+    song.genre = "EDM";
+    song.duration = 60.0;
+    song.bpm = 120.0;
+    song.lowConfidence = false;
+    song.bpmConfidence = 0.8;
+    song.parts.clear();
+    song.drops.clear();
+    LiveMusic::Part verse;
+    verse.start = 0.0; verse.end = 60.0;
+    verse.type = "verse"; verse.label = "Verse 1";
+    song.parts << verse;
+    LiveMusic::Riser riser;
+    riser.start = 10.0;
+    riser.peak = 14.0;
+    riser.end = 16.0;
+    riser.startBpm = 120.0;
+    riser.peakBpm = 300.0;
+    riser.endBpm = 120.0;
+    riser.confidence = 0.85;
+    song.risers << riser;
+
+    LiveMusic::LiveMusicEngine engine(m_doc);
+    QList<LiveMusic::FixtureConfig> configs;
+    foreach (Fixture *fixture, fixtures)
+    {
+        LiveMusic::FixtureConfig config;
+        config.fixtureId = fixture->id();
+        config.allChannels = true;
+        configs << config;
+    }
+    engine.setFixtures(configs);
+    LiveMusic::ShowSettings settings;
+    settings.style = LiveMusic::StyleEDM;
+    settings.energy = 100;
+    settings.changeBars = 4;
+    settings.allowStrobe = false;
+    engine.setSettings(settings);
+    engine.setSong(song);
+    LiveMusic::Playback playback = makePlayback();
+    playback.duration = song.duration;
+    engine.setPlayback(playback);
+
+    auto totalBrightness = [&](double pos) -> double
+    {
+        const QMap<QPair<quint32, quint32>, uchar> frame = engine.render(pos);
+        double sum = 0.0;
+        foreach (Fixture *fixture, fixtures)
+            sum += int(frame.value(QPair<quint32, quint32>(fixture->id(), 0)));
+        return sum;
+    };
+    auto minimumBrightness = [&](double pos) -> int
+    {
+        const QMap<QPair<quint32, quint32>, uchar> frame = engine.render(pos);
+        int best = 255;
+        foreach (Fixture *fixture, fixtures)
+            best = qMin(best, int(frame.value(
+                    QPair<quint32, quint32>(fixture->id(), 0))));
+        return best;
+    };
+
+    const double early = totalBrightness(10.05);
+    const double mid = totalBrightness(12.0);
+    const double peak = totalBrightness(14.5);
+    QVERIFY(early > 0.0);
+    QVERIFY2(mid > early * 1.10, qPrintable(QString("early=%1 mid=%2").arg(early).arg(mid)));
+    QVERIFY2(peak > early * 1.35, qPrintable(QString("early=%1 peak=%2").arg(early).arg(peak)));
+    // Every side/front fixture participates in the build at every stage.
+    for (double pos = 10.05; pos < 16.0; pos += 0.25)
+    {
+        QVERIFY2(minimumBrightness(pos) > 20,
+                 qPrintable(QString("dark fixture during build at %1").arg(pos)));
+    }
+}

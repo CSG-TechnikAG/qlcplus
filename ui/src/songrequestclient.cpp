@@ -1415,6 +1415,23 @@ LiveMusic::Song SongRequestClient::analysisFromJson(const QString &songKey,
             song.bpmSegments.append(segment);
     }
 
+    const QJsonArray risers = root.value("risers").toArray();
+    song.risers.reserve(risers.size());
+    for (int i = 0; i < risers.size(); i++)
+    {
+        const QJsonObject obj = risers.at(i).toObject();
+        LiveMusic::Riser riser;
+        riser.start = obj.value("startSeconds").toDouble(obj.value("start").toDouble());
+        riser.peak = obj.value("peakSeconds").toDouble(obj.value("peak").toDouble());
+        riser.end = obj.value("endSeconds").toDouble(obj.value("end").toDouble());
+        riser.startBpm = obj.value("startBpm").toDouble();
+        riser.peakBpm = obj.value("peakBpm").toDouble();
+        riser.endBpm = obj.value("endBpm").toDouble();
+        riser.confidence = obj.value("confidence").toDouble();
+        if (riser.end > riser.start && riser.peak >= riser.start)
+            song.risers.append(riser);
+    }
+
     const QJsonArray timeline = root.value("timeline").toArray();
     song.timeline.reserve(timeline.size());
     for (int i = 0; i < timeline.size(); i++)

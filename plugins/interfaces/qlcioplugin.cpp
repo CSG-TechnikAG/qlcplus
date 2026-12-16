@@ -69,6 +69,13 @@ void QLCIOPlugin::writeUniverse(quint32 universe, quint32 output, const QByteArr
     Q_UNUSED(dataChanged)
 }
 
+bool QLCIOPlugin::sendRawData(quint32 output, const QByteArray &data)
+{
+    Q_UNUSED(output)
+    Q_UNUSED(data)
+    return false;
+}
+
 /*************************************************************************
  * Inputs
  *************************************************************************/
