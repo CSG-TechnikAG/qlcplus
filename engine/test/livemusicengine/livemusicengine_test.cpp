@@ -1508,6 +1508,131 @@ void LiveMusicEngine_Test::confidenceWeighting()
                         .arg(strongLevel).arg(weakLevel)));
 }
 
+void LiveMusicEngine_Test::saturatedColorsAndRiserVariants()
+{
+    Fixture *par = addFixture("Showtec", "Compact Par 18 MKII", "6 Channel", 0);
+    QVERIFY(par != NULL);
+
+    LiveMusic::Song song = makeSong();
+    song.id = "saturated-risers";
+    song.title = "Saturated Riser Test";
+    song.artist = "Test";
+    song.genre = "EDM";
+    song.duration = 90.0;
+    song.bpm = 120.0;
+    song.lowConfidence = false;
+    song.bpmConfidence = 0.85;
+    song.parts.clear();
+    song.drops.clear();
+    LiveMusic::Part verse;
+    verse.start = 0.0; verse.end = 90.0;
+    verse.type = "verse"; verse.label = "Verse 1";
+    song.parts << verse;
+    const double riserStarts[3] = { 10.0, 30.0, 50.0 };
+    for (int i = 0; i < 3; i++)
+    {
+        LiveMusic::Riser riser;
+        riser.start = riserStarts[i];
+        riser.peak = riser.start + 4.0;
+        riser.end = riser.start + 6.0;
+        riser.startBpm = 120.0;
+        riser.peakBpm = 300.0;
+        riser.endBpm = 120.0;
+        riser.confidence = 0.85;
+        song.risers << riser;
+    }
+
+    LiveMusic::LiveMusicEngine engine(m_doc);
+    LiveMusic::FixtureConfig config;
+    config.fixtureId = par->id();
+    config.allChannels = true;
+    engine.setFixtures(QList<LiveMusic::FixtureConfig>() << config);
+    LiveMusic::ShowSettings settings;
+    settings.style = LiveMusic::StyleEDM;
+    settings.colorMode = LiveMusic::ColorRainbow;
+    settings.energy = 100;
+    settings.changeBars = 1;
+    settings.allowColor = true;
+    settings.allowStrobe = false;
+    engine.setSettings(settings);
+    engine.setSong(song);
+    LiveMusic::Playback playback = makePlayback();
+    playback.duration = song.duration;
+    engine.setPlayback(playback);
+
+    // Every riser uses one stable variation for its complete duration, but
+    // consecutive risers should not all look identical.
+    QSet<int> riserVariants;
+    for (int i = 0; i < 3; i++)
+    {
+        const double start = riserStarts[i];
+        const LiveMusic::FrameInfo a = engine.frameInfo(start - 0.1);
+        const LiveMusic::FrameInfo b = engine.frameInfo(start + 1.0);
+        const LiveMusic::FrameInfo c = engine.frameInfo(start + 4.5);
+        const LiveMusic::FrameInfo d = engine.frameInfo(start + 5.8);
+        QCOMPARE(a.scene, int(LiveMusic::SceneBuild));
+        QCOMPARE(b.scene, int(LiveMusic::SceneBuild));
+        QCOMPARE(c.scene, int(LiveMusic::SceneBuild));
+        QCOMPARE(d.scene, int(LiveMusic::SceneBuild));
+        QCOMPARE(a.riserVariant, b.riserVariant);
+        QCOMPARE(b.riserVariant, c.riserVariant);
+        QCOMPARE(c.riserVariant, d.riserVariant);
+        riserVariants.insert(b.riserVariant);
+    }
+    QCOMPARE(riserVariants.size(), 3);
+
+    auto colorSaturation = [&](const QMap<QPair<quint32, quint32>, uchar> &frame,
+                               double &saturation, int &maximum) -> bool
+    {
+        const int r = int(frame.value(QPair<quint32, quint32>(par->id(), 1)));
+        const int g = int(frame.value(QPair<quint32, quint32>(par->id(), 2)));
+        const int b = int(frame.value(QPair<quint32, quint32>(par->id(), 3)));
+        maximum = qMax(r, qMax(g, b));
+        const int minimum = qMin(r, qMin(g, b));
+        saturation = maximum > 0 ? double(maximum - minimum) / double(maximum) : 0.0;
+        return maximum > 20;
+    };
+
+    // All effects, including the brighter riser peaks, must stay saturated
+    // instead of mixing toward blinding white.
+    int checked = 0;
+    for (double pos = 0.5; pos < song.duration - 0.5; pos += 0.37)
+    {
+        const QMap<QPair<quint32, quint32>, uchar> frame = engine.render(pos);
+        double saturation = 0.0;
+        int maximum = 0;
+        if (colorSaturation(frame, saturation, maximum) == false)
+            continue;
+        checked++;
+        QVERIFY2(saturation >= 0.52,
+                 qPrintable(QString("washed-out effect at %1: max=%2 sat=%3")
+                            .arg(pos).arg(maximum).arg(saturation)));
+    }
+    QVERIFY(checked > 100);
+
+    // Even an explicitly white colour setting is turned into a saturated
+    // effect colour rather than blinding the audience.
+    settings.colorMode = LiveMusic::ColorSingle;
+    settings.primaryColor = QColor(Qt::white);
+    settings.allowStrobe = false;
+    engine.setSettings(settings);
+    engine.setSong(song);
+    bool sawCustomColor = false;
+    for (double pos = 11.0; pos < 15.0; pos += 0.23)
+    {
+        const QMap<QPair<quint32, quint32>, uchar> frame = engine.render(pos);
+        double saturation = 0.0;
+        int maximum = 0;
+        if (colorSaturation(frame, saturation, maximum) == false)
+            continue;
+        sawCustomColor = true;
+        QVERIFY2(saturation >= 0.52,
+                 qPrintable(QString("custom white at %1: max=%2 sat=%3")
+                            .arg(pos).arg(maximum).arg(saturation)));
+    }
+    QVERIFY(sawCustomColor);
+}
+
 QTEST_MAIN(LiveMusicEngine_Test)
 
 void LiveMusicEngine_Test::wholeStageCoverageAndBeat()

@@ -50,12 +50,80 @@ static double smoothStep(double t)
     return t * t * (3.0 - 2.0 * t);
 }
 
+static QColor saturatedEffectColor(const QColor &color, int fallbackHue = 0)
+{
+    if (color.isValid() == false)
+        return QColor("#FF2040");
+
+    float h = 0.0f, s = 0.0f, v = 0.0f, a = 1.0f;
+    color.getHsvF(&h, &s, &v, &a);
+    if (v <= 0.01f)
+        return color;
+
+    if (h < 0.0f)
+    {
+        // Neutral/white colours become a deterministic saturated hue so
+        // effects never blind the audience with a white stage.
+        h = float((fallbackHue % 360 + 360) % 360) / 360.0f;
+        v = qMax(v, 0.88f);
+    }
+    s = qBound(0.80f, s, 1.0f);
+    v = qBound(0.55f, v, 1.0f);
+    return QColor::fromHsvF(h, s, v, a);
+}
+
 static QColor mixColor(const QColor &a, const QColor &b, double t)
 {
     t = clamp01(t);
-    return QColor(int(lerp(a.red(), b.red(), t)),
-                  int(lerp(a.green(), b.green(), t)),
-                  int(lerp(a.blue(), b.blue(), t)));
+    if (a.isValid() == false)
+        return b;
+    if (b.isValid() == false)
+        return a;
+    if (t <= 0.0)
+        return a;
+    if (t >= 1.0)
+        return b;
+
+    float ha = 0.0f, sa = 0.0f, va = 0.0f, aa = 1.0f;
+    float hb = 0.0f, sb = 0.0f, vb = 0.0f, ab = 1.0f;
+    a.getHsvF(&ha, &sa, &va, &aa);
+    b.getHsvF(&hb, &sb, &vb, &ab);
+
+    const bool aChromatic = ha >= 0.0f;
+    const bool bChromatic = hb >= 0.0f;
+    if (aChromatic == false && bChromatic == false)
+    {
+        return QColor::fromRgbF(float(lerp(a.redF(), b.redF(), t)),
+                                float(lerp(a.greenF(), b.greenF(), t)),
+                                float(lerp(a.blueF(), b.blueF(), t)),
+                                float(lerp(aa, ab, t)));
+    }
+
+    if (aChromatic == false)
+    {
+        ha = hb;
+        sa = 0.0f;
+    }
+    if (bChromatic == false)
+    {
+        hb = ha;
+        sb = 0.0f;
+    }
+
+    float dh = hb - ha;
+    if (dh > 0.5f)
+        dh -= 1.0f;
+    else if (dh < -0.5f)
+        dh += 1.0f;
+    float h = ha + dh * float(t);
+    h -= std::floor(h);
+
+    // Interpolate hue/value, but never let complementary colours blend into
+    // washed-out white/grey. Keep the colour strongly saturated.
+    float s = qMax(sa, sb);
+    s = qBound(0.78f, qMax(s, float(lerp(sa, sb, t))), 1.0f);
+    const float v = qBound(0.35f, float(lerp(va, vb, t)), 1.0f);
+    return QColor::fromHsvF(h, s, v, float(lerp(aa, ab, t)));
 }
 
 static quint32 hashString(const QString &text)
@@ -1768,6 +1836,8 @@ double LiveMusicEngine::buildStrength(const Song &song, double position) const
     return clamp01(best);
 }
 
+static const int kRiserVariantCount = 6;
+
 static bool sceneIsStrobeLike(int scene)
 {
     return scene == SceneStrobeDrop || scene == SceneWhiteOut
@@ -2457,6 +2527,70 @@ int LiveMusicEngine::sceneAt(const FrameInfo &info) const
     return sceneSet.at(selectedIndex);
 }
 
+int LiveMusicEngine::riserVariantAt(double position, int section) const
+{
+    if (section != SectionBuild)
+        return 0;
+
+    const quint32 songSeed = hashString(m_song.id + m_song.title + m_song.artist);
+
+    // Explicit detected risers: the list index gives a deterministic variant
+    // that stays identical for the complete duration of one riser while
+    // consecutive risers rotate through the available variations.
+    for (int i = 0; i < m_song.risers.size(); i++)
+    {
+        const Riser &riser = m_song.risers.at(i);
+        if (riser.confidence < 0.20 || riser.end <= riser.start + 0.05)
+            continue;
+        if (position >= riser.start - 0.25 && position < riser.end)
+            return int((songSeed + quint32(i)) % quint32(kRiserVariantCount));
+    }
+
+    // Explicit build-up markers behave like risers leading into a drop.
+    for (int i = 0; i < m_song.drops.size(); i++)
+    {
+        const Drop &drop = m_song.drops.at(i);
+        if (dropIsBuildLike(drop) == false)
+            continue;
+        double end = nextRealDropAfter(m_song, drop.time, 24.0);
+        if (end < 0.0)
+            end = drop.time + 6.0;
+        if (position >= drop.time - 0.25 && position < end)
+            return int((songSeed + quint32(i + 11)) % quint32(kRiserVariantCount));
+    }
+
+    // Implicit pre-drop build: keep the variant tied to the upcoming drop so
+    // the whole build-up uses one consistent effect.
+    int nextDropIndex = -1;
+    double nextDropTime = 1.0e9;
+    for (int i = 0; i < m_song.drops.size(); i++)
+    {
+        const Drop &drop = m_song.drops.at(i);
+        if (dropIsRealDrop(drop) == false || drop.confidence < 0.20)
+            continue;
+        if (drop.time > position && drop.time < nextDropTime)
+        {
+            nextDropTime = drop.time;
+            nextDropIndex = i;
+        }
+    }
+    if (nextDropIndex >= 0 && nextDropTime - position <= 8.0)
+        return int((songSeed + quint32(nextDropIndex + 23)) % quint32(kRiserVariantCount));
+
+    // Last resort: anchor to the containing song part.
+    double partStart = 0.0;
+    foreach (const Part &part, m_song.parts)
+    {
+        if (position >= part.start && position < part.end)
+        {
+            partStart = part.start;
+            break;
+        }
+    }
+    return int((songSeed + quint32(qMax(0, qRound(partStart * 10.0))))
+               % quint32(kRiserVariantCount));
+}
+
 /*****************************************************************************
  * Colour selection
  *****************************************************************************/
@@ -2507,6 +2641,15 @@ QList<QColor> LiveMusicEngine::scenePalette(const FrameInfo &info) const
     if (base.isEmpty())
         base << QColor("#FF2020") << QColor("#20A0FF");
 
+    // Effects should always look vivid rather than white. Keep user and
+    // palette colours saturated, including neutral/white selections.
+    const int hueSeed = int(hashString(m_song.id + m_song.title + m_song.artist) % 360u);
+    for (int i = 0; i < base.size(); i++)
+    {
+        base[i] = saturatedEffectColor(base.at(i),
+                                       hueSeed + info.scene * 47 + i * 113);
+    }
+
     // Most scenes should deliberately use only one or two colours. Cycling
     // the whole palette across fixtures is what caused the washed-out white
     // centre in the old implementation.
@@ -2520,7 +2663,10 @@ QList<QColor> LiveMusicEngine::scenePalette(const FrameInfo &info) const
     quint32 h = hashString(m_song.id + m_song.title + m_song.artist);
     h = hashMix(h, quint32(info.scene + 1));
     h = hashMix(h, quint32(info.section + 1));
-    h = hashMix(h, quint32(info.sceneSlot + 1));
+    const quint32 slotKey = (info.section == SectionBuild)
+            ? quint32(info.riserVariant + 1)
+            : quint32(info.sceneSlot + 1);
+    h = hashMix(h, slotKey);
     const int first = int(h % quint32(base.size()));
     int second = (first + 1 + int((h >> 8) % quint32(base.size() - 1))) % base.size();
     if (second == first)
@@ -2652,7 +2798,7 @@ LiveMusicEngine::HeadLook LiveMusicEngine::sampleEffect(
         look.level = clamp01((0.88 + 0.12 * p) * energyScale);
         look.color = (info.beat % 2 == 0) ? c0 : c1;
         if (drop > 0.35)
-            look.color = mixColor(look.color, QColor(Qt::white), 0.28);
+            look.color = mixColor(look.color, c1, 0.30 + 0.25 * p);
         break;
     }
     case SceneGoboSpin:
@@ -2695,24 +2841,97 @@ LiveMusicEngine::HeadLook LiveMusicEngine::sampleEffect(
     }
     case SceneBuild:
     {
-        // Whole-stage build-up: a rising wash floods every fixture while
-        // faster and faster sweeps and the beat pulse add urgency. At the
-        // peak the stage turns almost white-hot so the drop lands clearly.
+        // Whole-stage build-up with several distinct riser variations.
+        // Every variant rises smoothly across the whole stage and uses
+        // saturated palette colours instead of a blinding white peak.
+        // The variant is fixed for the complete riser rendition.
         const double p = clamp01(0.22 + 0.78 * build);
-        const double sweepBeats = 4.0 * qMax(0.28, 1.0 - 0.72 * build);
-        const double phase = frac(beatPos / sweepBeats);
-        const double sweep = 1.0 - std::fabs(2.0 * phase - 1.0);
-        const double d = (u - sweep) / 0.20;
-        const double band = std::exp(-0.5 * d * d);
         const double beatPulse = pulse();
-        const double base = 0.20 + 0.60 * p;
-        double level = base + (0.16 + 0.28 * p) * band
-                + (0.16 + 0.10 * p) * beatPulse;
+        const double speed = qMax(0.25, 1.0 - 0.72 * build);
+        const int variant = qBound(0, info.riserVariant,
+                                   kRiserVariantCount - 1);
+        double shape = 0.0;
+        QColor sweepColor = c0;
+
+        switch (variant)
+        {
+        case 0:
+        {
+            // Classic alternating sweep across the stage.
+            const double phase = frac(beatPos / (4.0 * speed));
+            const double sweep = 1.0 - std::fabs(2.0 * phase - 1.0);
+            const double d = (u - sweep) / 0.20;
+            const double band = std::exp(-0.5 * d * d);
+            shape = band;
+            sweepColor = mixColor(c0, c1, clamp01(0.15 + 0.70 * sweep));
+            break;
+        }
+        case 1:
+        {
+            // Two counter-running chases from the stage edges.
+            const double phase = frac(beatPos / (2.5 * speed));
+            const double dL = frac(phase - u + 1.0);
+            const double bL = dL < 0.32 ? smoothStep(1.0 - dL / 0.32) : 0.0;
+            const double dR = frac(phase - (1.0 - u) + 1.0);
+            const double bR = dR < 0.32 ? smoothStep(1.0 - dR / 0.32) : 0.0;
+            shape = qMax(bL, bR);
+            const bool flip = (int(std::floor(beatPos / (2.5 * speed))) % 2) == 0;
+            sweepColor = mixColor(flip ? c0 : c1, flip ? c1 : c0,
+                                  clamp01(0.15 + 0.75 * shape));
+            break;
+        }
+        case 2:
+        {
+            // Concentric rings expanding from the stage centre.
+            const double travel = frac(beatPos / (3.0 * speed));
+            const double ring = 0.5 + 0.5 * std::cos(
+                        (centreDist * 3.4 - travel) * 2.0 * M_PI);
+            shape = smoothStep(ring);
+            sweepColor = mixColor(c0, c1, clamp01(0.15 + 0.75 * shape
+                                                  + 0.10 * (1.0 - centreDist)));
+            break;
+        }
+        case 3:
+        {
+            // Rotating spiral arms accelerating with the build.
+            const double angle = std::atan2(v - 0.5, u - 0.5)
+                    + beatPos / (4.0 * speed) * 2.0 * M_PI;
+            const double arms = 0.5 + 0.5 * std::cos(angle * 3.0
+                                                     + centreDist * 7.0);
+            shape = smoothStep(arms);
+            sweepColor = mixColor(c0, c1, clamp01(0.20 + 0.70 * arms));
+            break;
+        }
+        case 4:
+        {
+            // Climbing level bars with a rhythmic shimmer.
+            const double climb = clamp01(0.18 + 0.58 * build
+                                         + 0.16 * beatPulse + 0.10 * info.low);
+            const double barHeight = clamp01(climb + 0.12 * std::sin(
+                        u * M_PI * 6.0 + beatPos / 2.0));
+            shape = smoothStep((barHeight * 1.15 - v) * 7.0 + 0.5);
+            sweepColor = mixColor(c0, c1, clamp01(0.15 + 0.65 * v
+                                                  + 0.20 * barHeight));
+            break;
+        }
+        default:
+        {
+            // Diagonal pulse waves rushing diagonally across the stage.
+            const double travel = frac(beatPos / (1.5 * speed));
+            const double wave = 0.5 + 0.5 * std::cos(
+                        ((u + v) * 4.0 - travel) * 2.0 * M_PI);
+            shape = smoothStep(wave);
+            sweepColor = mixColor(c1, c0, clamp01(0.15 + 0.75 * wave));
+            break;
+        }
+        }
+
+        const double base = 0.20 + 0.62 * p;
+        double level = base + (0.12 + 0.26 * p) * shape
+                + (0.12 + 0.10 * p) * beatPulse;
         level = clamp01(level * (0.72 + 0.28 * energyScale));
         look.level = level;
-        const QColor sweepColor = mixColor(c0, c1, clamp01(0.15 + 0.70 * sweep));
-        look.color = mixColor(sweepColor, QColor(Qt::white),
-                              clamp01(0.12 + 0.48 * build + 0.10 * beatPulse));
+        look.color = mixColor(sweepColor, c1, clamp01(0.08 + 0.16 * beatPulse));
         break;
     }
     case SceneWhiteOut:
@@ -2721,11 +2940,11 @@ LiveMusicEngine::HeadLook LiveMusicEngine::sampleEffect(
         {
             const double w = 0.5 + 0.5 * std::sin(beatPos / 8.0 * 2.0 * M_PI);
             look.level = clamp01((0.38 + 0.34 * w) * energyScale * sectionScale);
-            look.color = mixColor(c0, c1, w * 0.35);
+            look.color = mixColor(c0, c1, w * 0.50);
             break;
         }
-        look.level = clamp01((0.92 + 0.08 * pulse()) * energyScale);
-        look.color = mixColor(QColor(Qt::white), c0, 0.12);
+        look.level = clamp01((0.88 + 0.10 * pulse()) * energyScale);
+        look.color = mixColor(c1, c0, clamp01(0.25 + 0.60 * beatPhase));
         break;
     }
     case SceneBallyhoo:
@@ -3108,6 +3327,14 @@ LiveMusicEngine::HeadLook LiveMusicEngine::sampleEffect(
     if (look.level <= 0.005)
     {
         look.level = 0.0;
+    }
+    else
+    {
+        // Never let a computed effect colour drift to white/grey, even when
+        // custom palettes or very bright accents are mixed together.
+        look.color = saturatedEffectColor(look.color,
+                                          int(hashString(m_song.id) % 360u)
+                                          + info.scene * 37 + ordinal * 17);
     }
     return look;
 }
@@ -3845,6 +4072,7 @@ FrameInfo LiveMusicEngine::frameInfo(double position) const
         info.stableEnergy = clamp01(selectionEnergy);
         info.scene = sceneAt(info);
         info.sceneName = sceneName(info.scene);
+        info.riserVariant = riserVariantAt(position, info.section);
         info.activeFixtures = m_fixtures.size();
         return info;
     }
@@ -3992,6 +4220,7 @@ FrameInfo LiveMusicEngine::frameInfo(double position) const
     info.stableEnergy = clamp01(selectionEnergy);
     info.scene = activeRendition.scene;
     info.sceneName = sceneName(info.scene);
+    info.riserVariant = riserVariantAt(position, info.section);
     info.activeFixtures = m_fixtures.size();
 
     return info;
@@ -4230,10 +4459,20 @@ QMap<QPair<quint32, quint32>, uchar> LiveMusicEngine::render(double position,
                 }
                 else
                 {
-                    white = qMin(r, qMin(g, b));
-                    wr -= white;
-                    wg -= white;
-                    wb -= white;
+                    // Only use the white LED for genuinely neutral colours.
+                    // Saturated effect colours stay in RGB so the show is
+                    // vivid and less blinding instead of washing out white.
+                    const double maxc = qMax(r, qMax(g, b));
+                    const double minc = qMin(r, qMin(g, b));
+                    const double saturation = maxc > 0.001
+                            ? (maxc - minc) / maxc : 0.0;
+                    if (saturation < 0.28)
+                    {
+                        white = minc;
+                        wr -= white;
+                        wg -= white;
+                        wb -= white;
+                    }
                 }
             }
 

@@ -45,6 +45,7 @@ private slots:
     void effectDurationsAndSpecialEvents();
     void riserBuildSurge();
     void confidenceWeighting();
+    void saturatedColorsAndRiserVariants();
 
 private:
     Fixture *addFixture(const QString &manufacturer, const QString &model,

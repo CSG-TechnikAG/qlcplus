@@ -299,7 +299,7 @@ struct FrameInfo
                   low(0.0), mid(0.0), high(0.0), stableEnergy(0.5), tempoStable(true),
                   section(SectionUnknown), style(StyleUnknown), scene(ScenePulse),
                   sceneSlot(0), sceneStart(0), sceneEnd(0), sectionOccurrence(0),
-                  playing(false), activeFixtures(0), outputChannels(0) { }
+                  riserVariant(0), playing(false), activeFixtures(0), outputChannels(0) { }
 
     double position;
     double bpm;
@@ -322,6 +322,7 @@ struct FrameInfo
     double sceneStart;
     double sceneEnd;
     int sectionOccurrence;
+    int riserVariant; //!< stable build/riser variation for this riser rendition
     QString sceneName;
     bool playing;
     int activeFixtures;
@@ -476,6 +477,7 @@ private:
     double dropStrength(const Song &song, double position) const;
     double buildStrength(const Song &song, double position) const;
     int sceneAt(const FrameInfo &info) const;
+    int riserVariantAt(double position, int section) const;
     double songCalmness(const FrameInfo &info) const;
     int movementForScene(int scene, int style, int section) const;
     bool movementFitsSong(const FrameInfo &info, double calmness) const;
