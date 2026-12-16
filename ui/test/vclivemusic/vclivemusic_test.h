@@ -32,6 +32,7 @@ private slots:
     void uiLayoutAndToggle();
     void analysisParsing();
     void legacyWhiteBarPresetMigration();
+    void stageCalibrationWiring();
 
 private:
     VCLiveMusicPreset makePreset(quint8 id, const QString &name);

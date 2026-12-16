@@ -35,6 +35,7 @@ private slots:
     void safetyLimits();
     void calmAndConsistency();
     void movementAndGating();
+    void calibratedMovingHeadPaths();
     void segmentedBpm();
     void shutterAndLayers();
     void energyBalance();

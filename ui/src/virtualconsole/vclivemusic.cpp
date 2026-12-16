@@ -39,6 +39,7 @@
 #include "fixture.h"
 #include "qlcchannel.h"
 #include "qlcfile.h"
+#include "stagegeometry/stagegeometry.h"
 #include "doc.h"
 
 const quint8 VCLiveMusic::enableInputSourceId = 0;
@@ -463,6 +464,22 @@ VCLiveMusic::VCLiveMusic(QWidget *parent, Doc *doc)
         updateUI(m_lastInfo);
     });
 
+    // Follow calibrated stage/room geometry so moving heads aim at real
+    // stage and room points instead of using raw pan/tilt percentages.
+    if (StageGeometry *sg = StageGeometry::instance())
+    {
+        connect(sg, &StageGeometry::stageChanged,
+                this, &VCLiveMusic::refreshStageCalibration);
+        connect(sg, &StageGeometry::fixturesChanged,
+                this, &VCLiveMusic::refreshStageCalibration);
+        connect(sg, &StageGeometry::fixturePositionChanged, this,
+                [this](quint32, double, double, double)
+        {
+            refreshStageCalibration();
+        });
+    }
+    refreshStageCalibration();
+
     m_renderTimer->setInterval(33); // ~30 fps, smooth movement without flooding DMX
     connect(m_renderTimer, &QTimer::timeout, this, &VCLiveMusic::slotTick);
     m_positionClock.start();
@@ -672,6 +689,8 @@ void VCLiveMusic::rebuildPresetWidgets()
 
 void VCLiveMusic::applyCurrentPreset()
 {
+    refreshStageCalibration();
+
     VCLiveMusicPreset *preset = currentPreset();
     if (preset == NULL)
     {
@@ -684,6 +703,46 @@ void VCLiveMusic::applyCurrentPreset()
     m_engine->setSong(m_song);
     m_engine->setPlayback(m_playback);
     m_engine->invalidate();
+}
+
+void VCLiveMusic::refreshStageCalibration()
+{
+    LiveMusic::StageCalibration calibration;
+    StageGeometry *sg = StageGeometry::instance();
+    if (sg != NULL)
+    {
+        const StageGeom::Stage st = sg->stage();
+        const StageGeom::Room room = sg->room();
+        calibration.stageWidth = st.sx();
+        calibration.stageDepth = st.sy();
+        calibration.roomMinX = room.minX();
+        calibration.roomMaxX = room.maxX();
+        calibration.roomMinY = room.minY();
+        calibration.roomMaxY = room.maxY();
+        calibration.roomMinZ = room.minZ();
+        calibration.roomMaxZ = room.maxZ();
+
+        for (quint32 id : sg->calibratedFixtureIds())
+        {
+            double x = 0, y = 0, z = 0;
+            double panK = 0, panT = 0, tiltK = 0, tiltT = 0;
+            int panCh = -1, tiltCh = -1, dimCh = -1;
+            if (sg->fixtureAimData(id, x, y, z, panK, panT, tiltK, tiltT,
+                                   panCh, tiltCh, dimCh) == false)
+                continue;
+            LiveMusic::CalibratedMovingHead head;
+            head.fixtureId = id;
+            head.x = x;
+            head.y = y;
+            head.z = z;
+            head.panK = panK;
+            head.panT = panT;
+            head.tiltK = tiltK;
+            head.tiltT = tiltT;
+            calibration.heads.insert(id, head);
+        }
+    }
+    m_engine->setStageCalibration(calibration);
 }
 
 /*********************************************************************
@@ -908,6 +967,7 @@ void VCLiveMusic::slotTick()
         position = qMin(position, m_playback.duration);
 
     m_engine->setPlayback(m_playback);
+    refreshStageCalibration();
 
     LiveMusic::FrameInfo info;
     const QMap<QPair<quint32, quint32>, uchar> frame = m_engine->render(position, &info);

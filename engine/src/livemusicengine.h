@@ -72,7 +72,8 @@ enum MovementStyle
     MoveFan,
     MoveFigure8,
     MoveBallyhoo,
-    MoveStatic
+    MoveStatic,
+    MovePath
 };
 
 enum Section
@@ -249,6 +250,57 @@ struct Song
     bool hasAnalysis() const { return bpm > 20.0; }
 };
 
+/** One calibrated moving head, expressed in Stage Geometry world units
+ *  (metres, stage origin at 0,0,0, room relative to the stage origin). */
+struct CalibratedMovingHead
+{
+    CalibratedMovingHead() : fixtureId(0), x(0), y(0), z(0),
+        panK(0), panT(0), tiltK(0), tiltT(0) { }
+
+    quint32 fixtureId;
+    double x;
+    double y;
+    double z;
+    double panK;
+    double panT;
+    double tiltK;
+    double tiltT;
+};
+
+/** Stage/room footprint and calibrated moving heads used for world-space
+ *  movement. Populated by the Live Music widget from the Stage Geometry tab.
+ *  Fixtures without an entry keep the legacy raw pan/tilt behaviour. */
+struct StageCalibration
+{
+    StageCalibration() : stageWidth(4.0), stageDepth(3.0),
+        roomMinX(0.0), roomMaxX(4.0), roomMinY(0.0), roomMaxY(3.0),
+        roomMinZ(0.0), roomMaxZ(4.0) { }
+
+    bool isValid() const
+    {
+        return stageWidth > 0.01 && stageDepth > 0.01
+                && roomMaxX > roomMinX && roomMaxY > roomMinY
+                && roomMaxZ > roomMinZ;
+    }
+
+    const CalibratedMovingHead *head(quint32 fixtureId) const
+    {
+        QMap<quint32, CalibratedMovingHead>::const_iterator it =
+                heads.constFind(fixtureId);
+        return it == heads.constEnd() ? NULL : &it.value();
+    }
+
+    double stageWidth;
+    double stageDepth;
+    double roomMinX;
+    double roomMaxX;
+    double roomMinY;
+    double roomMaxY;
+    double roomMinZ;
+    double roomMaxZ;
+    QMap<quint32, CalibratedMovingHead> heads;
+};
+
 struct Playback
 {
     Playback() : playing(false), active(false), position(0), duration(0),
@@ -343,7 +395,8 @@ struct FrameInfo
                   hasConstantBeat(true), hasBeatAnalysis(false), tempoStable(true),
                   section(SectionUnknown), style(StyleUnknown), scene(ScenePulse),
                   sceneSlot(0), sceneStart(0), sceneEnd(0), sectionOccurrence(0),
-                  riserVariant(0), playing(false), activeFixtures(0), outputChannels(0) { }
+                  renditionIndex(0), riserVariant(0), playing(false),
+                  activeFixtures(0), outputChannels(0) { }
 
     double position;
     double bpm;
@@ -377,6 +430,7 @@ struct FrameInfo
     double sceneStart;
     double sceneEnd;
     int sectionOccurrence;
+    int renditionIndex; //!< sequential normal rendition number in this part
     int riserVariant; //!< stable build/riser variation for this riser rendition
     QString sceneName;
     bool playing;
@@ -410,6 +464,10 @@ public:
     Song song() const;
     void setPlayback(const Playback &playback);
     Playback playback() const;
+
+    /** Calibrated Stage Geometry data for world-space moving head aiming. */
+    void setStageCalibration(const StageCalibration &calibration);
+    StageCalibration stageCalibration() const;
 
     /** Drop cached fixture profiles (e.g. after the workspace changed). */
     void invalidate();
@@ -535,6 +593,15 @@ private:
         double strobeHz;
     };
 
+    struct StagePoint
+    {
+        StagePoint() : x(0), y(0), z(0) { }
+        StagePoint(double px, double py, double pz) : x(px), y(py), z(pz) { }
+        double x;
+        double y;
+        double z;
+    };
+
     void rebuildProfiles();
     void classifyChannel(Profile &profile, int headIndex, quint32 index) const;
     bool channelAllowed(const Profile &profile, quint32 channel) const;
@@ -561,6 +628,18 @@ private:
     double beatEventAccentAt(double position) const;
     double songCalmness(const FrameInfo &info) const;
     int movementForScene(int scene, int style, int section) const;
+    int calibratedRouteFor(const FrameInfo &info, int movementPattern,
+                           double calmness) const;
+    StagePoint calibratedTargetFor(const FrameInfo &info, double beatPos,
+                                   int movementPattern, int route,
+                                   double calmness,
+                                   const CalibratedMovingHead &head,
+                                   int ordinal, int count,
+                                   double configRange) const;
+    bool aimCalibratedHead(const CalibratedMovingHead &head,
+                           const StagePoint &target,
+                           double previousPan, double previousTilt,
+                           double &panValue, double &tiltValue) const;
     bool movementFitsSong(const FrameInfo &info, double calmness) const;
     bool movementActiveFor(const Profile &profile, const FrameInfo &info,
                            double calmness) const;
@@ -599,6 +678,8 @@ private:
     Song m_song;
     Playback m_playback;
     QList<Profile> m_profiles;
+    StageCalibration m_calibration;
+    QMap<quint32, QPair<double, double> > m_lastStageAim;
     QList<QPair<double, double> > m_fogIntervals;
     bool m_dirty;
     bool m_fogDirty;

@@ -7,6 +7,7 @@
 
 #include <QtTest>
 #include <QDir>
+#include <QtMath>
 
 #include "qlcfixturedefcache.h"
 #include "qlcfixturehead.h"
@@ -21,6 +22,70 @@
 
 #include "livemusicengine_test.h"
 #include "../common/resource_paths.h"
+
+namespace
+{
+
+struct DecodedBeamTarget
+{
+    double x;
+    double y;
+};
+
+DecodedBeamTarget decodeBeamTarget(const LiveMusic::CalibratedMovingHead &head,
+                                   const QMap<QPair<quint32, quint32>, uchar> &frame,
+                                   quint32 fixtureId, double planeZ = 0.0)
+{
+    const double panValue = double(frame.value(
+                QPair<quint32, quint32>(fixtureId, 0), 0))
+            + double(frame.value(QPair<quint32, quint32>(fixtureId, 1), 0)) / 256.0;
+    const double tiltValue = double(frame.value(
+                QPair<quint32, quint32>(fixtureId, 2), 0))
+            + double(frame.value(QPair<quint32, quint32>(fixtureId, 3), 0)) / 256.0;
+    const double pan = head.panK * panValue + head.panT;
+    const double tilt = head.tiltK * tiltValue + head.tiltT;
+    const double dx = qSin(tilt) * qCos(pan);
+    const double dy = qSin(tilt) * qSin(pan);
+    const double dz = -qCos(tilt);
+    const double s = qAbs(dz) > 1e-6 ? (planeZ - head.z) / dz : 0.0;
+    return DecodedBeamTarget{ head.x + dx * s, head.y + dy * s };
+}
+
+double stageEdgeDistance(const DecodedBeamTarget &target,
+                         double sx, double sy)
+{
+    return qMin(qMin(qAbs(target.y), qAbs(target.x - sx)),
+                qMin(qAbs(target.y - sy), qAbs(target.x)));
+}
+
+double perimeterPosition(const DecodedBeamTarget &target,
+                         double sx, double sy)
+{
+    const double dist[4] = {
+        qAbs(target.y), qAbs(target.x - sx),
+        qAbs(target.y - sy), qAbs(target.x)
+    };
+    int edge = 0;
+    for (int i = 1; i < 4; i++)
+        if (dist[i] < dist[edge])
+            edge = i;
+
+    const double perimeter = 2.0 * (sx + sy);
+    double position = 0.0;
+    switch (edge)
+    {
+    case 0: position = target.x; break;
+    case 1: position = sx + target.y; break;
+    case 2: position = sx + sy + (sx - target.x); break;
+    default: position = 2.0 * sx + sy + (sy - target.y); break;
+    }
+    position = std::fmod(position, perimeter);
+    if (position < 0.0)
+        position += perimeter;
+    return position;
+}
+
+} // anonymous namespace
 
 void LiveMusicEngine_Test::initTestCase()
 {
@@ -923,6 +988,212 @@ void LiveMusicEngine_Test::movementAndGating()
     QVERIFY2(maxPanDelta <= 45, qPrintable(QString("max pan delta %1").arg(maxPanDelta)));
     QVERIFY(derbyEverOff);
     QVERIFY2(derbyEverOn, "effect fixture should activate during energetic chorus/drop");
+}
+
+void LiveMusicEngine_Test::calibratedMovingHeadPaths()
+{
+    Fixture *head0 = addFixture("Lixada", "Mini Gobo Moving Head", "11 Channel", 0);
+    Fixture *head1 = addFixture("Lixada", "Mini Gobo Moving Head", "11 Channel", 20);
+    Fixture *head2 = addFixture("Lixada", "Mini Gobo Moving Head", "11 Channel", 40);
+    Fixture *head3 = addFixture("Lixada", "Mini Gobo Moving Head", "11 Channel", 60);
+    QVERIFY(head0 != NULL && head1 != NULL && head2 != NULL && head3 != NULL);
+
+    LiveMusic::StageCalibration calibration;
+    calibration.stageWidth = 4.0;
+    calibration.stageDepth = 4.0;
+    calibration.roomMinX = -1.2;
+    calibration.roomMaxX = 5.3;
+    calibration.roomMinY = -3.0;
+    calibration.roomMaxY = 4.0;
+    calibration.roomMinZ = -0.5;
+    calibration.roomMaxZ = 4.0;
+
+    struct HeadCal
+    {
+        Fixture *fixture;
+        double x, y, z, panK, panT, tiltK, tiltT;
+    };
+    const HeadCal headData[4] = {
+        { head0, -0.750210, 1.044629, 2.190489, -0.037203567873, -6.15911046407, -0.0147491529201, 1.80922942486 },
+        { head1,  0.543723, 0.395811, 2.697280, -0.0369199496551, -1.49197260621, -0.0153237483103, -4.35239302008 },
+        { head2,  3.166745, 0.138667, 2.113582, -0.0368448641614, -1.65238843885, -0.0153218039806, -4.37817434559 },
+        { head3,  4.159523, 1.177935, 2.493350, -0.0368471813027,  0.0893519450089, -0.0150259252571, -4.36988415778 }
+    };
+    for (int i = 0; i < 4; i++)
+    {
+        LiveMusic::CalibratedMovingHead head;
+        head.fixtureId = headData[i].fixture->id();
+        head.x = headData[i].x;
+        head.y = headData[i].y;
+        head.z = headData[i].z;
+        head.panK = headData[i].panK;
+        head.panT = headData[i].panT;
+        head.tiltK = headData[i].tiltK;
+        head.tiltT = headData[i].tiltT;
+        calibration.heads.insert(head.fixtureId, head);
+    }
+
+    LiveMusic::Song song = makeSong();
+    song.id = "calibrated-path-song";
+    song.title = "Calibrated Paths";
+    song.artist = "Test";
+    song.genre = "EDM";
+    song.duration = 120.0;
+    song.bpm = 120.0;
+    song.beatOffset = 0.0;
+    song.lowConfidence = false;
+    song.bpmConfidence = 0.85;
+    song.parts.clear();
+    song.drops.clear();
+    LiveMusic::Part verse;
+    verse.start = 0.0;
+    verse.end = 120.0;
+    verse.type = "verse";
+    verse.label = "Verse 1";
+    song.parts << verse;
+
+    LiveMusic::Playback playback = makePlayback();
+    playback.duration = song.duration;
+
+    LiveMusic::LiveMusicEngine engine(m_doc);
+    QList<LiveMusic::FixtureConfig> configs;
+    for (int i = 0; i < 4; i++)
+    {
+        LiveMusic::FixtureConfig config;
+        config.fixtureId = headData[i].fixture->id();
+        config.allChannels = true;
+        configs << config;
+    }
+    engine.setFixtures(configs);
+    engine.setStageCalibration(calibration);
+    engine.setSong(song);
+    engine.setPlayback(playback);
+
+    // Explicit stage path: every calibrated head follows the stage edge and
+    // stays exactly one quarter of the perimeter apart.
+    LiveMusic::ShowSettings settings;
+    settings.style = LiveMusic::StyleEDM;
+    settings.movementStyle = LiveMusic::MovePath;
+    settings.energy = 100;
+    settings.changeBars = 4;
+    settings.allowMovement = true;
+    settings.allowStrobe = false;
+    engine.setSettings(settings);
+
+    const double quarter = (calibration.stageWidth + calibration.stageDepth) / 2.0;
+    const double perimeter = 2.0 * (calibration.stageWidth + calibration.stageDepth);
+    QVector<DecodedBeamTarget> firstTargets;
+    for (int sample = 0; sample < 2; sample++)
+    {
+        const double position = 2.0 + sample * 1.25;
+        const QMap<QPair<quint32, quint32>, uchar> frame = engine.render(position);
+        QVector<double> coords;
+        QVector<DecodedBeamTarget> targets;
+        for (int i = 0; i < 4; i++)
+        {
+            const LiveMusic::CalibratedMovingHead *head =
+                    calibration.head(headData[i].fixture->id());
+            QVERIFY(head != NULL);
+            QVERIFY(frame.contains(QPair<quint32, quint32>(head->fixtureId, 0)));
+            QVERIFY(frame.contains(QPair<quint32, quint32>(head->fixtureId, 2)));
+            const DecodedBeamTarget target = decodeBeamTarget(*head, frame,
+                                                               head->fixtureId, 0.0);
+            QVERIFY2(stageEdgeDistance(target, calibration.stageWidth,
+                                       calibration.stageDepth) < 0.08,
+                     qPrintable(QString("head %1 not on stage edge at %2,%3")
+                                .arg(i).arg(target.x, 0, 'f', 3)
+                                .arg(target.y, 0, 'f', 3)));
+            coords << perimeterPosition(target, calibration.stageWidth,
+                                        calibration.stageDepth);
+            targets << target;
+        }
+        std::sort(coords.begin(), coords.end());
+        for (int i = 0; i < coords.size(); i++)
+        {
+            const double next = (i + 1 < coords.size())
+                    ? coords.at(i + 1) : coords.at(0) + perimeter;
+            const double gap = next - coords.at(i);
+            QVERIFY2(qAbs(gap - quarter) < 0.10,
+                     qPrintable(QString("edge spacing %1 != %2")
+                                .arg(gap).arg(quarter)));
+        }
+        if (sample == 0)
+            firstTargets = targets;
+        else
+        {
+            bool moved = false;
+            for (int i = 0; i < targets.size(); i++)
+            {
+                if (qAbs(targets.at(i).x - firstTargets.at(i).x) > 0.02
+                        || qAbs(targets.at(i).y - firstTargets.at(i).y) > 0.02)
+                {
+                    moved = true;
+                    break;
+                }
+            }
+            QVERIFY2(moved, "stage path did not move between samples");
+        }
+    }
+
+    // Auto rotation: over consecutive renditions the show uses stage-contained
+    // shapes, the equal-spacing stage path, and wild sweeps beyond the stage
+    // footprint through the room.
+    settings.movementStyle = LiveMusic::MoveAuto;
+    engine.setSettings(settings);
+    bool sawStageContained = false;
+    bool sawStageEdgePath = false;
+    bool sawWildRoom = false;
+    for (double position = 1.0; position < 100.0; position += 0.25)
+    {
+        const QMap<QPair<quint32, quint32>, uchar> frame = engine.render(position);
+        bool allInsideStage = true;
+        bool allOnEdge = true;
+        bool spacingOk = true;
+        bool anyWildOutside = false;
+        QVector<double> coords;
+        for (int i = 0; i < 4; i++)
+        {
+            const LiveMusic::CalibratedMovingHead *head =
+                    calibration.head(headData[i].fixture->id());
+            const DecodedBeamTarget target = decodeBeamTarget(*head, frame,
+                                                               head->fixtureId, 0.0);
+            if (target.x < -0.08 || target.x > calibration.stageWidth + 0.08
+                    || target.y < -0.08 || target.y > calibration.stageDepth + 0.08)
+            {
+                allInsideStage = false;
+                if (target.x < -0.30 || target.x > calibration.stageWidth + 0.30
+                        || target.y < -0.30
+                        || target.y > calibration.stageDepth + 0.30)
+                {
+                    anyWildOutside = true;
+                }
+            }
+            if (stageEdgeDistance(target, calibration.stageWidth,
+                                  calibration.stageDepth) > 0.10)
+                allOnEdge = false;
+            coords << perimeterPosition(target, calibration.stageWidth,
+                                        calibration.stageDepth);
+        }
+        std::sort(coords.begin(), coords.end());
+        for (int i = 0; i < coords.size(); i++)
+        {
+            const double next = (i + 1 < coords.size())
+                    ? coords.at(i + 1) : coords.at(0) + perimeter;
+            if (qAbs((next - coords.at(i)) - quarter) > 0.12)
+                spacingOk = false;
+        }
+        if (allInsideStage)
+            sawStageContained = true;
+        if (allOnEdge && spacingOk)
+            sawStageEdgePath = true;
+        if (anyWildOutside)
+            sawWildRoom = true;
+        if (sawStageContained && sawStageEdgePath && sawWildRoom)
+            break;
+    }
+    QVERIFY2(sawStageContained, "auto movement never stayed on the stage");
+    QVERIFY2(sawStageEdgePath, "auto movement never used the equal-spacing stage edge path");
+    QVERIFY2(sawWildRoom, "auto movement never roamed through the room");
 }
 
 void LiveMusicEngine_Test::segmentedBpm()

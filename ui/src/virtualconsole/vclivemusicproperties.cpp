@@ -169,6 +169,7 @@ void VCLiveMusicProperties::buildUi()
     m_movementCombo->addItem(LiveMusic::movementStyleName(LiveMusic::MoveFigure8), LiveMusic::MoveFigure8);
     m_movementCombo->addItem(LiveMusic::movementStyleName(LiveMusic::MoveBallyhoo), LiveMusic::MoveBallyhoo);
     m_movementCombo->addItem(LiveMusic::movementStyleName(LiveMusic::MoveStatic), LiveMusic::MoveStatic);
+    m_movementCombo->addItem(LiveMusic::movementStyleName(LiveMusic::MovePath), LiveMusic::MovePath);
     movementForm->addRow(tr("Pattern"), m_movementCombo);
 
     QWidget *rangeRow = new QWidget(movementGroup);

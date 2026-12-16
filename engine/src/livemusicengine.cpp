@@ -10,6 +10,7 @@
 
 #include <QtMath>
 #include <QPointF>
+#include <QPolygonF>
 #include <QStringList>
 #include <climits>
 
@@ -17,6 +18,7 @@
 #include <cmath>
 
 #include "livemusicengine.h"
+#include "pathfunction.h"
 #include "qlccapability.h"
 #include "qlcfixturedef.h"
 #include "qlcfixturehead.h"
@@ -262,6 +264,7 @@ QString movementStyleName(int style)
     case MoveFigure8: return QObject::tr("Figure eight");
     case MoveBallyhoo: return QObject::tr("Ballyhoo");
     case MoveStatic: return QObject::tr("Static");
+    case MovePath: return QObject::tr("Stage path");
     case MoveAuto:
     default: return QObject::tr("Auto");
     }
@@ -270,6 +273,104 @@ QString movementStyleName(int style)
 /*****************************************************************************
  * Colour palettes
  *****************************************************************************/
+
+// ---- calibrated moving head math (mirrors the Stage Geometry model) ----
+
+static QList<double> angleToDmxValues(double angle, double k, double t)
+{
+    QList<double> out;
+    if (qAbs(k) < 1e-12)
+        return out;
+
+    const double nA = (angle - t) / (2.0 * M_PI);
+    const double nB = (angle - t - k * 255.0) / (2.0 * M_PI);
+    const int nMin = int(qCeil(qMin(nA, nB) - 1e-9));
+    const int nMax = int(qFloor(qMax(nA, nB) + 1e-9));
+    for (int n = nMin; n <= nMax; n++)
+    {
+        double value = (angle - t - 2.0 * M_PI * n) / k;
+        if (value < -1e-6 || value > 255.0 + 1e-6)
+            continue;
+        value = qBound(0.0, value, 255.0);
+        bool duplicate = false;
+        for (int i = 0; i < out.size(); i++)
+        {
+            if (qAbs(out.at(i) - value) < 1e-4)
+            {
+                duplicate = true;
+                break;
+            }
+        }
+        if (duplicate == false)
+            out.append(value);
+    }
+    std::sort(out.begin(), out.end());
+    return out;
+}
+
+static bool aimStageTarget(const CalibratedMovingHead &head,
+                           double targetX, double targetY, double targetZ,
+                           double previousPan, double previousTilt,
+                           double &panValue, double &tiltValue)
+{
+    if (qAbs(head.panK) < 1e-12 || qAbs(head.tiltK) < 1e-12)
+        return false;
+
+    const double fallbackZ[] = {
+        targetZ,
+        qMin(targetZ, head.z),
+        head.z - 1.0,
+        0.0
+    };
+    for (int attempt = 0; attempt < 4; attempt++)
+    {
+        const double pz = fallbackZ[attempt];
+        const double r = qSqrt((targetX - head.x) * (targetX - head.x)
+                               + (targetY - head.y) * (targetY - head.y));
+        const double pan = qAtan2(targetY - head.y, targetX - head.x);
+        const double tilt = qAtan2(r, head.z - pz);
+        const QPair<double, double> branches[2] = {
+            QPair<double, double>(pan, tilt),
+            QPair<double, double>(pan + M_PI, -tilt)
+        };
+
+        QList<QPair<double, double> > pairs;
+        for (int b = 0; b < 2; b++)
+        {
+            const QList<double> pans = angleToDmxValues(
+                        branches[b].first, head.panK, head.panT);
+            const QList<double> tilts = angleToDmxValues(
+                        branches[b].second, head.tiltK, head.tiltT);
+            for (int p = 0; p < pans.size(); p++)
+                for (int t = 0; t < tilts.size(); t++)
+                    pairs.append(QPair<double, double>(pans.at(p), tilts.at(t)));
+        }
+        if (pairs.isEmpty())
+            continue;
+
+        QPair<double, double> best = pairs.first();
+        double bestCost = 1e30;
+        for (int i = 0; i < pairs.size(); i++)
+        {
+            const QPair<double, double> &pair = pairs.at(i);
+            double cost = 0.0;
+            if (previousPan >= 0.0 && previousTilt >= 0.0)
+                cost = qAbs(pair.first - previousPan)
+                        + qAbs(pair.second - previousTilt);
+            else
+                cost = qAbs(pair.first - 127.5) + qAbs(pair.second - 127.5);
+            if (cost < bestCost)
+            {
+                bestCost = cost;
+                best = pair;
+            }
+        }
+        panValue = best.first;
+        tiltValue = best.second;
+        return true;
+    }
+    return false;
+}
 
 static QList<QColor> paletteForStyle(int style)
 {
@@ -911,6 +1012,7 @@ Doc *LiveMusicEngine::doc() const
 void LiveMusicEngine::setFixtures(const QList<FixtureConfig> &fixtures)
 {
     m_fixtures = fixtures;
+    m_lastStageAim.clear();
     m_dirty = true;
 }
 
@@ -960,6 +1062,48 @@ void LiveMusicEngine::setPlayback(const Playback &playback)
 Playback LiveMusicEngine::playback() const
 {
     return m_playback;
+}
+
+void LiveMusicEngine::setStageCalibration(const StageCalibration &calibration)
+{
+    auto differs = [](double a, double b) { return qAbs(a - b) > 1e-9; };
+    bool changed = differs(m_calibration.stageWidth, calibration.stageWidth)
+            || differs(m_calibration.stageDepth, calibration.stageDepth)
+            || differs(m_calibration.roomMinX, calibration.roomMinX)
+            || differs(m_calibration.roomMaxX, calibration.roomMaxX)
+            || differs(m_calibration.roomMinY, calibration.roomMinY)
+            || differs(m_calibration.roomMaxY, calibration.roomMaxY)
+            || differs(m_calibration.roomMinZ, calibration.roomMinZ)
+            || differs(m_calibration.roomMaxZ, calibration.roomMaxZ)
+            || m_calibration.heads.size() != calibration.heads.size();
+    if (changed == false)
+    {
+        for (QMap<quint32, CalibratedMovingHead>::const_iterator it =
+                     calibration.heads.constBegin();
+             it != calibration.heads.constEnd(); ++it)
+        {
+            const CalibratedMovingHead *old = m_calibration.head(it.key());
+            const CalibratedMovingHead &cur = it.value();
+            if (old == NULL || differs(old->x, cur.x)
+                    || differs(old->y, cur.y) || differs(old->z, cur.z)
+                    || differs(old->panK, cur.panK)
+                    || differs(old->panT, cur.panT)
+                    || differs(old->tiltK, cur.tiltK)
+                    || differs(old->tiltT, cur.tiltT))
+            {
+                changed = true;
+                break;
+            }
+        }
+    }
+    m_calibration = calibration;
+    if (changed)
+        m_lastStageAim.clear();
+}
+
+StageCalibration LiveMusicEngine::stageCalibration() const
+{
+    return m_calibration;
 }
 
 void LiveMusicEngine::invalidate()
@@ -2242,6 +2386,184 @@ int LiveMusicEngine::movementForScene(int scene, int style, int section) const
         return MoveBallyhoo;
 
     return movementFromScene(scene);
+}
+
+int LiveMusicEngine::calibratedRouteFor(const FrameInfo &info,
+                                        int movementPattern,
+                                        double calmness) const
+{
+    // 0 = stage-contained shape, 1 = stage edge path with equal spacing,
+    // 2 = wild room volume, 3 = room edge path with equal spacing.
+    if (m_settings.movementStyle == MovePath || movementPattern == MovePath)
+        return 1;
+    if (m_settings.movementStyle == MoveStatic || movementPattern == MoveStatic)
+        return 0;
+    if (m_settings.movementStyle != MoveAuto)
+        return 0;
+
+    // Auto rotates through all calibrated behaviours across renditions so a
+    // normal section sees stage-contained looks, a stage-edge rendezvous and
+    // (when the music is energetic enough) wild sweeps through the whole room.
+    const quint32 songSeed = hashString(m_song.id + m_song.title + m_song.artist);
+    const int offset = int(hashMix(songSeed, quint32(info.section * 43
+                                                      + info.style * 7 + 11)) % 4u);
+    const int cycle = ((info.renditionIndex + info.sectionOccurrence * 2 + offset) % 4 + 4) % 4;
+    int route = cycle;
+    const bool energetic = calmness < 0.66 && info.tempoStable
+            && info.section != SectionIntro
+            && info.section != SectionBreakdown
+            && info.section != SectionOutro;
+    if (energetic == false && (route == 2 || route == 3))
+        route = 0;
+    return route;
+}
+
+LiveMusicEngine::StagePoint LiveMusicEngine::calibratedTargetFor(
+        const FrameInfo &info, double beatPos, int movementPattern, int route,
+        double calmness, const CalibratedMovingHead &head,
+        int ordinal, int count, double configRange) const
+{
+    Q_UNUSED(head);
+
+    const double sx = qMax(0.1, m_calibration.stageWidth);
+    const double sy = qMax(0.1, m_calibration.stageDepth);
+    const double minX = qMin(m_calibration.roomMinX, m_calibration.roomMaxX);
+    const double maxX = qMax(m_calibration.roomMinX, m_calibration.roomMaxX);
+    const double minY = qMin(m_calibration.roomMinY, m_calibration.roomMaxY);
+    const double maxY = qMax(m_calibration.roomMinY, m_calibration.roomMaxY);
+    const double minZ = qMin(m_calibration.roomMinZ, m_calibration.roomMaxZ);
+    const double maxZ = qMax(m_calibration.roomMinZ, m_calibration.roomMaxZ);
+
+    const int n = qMax(1, count);
+    const int ord = qBound(0, ordinal, n - 1);
+    const double headPhase = 2.0 * M_PI * double(ord) / double(n);
+    const double phaseA = 2.0 * M_PI * beatPos / 14.0 + headPhase;
+    const double phaseB = 2.0 * M_PI * beatPos / 28.0 + double(ord) * 0.37;
+
+    StagePoint target;
+
+    if (route == 1 || movementPattern == MovePath)
+    {
+        // The calibrated heads patrol the complete stage perimeter using the
+        // Path Function arc-length interpolation. Each head receives a
+        // distinct 1/n phase offset, so they are always equally spaced along
+        // the perimeter regardless of stage dimensions or head count.
+        QPolygonF path;
+        path << QPointF(0.0, 0.0) << QPointF(sx, 0.0)
+             << QPointF(sx, sy) << QPointF(0.0, sy)
+             << QPointF(0.0, 0.0);
+        double cycleBeats = 16.0;
+        if (calmness > 0.62)
+            cycleBeats = 24.0;
+        if (info.section == SectionDrop)
+            cycleBeats = 10.0;
+        else if (info.section == SectionChorus)
+            cycleBeats = 14.0;
+        const double t = frac(beatPos / cycleBeats
+                              + double(ord) / double(n)
+                              + 0.037 * double(info.sceneSlot % 5));
+        const QPointF pt = PathFunction::interpolatePath(path, t);
+        target = StagePoint(pt.x(), pt.y(), 0.0);
+    }
+    else if (route == 2)
+    {
+        // Wild Lissajous sweeps across the full room footprint and height.
+        const double a = 2.0 * M_PI * beatPos / 8.0;
+        const double h = double(ord) * 0.9;
+        const double nx = 0.5 + 0.46 * std::sin(a * 1.00 + h * 0.7 + 0.4);
+        const double ny = 0.5 + 0.46 * std::sin(a * 0.83 + h * 1.1 + 1.7);
+        const double nz = 0.5 + 0.46 * std::sin(a * 1.31 + h * 0.5 + 0.9);
+        const double zHigh = qBound(minZ, qMin(maxZ, 1.8), maxZ);
+        target = StagePoint(minX + nx * (maxX - minX),
+                            minY + ny * (maxY - minY),
+                            lerp(minZ, zHigh, nz));
+    }
+    else if (route == 3)
+    {
+        // Room perimeter patrol with equal spacing and a gentle height sweep.
+        QPolygonF path;
+        path << QPointF(minX, minY) << QPointF(maxX, minY)
+             << QPointF(maxX, maxY) << QPointF(minX, maxY)
+             << QPointF(minX, minY);
+        const double cycleBeats = calmness > 0.62 ? 20.0 : 12.0;
+        const double t = frac(beatPos / cycleBeats + double(ord) / double(n));
+        const QPointF pt = PathFunction::interpolatePath(path, t);
+        const double zHigh = qBound(minZ, qMin(maxZ, 1.8), maxZ);
+        const double zMix = 0.5 + 0.5 * std::sin(
+                    2.0 * M_PI * beatPos / 8.0 + double(ord) * 0.7);
+        target = StagePoint(pt.x(), pt.y(), lerp(minZ, zHigh, zMix));
+    }
+    else
+    {
+        // Stage-contained shapes. Every target stays safely inside the stage
+        // footprint (0..sx, 0..sy) regardless of stage size.
+        switch (movementPattern)
+        {
+        case MoveCircle:
+            target = StagePoint(sx * (0.5 + 0.36 * std::cos(phaseA)),
+                                sy * (0.5 + 0.30 * std::sin(phaseA)), 0.0);
+            break;
+        case MoveFan:
+        {
+            const double spread = n > 1
+                    ? (double(ord) / double(n - 1) - 0.5) : 0.0;
+            target = StagePoint(
+                        sx * (0.5 + spread * 0.54
+                              + 0.07 * std::sin(phaseB * 1.3)),
+                        sy * (0.48 + 0.24 * std::sin(phaseA * 0.7)), 0.0);
+            break;
+        }
+        case MoveFigure8:
+            target = StagePoint(sx * (0.5 + 0.34 * std::sin(phaseA)),
+                                sy * (0.5 + 0.30 * std::sin(2.0 * phaseA)), 0.0);
+            break;
+        case MoveBallyhoo:
+        {
+            const double p = 2.0 * M_PI * beatPos / 14.0
+                    + ((ord % 2) == 0 ? 0.0 : M_PI);
+            target = StagePoint(sx * (0.5 + 0.36 * std::sin(p)),
+                                sy * (0.5 + 0.30 * std::cos(p)), 0.0);
+            break;
+        }
+        case MoveStatic:
+            target = StagePoint(sx * (0.5 + 0.05 * std::sin(phaseB)),
+                                sy * (0.52 + 0.04 * std::cos(phaseB * 0.8)), 0.0);
+            break;
+        case MoveSweep:
+        default:
+            target = StagePoint(
+                        sx * (0.5 + 0.38 * std::sin(phaseA)),
+                        sy * (0.5 + 0.24 * std::sin(phaseA * 0.5
+                                                    + double(ord) * 0.6)), 0.0);
+            break;
+        }
+    }
+
+    // Honour the per-fixture / global movement range around the centre of the
+    // active domain. At 100% paths stay exactly on the stage/room edge.
+    const double scale = clamp01(configRange);
+    if (scale < 0.999)
+    {
+        const bool roomRoute = (route == 2 || route == 3);
+        const double cx = roomRoute ? (minX + maxX) * 0.5 : sx * 0.5;
+        const double cy = roomRoute ? (minY + maxY) * 0.5 : sy * 0.5;
+        const double cz = roomRoute ? (minZ + maxZ) * 0.5 : 0.0;
+        target.x = cx + (target.x - cx) * scale;
+        target.y = cy + (target.y - cy) * scale;
+        target.z = cz + (target.z - cz) * scale;
+    }
+    return target;
+}
+
+bool LiveMusicEngine::aimCalibratedHead(const CalibratedMovingHead &head,
+                                        const StagePoint &target,
+                                        double previousPan,
+                                        double previousTilt,
+                                        double &panValue,
+                                        double &tiltValue) const
+{
+    return aimStageTarget(head, target.x, target.y, target.z,
+                          previousPan, previousTilt, panValue, tiltValue);
 }
 
 const Part *LiveMusicEngine::partAt(double position) const
@@ -4824,6 +5146,7 @@ FrameInfo LiveMusicEngine::frameInfo(double position) const
         info.sceneStart = sceneStart;
         info.sceneEnd = sceneEnd;
         info.sectionOccurrence = occurrence;
+        info.renditionIndex = sceneSlot;
 
         double stableLow = 0.0, stableMid = 0.0, stableHigh = 0.0;
         double stableNovelty = 0.0;
@@ -4891,17 +5214,19 @@ FrameInfo LiveMusicEngine::frameInfo(double position) const
 
     struct Rendition
     {
-        Rendition() : start(0), end(0), slot(0), scene(ScenePulse) { }
+        Rendition() : start(0), end(0), slot(0), scene(ScenePulse), rendition(0) { }
         double start;
         double end;
         int slot;
         int scene;
+        int rendition;
     };
 
     Rendition activeRendition;
     bool haveRendition = false;
     double cursor = planStart;
     int lastSlot = -1;
+    int renditionOrdinal = 0;
 
     for (int guard = 0; guard < 400; guard++)
     {
@@ -4961,6 +5286,7 @@ FrameInfo LiveMusicEngine::frameInfo(double position) const
         activeRendition.end = endTime;
         activeRendition.slot = rawSlot;
         activeRendition.scene = scene;
+        activeRendition.rendition = renditionOrdinal;
         haveRendition = true;
         lastSlot = rawSlot;
 
@@ -4969,6 +5295,7 @@ FrameInfo LiveMusicEngine::frameInfo(double position) const
         cursor = endTime;
         if (cursor >= planEnd - 1e-6)
             break;
+        renditionOrdinal++;
     }
 
     if (haveRendition == false)
@@ -4977,6 +5304,7 @@ FrameInfo LiveMusicEngine::frameInfo(double position) const
         activeRendition.end = activeRendition.start + slotBeats * beatDuration;
         activeRendition.slot = 0;
         activeRendition.scene = sceneAt(info);
+        activeRendition.rendition = 0;
     }
 
     if (activeRendition.start > position)
@@ -4988,6 +5316,7 @@ FrameInfo LiveMusicEngine::frameInfo(double position) const
     info.sceneStart = activeRendition.start;
     info.sceneEnd = activeRendition.end;
     info.sectionOccurrence = occurrence;
+    info.renditionIndex = activeRendition.rendition;
 
     double stableLow = 0.0, stableMid = 0.0, stableHigh = 0.0;
     double stableNovelty = 0.0;
@@ -5053,12 +5382,15 @@ QMap<QPair<quint32, quint32>, uchar> LiveMusicEngine::render(double position,
     if (info.tempoStable == false)
         sectionMovement *= 0.55;
 
+    FrameInfo previousInfo;
     int previousMovementPattern = movementPattern;
     double previousSectionMovement = sectionMovement;
+    double previousCalmness = calmness;
     bool hasPreviousRendition = info.sceneStart > 0.01;
     if (hasPreviousRendition)
     {
-        const FrameInfo previousInfo = frameInfo(info.sceneStart - 0.001);
+        previousInfo = frameInfo(info.sceneStart - 0.001);
+        previousCalmness = songCalmness(previousInfo);
         previousMovementPattern = movementForScene(
                     previousInfo.scene, previousInfo.style, previousInfo.section);
         if (previousMovementPattern == MoveAuto)
@@ -5068,6 +5400,31 @@ QMap<QPair<quint32, quint32>, uchar> LiveMusicEngine::render(double position,
         if (previousInfo.tempoStable == false)
             previousSectionMovement *= 0.55;
     }
+    const int calibratedRoute = calibratedRouteFor(info, movementPattern, calmness);
+    int previousCalibratedRoute = calibratedRoute;
+    if (hasPreviousRendition)
+        previousCalibratedRoute = calibratedRouteFor(previousInfo,
+                                                     previousMovementPattern,
+                                                     previousCalmness);
+
+    // Order the calibrated moving heads once so a path can assign each one an
+    // equal 1/n slot around the stage/room perimeter.
+    QMap<quint32, int> calibratedOrdinal;
+    if (m_calibration.isValid())
+    {
+        int moverIndex = 0;
+        foreach (const Profile &profile, m_profiles)
+        {
+            if (profile.fixture == NULL)
+                continue;
+            if (profile.pan.isEmpty() && profile.tilt.isEmpty())
+                continue;
+            if (m_calibration.head(profile.fixture->id()) == NULL)
+                continue;
+            calibratedOrdinal.insert(profile.fixture->id(), moverIndex++);
+        }
+    }
+    const int calibratedCount = calibratedOrdinal.size();
     const double fogLevel = fogLevelAt(position);
 
     const QList<QColor> palette = scenePalette(info);
@@ -5404,89 +5761,177 @@ QMap<QPair<quint32, quint32>, uchar> LiveMusicEngine::render(double position,
 
         // Coordinated stage movement. Fixtures move continuously through a
         // section; crossing a scene boundary blends briefly to the next
-        // pattern instead of parking the heads.
+        // pattern instead of parking the heads. Calibrated moving heads aim
+        // at real stage/room points; uncalibrated fixtures keep the original
+        // raw pan/tilt percentages.
         if (m_settings.allowMovement)
         {
             const double configRange = (profile.config.movementRange / 100.0)
                     * (m_settings.movementRange / 100.0);
-            const double p = phase + fixturePhase;
-            const double parkPan = 0.5 + 0.01 * ((fi % 3) - 1);
-            const double parkTilt = 0.52;
-            double pan = parkPan;
-            double tilt = parkTilt;
-
-            auto targetForPattern = [&](int pattern, double &tp, double &tt)
+            const CalibratedMovingHead *calibrated = NULL;
+            if (m_calibration.isValid()
+                    && profile.pan.isEmpty() == false
+                    && profile.tilt.isEmpty() == false)
             {
-                switch (pattern)
+                calibrated = m_calibration.head(profile.fixture->id());
+            }
+
+            if (calibrated != NULL)
+            {
+                const int ord = calibratedOrdinal.value(profile.fixture->id(), 0);
+                const int cnt = qMax(1, calibratedCount);
+                StagePoint target;
+                if (movementAnimate)
                 {
-                case MoveCircle:
-                    tp = 0.5 + 0.38 * std::cos(p + fi * 0.35);
-                    tt = 0.5 + 0.30 * std::sin(p + fi * 0.35);
-                    break;
-                case MoveFan:
-                    tp = 0.5 + (fi - (fc - 1) / 2.0) * (0.58 / qMax(1, fc - 1))
-                            + 0.10 * std::sin(p);
-                    tt = 0.48 + 0.24 * std::sin(p * 0.9);
-                    break;
-                case MoveFigure8:
-                    tp = 0.5 + 0.38 * std::sin(p + fi * 0.22);
-                    tt = 0.5 + 0.30 * std::sin(2.0 * p + fi * 0.32);
-                    break;
-                case MoveBallyhoo:
-                    tp = 0.5 + 0.38 * std::sin(p + (fi % 2) * M_PI);
-                    tt = 0.5 + 0.30 * std::cos(p + (fi % 2) * M_PI);
-                    break;
-                case MoveStatic:
-                    tp = 0.5 + 0.06 * std::sin(p * 0.35);
-                    tt = 0.54 + 0.04 * std::cos(p * 0.30);
-                    break;
-                case MoveSweep:
-                default:
-                    tp = 0.5 + 0.38 * std::sin(p + fi * 0.28);
-                    tt = 0.52 + 0.16 * std::sin(p * 0.50 + fi * 0.20);
-                    break;
+                    target = calibratedTargetFor(info, beatPosNow,
+                                                 movementPattern, calibratedRoute,
+                                                 calmness, *calibrated,
+                                                 ord, cnt, configRange);
+                    if (hasPreviousRendition && position - info.sceneStart < 1.2)
+                    {
+                        const StagePoint previousTarget = calibratedTargetFor(
+                                    previousInfo, beatPosNow,
+                                    previousMovementPattern,
+                                    previousCalibratedRoute, previousCalmness,
+                                    *calibrated, ord, cnt, configRange);
+                        const double blend = smoothStep(clamp01(
+                                    (position - info.sceneStart) / 1.2));
+                        target.x = lerp(previousTarget.x, target.x, blend);
+                        target.y = lerp(previousTarget.y, target.y, blend);
+                        target.z = lerp(previousTarget.z, target.z, blend);
+                    }
                 }
-            };
-
-            if (movementAnimate)
-            {
-                double targetPan = 0.5;
-                double targetTilt = 0.5;
-                targetForPattern(movementPattern, targetPan, targetTilt);
-                pan = 0.5 + (targetPan - 0.5) * configRange * sectionMovement;
-                tilt = 0.5 + (targetTilt - 0.5) * configRange * sectionMovement;
-
-                if (hasPreviousRendition && position - info.sceneStart < 1.2)
+                else
                 {
-                    double previousPan = 0.5;
-                    double previousTilt = 0.5;
-                    targetForPattern(previousMovementPattern,
-                                     previousPan, previousTilt);
-                    previousPan = 0.5 + (previousPan - 0.5)
-                            * configRange * previousSectionMovement;
-                    previousTilt = 0.5 + (previousTilt - 0.5)
-                            * configRange * previousSectionMovement;
-                    const double blend = smoothStep(clamp01(
-                                (position - info.sceneStart) / 1.2));
-                    pan = lerp(previousPan, pan, blend);
-                    tilt = lerp(previousTilt, tilt, blend);
+                    // Park on the stage centre instead of sending raw 50%
+                    // pan/tilt, which is arbitrary on a calibrated fixture.
+                    target = StagePoint(
+                                m_calibration.stageWidth
+                                    * (0.5 + 0.02 * ((ord % 3) - 1)),
+                                m_calibration.stageDepth * 0.52, 0.0);
+                }
+
+                const QPair<double, double> previous =
+                        m_lastStageAim.value(profile.fixture->id(),
+                                             QPair<double, double>(-1.0, -1.0));
+                double panValue = -1.0, tiltValue = -1.0;
+                if (aimCalibratedHead(*calibrated, target,
+                                      previous.first, previous.second,
+                                      panValue, tiltValue))
+                {
+                    m_lastStageAim.insert(profile.fixture->id(),
+                                          qMakePair(panValue, tiltValue));
+                    const int panRaw = qBound(0, int(qRound(panValue * 256.0)), 65535);
+                    const int tiltRaw = qBound(0, int(qRound(tiltValue * 256.0)), 65535);
+                    if (profile.panFine.isEmpty() == false)
+                    {
+                        foreach (quint32 channel, profile.pan)
+                            put(frame, profile, channel, panRaw >> 8);
+                        foreach (quint32 channel, profile.panFine)
+                            put(frame, profile, channel, panRaw & 0xFF);
+                    }
+                    else
+                    {
+                        const int pan8 = qBound(0, int(qRound(panValue)), 255);
+                        foreach (quint32 channel, profile.pan)
+                            put(frame, profile, channel, pan8);
+                    }
+                    if (profile.tiltFine.isEmpty() == false)
+                    {
+                        foreach (quint32 channel, profile.tilt)
+                            put(frame, profile, channel, tiltRaw >> 8);
+                        foreach (quint32 channel, profile.tiltFine)
+                            put(frame, profile, channel, tiltRaw & 0xFF);
+                    }
+                    else
+                    {
+                        const int tilt8 = qBound(0, int(qRound(tiltValue)), 255);
+                        foreach (quint32 channel, profile.tilt)
+                            put(frame, profile, channel, tilt8);
+                    }
                 }
             }
-            if (profile.config.invertPan)
-                pan = 1.0 - pan;
-            if (profile.config.invertTilt)
-                tilt = 1.0 - tilt;
+            else
+            {
+                const double p = phase + fixturePhase;
+                const double parkPan = 0.5 + 0.01 * ((fi % 3) - 1);
+                const double parkTilt = 0.52;
+                double pan = parkPan;
+                double tilt = parkTilt;
 
-            const int pan16 = int(clamp01(pan) * 65535.0);
-            const int tilt16 = int(clamp01(tilt) * 65535.0);
-            foreach (quint32 channel, profile.pan)
-                put(frame, profile, channel, pan16 >> 8);
-            foreach (quint32 channel, profile.panFine)
-                put(frame, profile, channel, pan16 & 0xFF);
-            foreach (quint32 channel, profile.tilt)
-                put(frame, profile, channel, tilt16 >> 8);
-            foreach (quint32 channel, profile.tiltFine)
-                put(frame, profile, channel, tilt16 & 0xFF);
+                auto targetForPattern = [&](int pattern, double &tp, double &tt)
+                {
+                    switch (pattern)
+                    {
+                    case MoveCircle:
+                        tp = 0.5 + 0.38 * std::cos(p + fi * 0.35);
+                        tt = 0.5 + 0.30 * std::sin(p + fi * 0.35);
+                        break;
+                    case MoveFan:
+                        tp = 0.5 + (fi - (fc - 1) / 2.0) * (0.58 / qMax(1, fc - 1))
+                                + 0.10 * std::sin(p);
+                        tt = 0.48 + 0.24 * std::sin(p * 0.9);
+                        break;
+                    case MoveFigure8:
+                        tp = 0.5 + 0.38 * std::sin(p + fi * 0.22);
+                        tt = 0.5 + 0.30 * std::sin(2.0 * p + fi * 0.32);
+                        break;
+                    case MoveBallyhoo:
+                        tp = 0.5 + 0.38 * std::sin(p + (fi % 2) * M_PI);
+                        tt = 0.5 + 0.30 * std::cos(p + (fi % 2) * M_PI);
+                        break;
+                    case MoveStatic:
+                        tp = 0.5 + 0.06 * std::sin(p * 0.35);
+                        tt = 0.54 + 0.04 * std::cos(p * 0.30);
+                        break;
+                    case MoveSweep:
+                    default:
+                        tp = 0.5 + 0.38 * std::sin(p + fi * 0.28);
+                        tt = 0.52 + 0.16 * std::sin(p * 0.50 + fi * 0.20);
+                        break;
+                    }
+                };
+
+                if (movementAnimate)
+                {
+                    double targetPan = 0.5;
+                    double targetTilt = 0.5;
+                    targetForPattern(movementPattern, targetPan, targetTilt);
+                    pan = 0.5 + (targetPan - 0.5) * configRange * sectionMovement;
+                    tilt = 0.5 + (targetTilt - 0.5) * configRange * sectionMovement;
+
+                    if (hasPreviousRendition && position - info.sceneStart < 1.2)
+                    {
+                        double previousPan = 0.5;
+                        double previousTilt = 0.5;
+                        targetForPattern(previousMovementPattern,
+                                         previousPan, previousTilt);
+                        previousPan = 0.5 + (previousPan - 0.5)
+                                * configRange * previousSectionMovement;
+                        previousTilt = 0.5 + (previousTilt - 0.5)
+                                * configRange * previousSectionMovement;
+                        const double blend = smoothStep(clamp01(
+                                    (position - info.sceneStart) / 1.2));
+                        pan = lerp(previousPan, pan, blend);
+                        tilt = lerp(previousTilt, tilt, blend);
+                    }
+                }
+                if (profile.config.invertPan)
+                    pan = 1.0 - pan;
+                if (profile.config.invertTilt)
+                    tilt = 1.0 - tilt;
+
+                const int pan16 = int(clamp01(pan) * 65535.0);
+                const int tilt16 = int(clamp01(tilt) * 65535.0);
+                foreach (quint32 channel, profile.pan)
+                    put(frame, profile, channel, pan16 >> 8);
+                foreach (quint32 channel, profile.panFine)
+                    put(frame, profile, channel, pan16 & 0xFF);
+                foreach (quint32 channel, profile.tilt)
+                    put(frame, profile, channel, tilt16 >> 8);
+                foreach (quint32 channel, profile.tiltFine)
+                    put(frame, profile, channel, tilt16 & 0xFF);
+            }
         }
 
         // Shutter / strobe. Combined shutter/strobe channels must be set

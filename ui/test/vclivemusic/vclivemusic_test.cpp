@@ -30,6 +30,7 @@
 #include "qlcfixturemode.h"
 #include "qlcchannel.h"
 #include "fixture.h"
+#include "stagegeometry/stagegeometry.h"
 #include "doc.h"
 #undef private
 #undef protected
@@ -382,6 +383,70 @@ void VCLiveMusic_Test::legacyWhiteBarPresetMigration()
     QVERIFY(loadedConfig->allowedChannels.contains(2));
     QVERIFY(loadedConfig->allowedChannels.contains(3));
     QVERIFY(loadedConfig->allowedChannels.contains(4));
+}
+
+void VCLiveMusic_Test::stageCalibrationWiring()
+{
+    QLCFixtureDef *def = new QLCFixtureDef();
+    def->setManufacturer("Test");
+    def->setModel("Calibrated Moving Head");
+    def->setType(QLCFixtureDef::MovingHead);
+
+    auto addChannel = [def](const QString &name, QLCChannel::Group group,
+                            QLCChannel::Preset preset)
+    {
+        QLCChannel *ch = new QLCChannel();
+        ch->setName(name);
+        ch->setGroup(group);
+        ch->setPreset(preset);
+        def->addChannel(ch);
+    };
+    addChannel("Pan", QLCChannel::Pan, QLCChannel::PositionPan);
+    addChannel("Tilt", QLCChannel::Tilt, QLCChannel::PositionTilt);
+    addChannel("Dimmer", QLCChannel::Intensity,
+               QLCChannel::IntensityDimmer);
+
+    QLCFixtureMode *mode = new QLCFixtureMode(def);
+    const QList<QLCChannel *> defChannels = def->channels();
+    for (int i = 0; i < defChannels.size(); i++)
+        mode->insertChannel(defChannels.at(i), i);
+    def->addMode(mode);
+    QVERIFY(m_doc->fixtureDefCache()->addFixtureDef(def) == true);
+
+    Fixture *fixture = new Fixture(m_doc);
+    fixture->setFixtureDefinition(def, mode);
+    fixture->setAddress(0);
+    fixture->setUniverse(0);
+    QVERIFY(m_doc->addFixture(fixture) == true);
+
+    StageGeometry geometry(NULL, m_doc);
+    geometry.setStageSize(5.0, 4.0);
+    QWidget parent;
+    VCLiveMusic live(&parent, m_doc);
+    StageGeometryFixture *gf = geometry.m_engine->fixtureById(fixture->id());
+    QVERIFY(gf != NULL);
+    gf->fixture = StageGeom::Fixture::fromRanges(1.5, 2.0, 2.5,
+                                                 540.0, 0.0, 260.0, 0.0);
+    gf->calibrated = true;
+    // The Live Music widget follows Stage Geometry changes automatically.
+    emit geometry.fixturesChanged();
+
+    const LiveMusic::StageCalibration calibration =
+            live.m_engine->stageCalibration();
+    QVERIFY(calibration.isValid());
+    QVERIFY(qAbs(calibration.stageWidth - 5.0) < 0.001);
+    QVERIFY(qAbs(calibration.stageDepth - 4.0) < 0.001);
+    QVERIFY(calibration.roomMaxX > calibration.roomMinX);
+    QVERIFY(calibration.roomMaxY > calibration.roomMinY);
+    QVERIFY(calibration.heads.contains(fixture->id()));
+    const LiveMusic::CalibratedMovingHead *head =
+            calibration.head(fixture->id());
+    QVERIFY(head != NULL);
+    QVERIFY(qAbs(head->x - 1.5) < 0.001);
+    QVERIFY(qAbs(head->y - 2.0) < 0.001);
+    QVERIFY(qAbs(head->z - 2.5) < 0.001);
+    QVERIFY(qAbs(head->panK - gf->fixture.pan().k()) < 1e-9);
+    QVERIFY(qAbs(head->tiltT - gf->fixture.tilt().t()) < 1e-9);
 }
 
 void VCLiveMusic_Test::uiPolish()

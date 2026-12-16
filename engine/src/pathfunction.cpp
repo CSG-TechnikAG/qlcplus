@@ -313,33 +313,38 @@ double PathFunction::currentParam() const
 
 QPointF PathFunction::pointAt(double t) const
 {
-    if (m_path.isEmpty())
+    return interpolatePath(m_path, t);
+}
+
+QPointF PathFunction::interpolatePath(const QPolygonF &path, double t)
+{
+    if (path.isEmpty())
         return QPointF();
-    if (m_path.size() == 1)
-        return m_path.first();
+    if (path.size() == 1)
+        return path.first();
 
     QVector<double> cum;
     cum.append(0.0);
     double total = 0.0;
-    for (int i = 1; i < m_path.size(); i++)
+    for (int i = 1; i < path.size(); i++)
     {
-        total += QLineF(m_path.at(i - 1), m_path.at(i)).length();
+        total += QLineF(path.at(i - 1), path.at(i)).length();
         cum.append(total);
     }
     if (total <= 0.0)
-        return m_path.first();
+        return path.first();
 
     double target = qBound(0.0, t, 1.0) * total;
-    for (int i = 1; i < m_path.size(); i++)
+    for (int i = 1; i < path.size(); i++)
     {
         if (target <= cum.at(i))
         {
             double seg = cum.at(i) - cum.at(i - 1);
             double f = seg > 0.0 ? (target - cum.at(i - 1)) / seg : 0.0;
-            return m_path.at(i - 1) + (m_path.at(i) - m_path.at(i - 1)) * f;
+            return path.at(i - 1) + (path.at(i) - path.at(i - 1)) * f;
         }
     }
-    return m_path.last();
+    return path.last();
 }
 
 QSharedPointer<GenericFader> PathFunction::getFader(QList<Universe*> universes, quint32 universeID)

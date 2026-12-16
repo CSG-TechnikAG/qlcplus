@@ -157,6 +157,7 @@ private:
     void stopTrackingIfUnused();
     void updateUI(const LiveMusic::FrameInfo &info);
     void clearOutput();
+    void refreshStageCalibration();
     void updatePlaybackControls();
 
     static int s_widgetCount;

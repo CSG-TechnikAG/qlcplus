@@ -145,6 +145,11 @@ public:
     /** Interpolate the path point at parameter $t (0..1). */
     QPointF pointAt(double t) const;
 
+    /** Interpolate an arbitrary polyline by arc length at $t (0..1).
+     *  This is the same path traversal used by running Path Functions and is
+     *  reused by the Live Music engine for calibrated moving head paths. */
+    static QPointF interpolatePath(const QPolygonF &path, double t);
+
     /*********************************************************************
      * Running
      *********************************************************************/
