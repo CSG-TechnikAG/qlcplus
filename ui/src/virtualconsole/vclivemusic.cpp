@@ -37,6 +37,7 @@
 #include "appicons.h"
 #include "theme.h"
 #include "fixture.h"
+#include "qlcchannel.h"
 #include "qlcfile.h"
 #include "doc.h"
 
@@ -1282,6 +1283,32 @@ bool VCLiveMusic::loadXML(QXmlStreamReader &root)
         {
             qWarning() << Q_FUNC_INFO << "Unknown Live Music tag:" << root.name().toString();
             root.skipCurrentElement();
+        }
+    }
+
+    // Older presets were saved before the dedicated white-bar accent
+    // channels were classified. Automatically enable those channels on load
+    // so NerveStrobe white bars work without re-editing the preset.
+    if (m_doc != NULL)
+    {
+        for (VCLiveMusicPreset &preset : newPresets)
+        {
+            for (LiveMusic::FixtureConfig &config : preset.m_fixtures)
+            {
+                if (config.allChannels)
+                    continue;
+                Fixture *fixture = m_doc->fixture(config.fixtureId);
+                if (fixture == NULL)
+                    continue;
+                for (quint32 ch = 0; ch < fixture->channels(); ch++)
+                {
+                    const QLCChannel *channel = fixture->channel(ch);
+                    if (channel != NULL
+                            && channel->name().contains("white bar",
+                                                        Qt::CaseInsensitive))
+                        config.allowedChannels.insert(ch);
+                }
+            }
         }
     }
 

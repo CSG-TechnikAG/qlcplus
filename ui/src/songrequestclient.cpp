@@ -1375,6 +1375,27 @@ LiveMusic::Song SongRequestClient::analysisFromJson(const QString &songKey,
     song.loudness = root.value("integratedLoudnessLufs").toDouble(
                 root.value("loudnessLufs").toDouble(-14.0));
     song.dynamicRange = root.value("dynamicRangeDb").toDouble(10.0);
+    song.energy = root.value("energy").toDouble();
+    song.noteRate = root.value("noteRate").toDouble();
+    song.fastNoteRate = root.value("fastNoteRate").toDouble();
+    song.speed = root.value("speed").toDouble();
+    song.beatStrength = root.value("beatStrength").toDouble();
+    song.beatRegularity = root.value("beatRegularity").toDouble();
+    song.hasConstantBeat = root.value("hasConstantBeat").toBool();
+    song.hasBeatAnalysis = root.value("hasBeatAnalysis").toBool();
+
+    const QJsonArray beats = root.value("beats").toArray();
+    song.beats.reserve(beats.size());
+    for (int i = 0; i < beats.size(); i++)
+    {
+        const QJsonObject obj = beats.at(i).toObject();
+        LiveMusic::BeatEvent beat;
+        beat.time = obj.value("time").toDouble();
+        beat.strength = obj.value("strength").toDouble();
+        beat.confidence = obj.value("confidence").toDouble();
+        beat.isolated = obj.value("isolated").toBool();
+        song.beats.append(beat);
+    }
 
     const QJsonArray drops = root.value("drops").toArray();
     for (int i = 0; i < drops.size(); i++)
@@ -1398,6 +1419,17 @@ LiveMusic::Song SongRequestClient::analysisFromJson(const QString &songKey,
         part.type = obj.value("type").toString();
         part.label = obj.value("label").toString();
         part.energyDb = obj.value("energyDb").toDouble(-60.0);
+        part.energy = obj.value("energy").toDouble();
+        part.lowEnergy = obj.value("lowEnergy").toDouble();
+        part.brightness = obj.value("brightness").toDouble();
+        part.bpm = obj.value("bpm").toDouble();
+        part.noteRate = obj.value("noteRate").toDouble();
+        part.fastNoteRate = obj.value("fastNoteRate").toDouble();
+        part.speed = obj.value("speed").toDouble();
+        part.beatStrength = obj.value("beatStrength").toDouble();
+        part.beatRegularity = obj.value("beatRegularity").toDouble();
+        part.hasConstantBeat = obj.value("hasConstantBeat").toBool();
+        part.isolatedBeats = obj.value("isolatedBeats").toInt();
         song.parts.append(part);
     }
 
@@ -1444,6 +1476,9 @@ LiveMusic::Song SongRequestClient::analysisFromJson(const QString &songKey,
         point.mid = obj.value("midEnergy").toDouble();
         point.high = obj.value("highEnergy").toDouble();
         point.novelty = obj.value("novelty").toDouble();
+        point.beatStrength = obj.value("beatStrength").toDouble();
+        point.noteRate = obj.value("noteRate").toDouble();
+        point.fastNoteRate = obj.value("fastNoteRate").toDouble();
         song.timeline.append(point);
     }
 

@@ -49,6 +49,8 @@ private slots:
     void nerveWhiteBarAccents();
     void calmBalladAndQuietParts();
     void strongBeatLeftRightVariation();
+    void detailedCalmPartsAndDimmerFade();
+    void nerveWhiteBarCalmFade();
 
 private:
     Fixture *addFixture(const QString &manufacturer, const QString &model,

@@ -143,23 +143,50 @@ struct Drop
 
 struct Part
 {
-    Part() : start(0), end(0), energyDb(-60) { }
+    Part() : start(0), end(0), energyDb(-60), energy(0), lowEnergy(0),
+             brightness(0), bpm(0), noteRate(0), fastNoteRate(0), speed(0),
+             beatStrength(0), beatRegularity(0), hasConstantBeat(false),
+             isolatedBeats(0) { }
     double start;
     double end;
     QString type;
     QString label;
     double energyDb;
+    double energy;
+    double lowEnergy;
+    double brightness;
+    double bpm;
+    double noteRate;
+    double fastNoteRate;
+    double speed;
+    double beatStrength;
+    double beatRegularity;
+    bool hasConstantBeat;
+    int isolatedBeats;
 };
 
 struct TimelinePoint
 {
-    TimelinePoint() : time(0), rmsDb(-60), low(0), mid(0), high(0), novelty(0) { }
+    TimelinePoint() : time(0), rmsDb(-60), low(0), mid(0), high(0), novelty(0),
+                      beatStrength(0), noteRate(0), fastNoteRate(0) { }
     double time;
     double rmsDb;
     double low;
     double mid;
     double high;
     double novelty;
+    double beatStrength;
+    double noteRate;
+    double fastNoteRate;
+};
+
+struct BeatEvent
+{
+    BeatEvent() : time(0), strength(0), confidence(0), isolated(false) { }
+    double time;
+    double strength;
+    double confidence;
+    bool isolated;
 };
 
 struct BpmSegment
@@ -187,7 +214,10 @@ struct Riser
 struct Song
 {
     Song() : duration(0), bpm(0), beatOffset(0), bpmConfidence(0.5),
-             lowConfidence(true), loudness(-14), dynamicRange(10) { }
+             lowConfidence(true), loudness(-14), dynamicRange(10),
+             energy(0), noteRate(0), fastNoteRate(0), speed(0),
+             beatStrength(0), beatRegularity(0), hasConstantBeat(false),
+             hasBeatAnalysis(false) { }
 
     QString id;
     QString title;
@@ -206,6 +236,15 @@ struct Song
     QVector<TimelinePoint> timeline;
     QList<BpmSegment> bpmSegments;
     QList<Riser> risers;
+    QList<BeatEvent> beats;
+    double energy;
+    double noteRate;
+    double fastNoteRate;
+    double speed;
+    double beatStrength;
+    double beatRegularity;
+    bool hasConstantBeat;
+    bool hasBeatAnalysis;
 
     bool hasAnalysis() const { return bpm > 20.0; }
 };
@@ -299,7 +338,9 @@ struct FrameInfo
                   beatPhase(0), barPhase(0), energy(0), drop(0),
                   low(0.0), mid(0.0), high(0.0), stableEnergy(0.5),
                   stableLow(0.0), stableMid(0.0), stableHigh(0.0),
-                  stableNovelty(0.0), tempoStable(true),
+                  stableNovelty(0.0), noteRate(0.0), fastNoteRate(0.0),
+                  speed(0.0), beatStrength(0.0), beatRegularity(0.0),
+                  hasConstantBeat(true), hasBeatAnalysis(false), tempoStable(true),
                   section(SectionUnknown), style(StyleUnknown), scene(ScenePulse),
                   sceneSlot(0), sceneStart(0), sceneEnd(0), sectionOccurrence(0),
                   riserVariant(0), playing(false), activeFixtures(0), outputChannels(0) { }
@@ -321,6 +362,13 @@ struct FrameInfo
     double stableMid;
     double stableHigh;
     double stableNovelty; //!< average transient novelty for the rendition
+    double noteRate;       //!< notes/onsets per second for this part/frame
+    double fastNoteRate;   //!< fast/high-frequency note activity
+    double speed;          //!< perceived speed rating (0..1)
+    double beatStrength;   //!< beat pulse strength (0..1)
+    double beatRegularity; //!< beat regularity rating (0..1)
+    bool hasConstantBeat;
+    bool hasBeatAnalysis;
     bool tempoStable;
     int section;
     int style;
@@ -420,7 +468,8 @@ private:
     struct Profile
     {
         Profile() : fixture(NULL), isSmoke(false), isHazer(false),
-                    isEffectFixture(false), panMax(540), tiltMax(270),
+                    isEffectFixture(false), isIncandescentDimmer(false),
+                    panMax(540), tiltMax(270),
                     index(0), count(1), hasDimmer(false), hasWhiteBar(false) { }
 
         Fixture *fixture;
@@ -452,6 +501,7 @@ private:
         bool isSmoke;
         bool isHazer;
         bool isEffectFixture;
+        bool isIncandescentDimmer;
         int panMax;
         int tiltMax;
         int index;
@@ -507,6 +557,8 @@ private:
     double buildStrength(const Song &song, double position) const;
     int sceneAt(const FrameInfo &info) const;
     int riserVariantAt(double position, int section) const;
+    const Part *partAt(double position) const;
+    double beatEventAccentAt(double position) const;
     double songCalmness(const FrameInfo &info) const;
     int movementForScene(int scene, int style, int section) const;
     bool movementFitsSong(const FrameInfo &info, double calmness) const;

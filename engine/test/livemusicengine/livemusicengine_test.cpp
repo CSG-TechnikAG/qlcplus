@@ -2327,6 +2327,290 @@ void LiveMusicEngine_Test::strongBeatLeftRightVariation()
     QVERIFY(strongScenes.contains(int(LiveMusic::SceneLeftRightBeats)));
 }
 
+void LiveMusicEngine_Test::detailedCalmPartsAndDimmerFade()
+{
+    Fixture *par = addFixture("Showtec", "Compact Par 18 MKII", "6 Channel", 0);
+    QVERIFY(par != NULL);
+
+    Fixture *dimmer = new Fixture(m_doc);
+    QLCFixtureDef *dimmerDef = dimmer->genericDimmerDef(4);
+    QLCFixtureMode *dimmerMode = dimmer->genericDimmerMode(dimmerDef, 4);
+    dimmer->setFixtureDefinition(dimmerDef, dimmerMode);
+    dimmer->setAddress(6);
+    dimmer->setUniverse(0);
+    QVERIFY(m_doc->addFixture(dimmer) == true);
+    dimmer->setName("Generic Dimmer 4ch");
+
+    LiveMusic::Song song = makeSong();
+    song.id = "detailed-calm-boring-fix";
+    song.title = "Detailed Calm";
+    song.artist = "Test";
+    song.genre = "EDM";
+    song.duration = 120.0;
+    song.bpm = 106.0;
+    song.beatOffset = 0.0;
+    song.loudness = -18.0;
+    song.dynamicRange = 12.0;
+    song.lowConfidence = false;
+    song.bpmConfidence = 0.75;
+    song.hasBeatAnalysis = true;
+    song.hasConstantBeat = true; // overridden per part below
+    song.energy = 0.34;
+    song.noteRate = 3.5;
+    song.fastNoteRate = 0.5;
+    song.speed = 0.38;
+    song.beatStrength = 0.05;
+    song.beatRegularity = 0.12;
+    song.parts.clear();
+    song.drops.clear();
+    song.risers.clear();
+    for (int i = 0; i < 2; i++)
+    {
+        LiveMusic::Part part;
+        part.start = i * 60.0;
+        part.end = part.start + 60.0;
+        part.type = i == 0 ? "verse" : "chorus";
+        part.label = i == 0 ? "Verse 1" : "Chorus 1";
+        part.energyDb = -22.0;
+        part.energy = i == 0 ? 0.30 : 0.34;
+        part.lowEnergy = 0.18;
+        part.brightness = 0.35;
+        part.bpm = 106.0;
+        part.noteRate = i == 0 ? 3.2 : 3.8;
+        part.fastNoteRate = 0.5;
+        part.speed = i == 0 ? 0.36 : 0.40;
+        part.beatStrength = 0.05;
+        part.beatRegularity = 0.12;
+        part.hasConstantBeat = false;
+        part.isolatedBeats = 3;
+        song.parts << part;
+    }
+    const double beatTimes[] = { 10.0, 25.0, 40.0, 55.0, 70.0, 85.0, 100.0 };
+    for (int i = 0; i < 7; i++)
+    {
+        LiveMusic::BeatEvent beat;
+        beat.time = beatTimes[i];
+        beat.strength = 0.85;
+        beat.confidence = 0.8;
+        beat.isolated = true;
+        song.beats << beat;
+    }
+
+    LiveMusic::LiveMusicEngine engine(m_doc);
+    QList<LiveMusic::FixtureConfig> configs;
+    LiveMusic::FixtureConfig pcfg;
+    pcfg.fixtureId = par->id();
+    pcfg.allChannels = true;
+    configs << pcfg;
+    LiveMusic::FixtureConfig dcfg;
+    dcfg.fixtureId = dimmer->id();
+    dcfg.allChannels = true;
+    configs << dcfg;
+    engine.setFixtures(configs);
+
+    LiveMusic::ShowSettings settings;
+    // Force EDM style: the calm decision must come from the detailed section
+    // analysis rather than from a convenient genre tag.
+    settings.style = LiveMusic::StyleEDM;
+    settings.colorMode = LiveMusic::ColorRainbow;
+    settings.energy = 100;
+    settings.changeBars = 4;
+    settings.allowColor = true;
+    settings.allowStrobe = false;
+    engine.setSettings(settings);
+    engine.setSong(song);
+    LiveMusic::Playback playback = makePlayback();
+    playback.duration = song.duration;
+    engine.setPlayback(playback);
+
+    const QSet<int> gentleScenes = {
+        int(LiveMusic::SceneAmbientGlow), int(LiveMusic::SceneColorFade),
+        int(LiveMusic::SceneSoftChase), int(LiveMusic::SceneMoonlight),
+        int(LiveMusic::SceneSunrise), int(LiveMusic::SceneDrift),
+        int(LiveMusic::SceneRoomWash), int(LiveMusic::SceneBreathe),
+        int(LiveMusic::SceneColorWave), int(LiveMusic::SceneRipple),
+        int(LiveMusic::SceneTwinkle), int(LiveMusic::SceneFireflies),
+        int(LiveMusic::SceneSmokeBreak)
+    };
+    const QSet<int> waveScenes = {
+        int(LiveMusic::SceneSoftChase), int(LiveMusic::SceneDrift),
+        int(LiveMusic::SceneColorWave), int(LiveMusic::SceneRipple)
+    };
+    const QSet<int> fadeScenes = {
+        int(LiveMusic::SceneAmbientGlow), int(LiveMusic::SceneColorFade),
+        int(LiveMusic::SceneBreathe), int(LiveMusic::SceneMoonlight),
+        int(LiveMusic::SceneSunrise), int(LiveMusic::SceneRoomWash)
+    };
+
+    QSet<int> seenScenes;
+    int gentleCount = 0;
+    int total = 0;
+    for (double pos = 4.0; pos < 58.0; pos += 0.43)
+    {
+        const int scene = engine.frameInfo(pos).scene;
+        seenScenes.insert(scene);
+        if (gentleScenes.contains(scene)) gentleCount++;
+        total++;
+    }
+    QVERIFY2(gentleCount == total,
+             qPrintable(QString("unexpected active scene in calm part %1/%2")
+                        .arg(gentleCount).arg(total)));
+    QVERIFY2(seenScenes.size() >= 4,
+             qPrintable(QString("calm scene variety=%1").arg(seenScenes.size())));
+    bool sawWave = false, sawFade = false;
+    foreach (int scene, seenScenes)
+    {
+        if (waveScenes.contains(scene)) sawWave = true;
+        if (fadeScenes.contains(scene)) sawFade = true;
+    }
+    QVERIFY2(sawWave, "calm low-energy song should use gentle waves");
+    QVERIFY2(sawFade, "calm low-energy song should use fading effects");
+
+    // Isolated hits are audible/visible accents even without a constant beat.
+    int eventLevel = 0, quietLevel = 0;
+    for (int i = 1; i < 7; i++)
+    {
+        const double t = beatTimes[i];
+        const LiveMusic::FrameInfo onInfo = engine.frameInfo(t + 0.02);
+        const LiveMusic::FrameInfo offInfo = engine.frameInfo(t - 0.22);
+        if (onInfo.sceneStart != offInfo.sceneStart)
+            continue;
+        eventLevel = int(engine.render(t + 0.02).value(
+                QPair<quint32, quint32>(par->id(), 0)));
+        quietLevel = int(engine.render(t - 0.22).value(
+                QPair<quint32, quint32>(par->id(), 0)));
+        if (eventLevel > quietLevel + 3)
+            break;
+    }
+    QVERIFY2(eventLevel > quietLevel + 3,
+             qPrintable(QString("isolated beat accent on=%1 before=%2")
+                        .arg(eventLevel).arg(quietLevel)));
+
+    // Generic incandescent dimmers fade slowly and smoothly in calm parts.
+    QVector<int> dimmerValues;
+    for (double pos = 4.0; pos < 58.0; pos += 0.25)
+    {
+        dimmerValues.append(int(engine.render(pos).value(
+                QPair<quint32, quint32>(dimmer->id(), 0))));
+    }
+    QVERIFY(dimmerValues.size() > 100);
+    int minDim = 255, maxDim = 0, maxStep = 0;
+    for (int i = 0; i < dimmerValues.size(); i++)
+    {
+        minDim = qMin(minDim, dimmerValues[i]);
+        maxDim = qMax(maxDim, dimmerValues[i]);
+        if (i > 0)
+            maxStep = qMax(maxStep, qAbs(dimmerValues[i] - dimmerValues[i - 1]));
+    }
+    QVERIFY2(maxDim - minDim >= 15,
+             qPrintable(QString("dimmer fade range %1..%2").arg(minDim).arg(maxDim)));
+    QVERIFY2(maxDim <= 160,
+             qPrintable(QString("calm dimmer too bright max=%1").arg(maxDim)));
+    QVERIFY2(maxStep <= 24,
+             qPrintable(QString("dimmer fade too abrupt step=%1").arg(maxStep)));
+}
+
+void LiveMusicEngine_Test::nerveWhiteBarCalmFade()
+{
+    Fixture *nerve = addFixture("Varytec", "Colors NerveStrobe HP",
+                                "68 Channel", 0);
+    QVERIFY(nerve != NULL);
+
+    LiveMusic::Song song = makeSong();
+    song.id = "nerve-calm-whitebar";
+    song.title = "Slow Ballad";
+    song.artist = "Test";
+    song.genre = "Folk Rock";
+    song.duration = 120.0;
+    song.bpm = 106.0;
+    song.beatOffset = 0.0;
+    song.loudness = -18.0;
+    song.dynamicRange = 12.0;
+    song.lowConfidence = false;
+    song.bpmConfidence = 0.75;
+    song.hasBeatAnalysis = true;
+    song.hasConstantBeat = false;
+    song.energy = 0.32;
+    song.noteRate = 3.0;
+    song.fastNoteRate = 0.4;
+    song.speed = 0.35;
+    song.beatStrength = 0.04;
+    song.beatRegularity = 0.10;
+    song.parts.clear();
+    song.drops.clear();
+    song.risers.clear();
+    LiveMusic::Part part;
+    part.start = 0.0;
+    part.end = 120.0;
+    part.type = "verse";
+    part.label = "Verse 1";
+    part.energyDb = -22.0;
+    part.energy = 0.32;
+    part.lowEnergy = 0.16;
+    part.brightness = 0.32;
+    part.bpm = 106.0;
+    part.noteRate = 3.0;
+    part.fastNoteRate = 0.4;
+    part.speed = 0.35;
+    part.beatStrength = 0.04;
+    part.beatRegularity = 0.10;
+    part.hasConstantBeat = false;
+    part.isolatedBeats = 4;
+    song.parts << part;
+    for (double t = 10.0; t < 110.0; t += 22.0)
+    {
+        LiveMusic::BeatEvent beat;
+        beat.time = t;
+        beat.strength = 0.85;
+        beat.confidence = 0.8;
+        beat.isolated = true;
+        song.beats << beat;
+    }
+
+    LiveMusic::LiveMusicEngine engine(m_doc);
+    LiveMusic::FixtureConfig config;
+    config.fixtureId = nerve->id();
+    config.allChannels = true;
+    engine.setFixtures(QList<LiveMusic::FixtureConfig>() << config);
+    LiveMusic::ShowSettings settings;
+    settings.style = LiveMusic::StyleAuto;
+    settings.colorMode = LiveMusic::ColorRainbow;
+    settings.energy = 100;
+    settings.changeBars = 4;
+    settings.allowColor = true;
+    settings.allowStrobe = false;
+    engine.setSettings(settings);
+    engine.setSong(song);
+    LiveMusic::Playback playback = makePlayback();
+    playback.duration = song.duration;
+    engine.setPlayback(playback);
+
+    int active = 0, off = 0, maxDim = 0, strobeFrames = 0;
+    for (double pos = 0.25; pos < 119.5; pos += 0.2)
+    {
+        const QMap<QPair<quint32, quint32>, uchar> frame = engine.render(pos);
+        const int dim = int(frame.value(QPair<quint32, quint32>(nerve->id(), 0), 0));
+        const int strobe = int(frame.value(QPair<quint32, quint32>(nerve->id(), 1), 0));
+        if (dim > 0)
+        {
+            active++;
+            maxDim = qMax(maxDim, dim);
+            if (strobe >= 128 && strobe <= 250)
+                strobeFrames++;
+        }
+        else
+        {
+            off++;
+        }
+    }
+    QVERIFY2(active > 0, "calm song never used the white bar");
+    QVERIFY2(off > active, "white bar should be used sparingly, not always");
+    QVERIFY2(maxDim <= 140,
+             qPrintable(QString("calm white bar too bright max=%1").arg(maxDim)));
+    QVERIFY2(strobeFrames == 0,
+             "calm white bar fade must not fire hardware strobe");
+}
+
 QTEST_MAIN(LiveMusicEngine_Test)
 
 void LiveMusicEngine_Test::wholeStageCoverageAndBeat()

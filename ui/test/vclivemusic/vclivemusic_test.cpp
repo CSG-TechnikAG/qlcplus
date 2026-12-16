@@ -26,6 +26,10 @@
 #include "qlcinputsource.h"
 #include "vcwidget.h"
 #include "theme.h"
+#include "qlcfixturedef.h"
+#include "qlcfixturemode.h"
+#include "qlcchannel.h"
+#include "fixture.h"
 #include "doc.h"
 #undef private
 #undef protected
@@ -205,6 +209,180 @@ void VCLiveMusic_Test::externalInput()
     m_doc->setMode(Doc::Design);
 }
 
+
+void VCLiveMusic_Test::analysisParsing()
+{
+    QJsonObject root;
+    root.insert("bpm", 118.0);
+    root.insert("durationSeconds", 180.0);
+    root.insert("energy", 0.34);
+    root.insert("noteRate", 3.4);
+    root.insert("fastNoteRate", 0.8);
+    root.insert("speed", 0.41);
+    root.insert("beatStrength", 0.12);
+    root.insert("beatRegularity", 0.18);
+    root.insert("hasConstantBeat", false);
+    root.insert("hasBeatAnalysis", true);
+
+    QJsonArray parts;
+    QJsonObject part;
+    part.insert("startSeconds", 10.0);
+    part.insert("endSeconds", 50.0);
+    part.insert("type", "verse");
+    part.insert("label", "Verse 1");
+    part.insert("energyDb", -21.5);
+    part.insert("energy", 0.36);
+    part.insert("lowEnergy", 0.17);
+    part.insert("brightness", 0.42);
+    part.insert("bpm", 112.0);
+    part.insert("noteRate", 3.2);
+    part.insert("fastNoteRate", 0.7);
+    part.insert("speed", 0.39);
+    part.insert("beatStrength", 0.11);
+    part.insert("beatRegularity", 0.16);
+    part.insert("hasConstantBeat", false);
+    part.insert("isolatedBeats", 3);
+    parts.append(part);
+    root.insert("parts", parts);
+
+    QJsonArray beats;
+    QJsonObject beat;
+    beat.insert("time", 25.0);
+    beat.insert("strength", 0.82);
+    beat.insert("confidence", 0.74);
+    beat.insert("isolated", true);
+    beats.append(beat);
+    root.insert("beats", beats);
+
+    QJsonArray timeline;
+    QJsonObject point;
+    point.insert("time", 25.0);
+    point.insert("rmsDb", -22.0);
+    point.insert("lowEnergy", 0.18);
+    point.insert("midEnergy", 0.32);
+    point.insert("highEnergy", 0.27);
+    point.insert("novelty", 0.14);
+    point.insert("beatStrength", 0.22);
+    point.insert("noteRate", 3.6);
+    point.insert("fastNoteRate", 0.9);
+    timeline.append(point);
+    root.insert("timeline", timeline);
+
+    LiveMusic::Song song = SongRequestClient::analysisFromJson(
+                "analysis-detail-key", root, QJsonObject());
+    QVERIFY(song.hasBeatAnalysis);
+    QCOMPARE(song.hasConstantBeat, false);
+    QVERIFY(qAbs(song.energy - 0.34) < 0.001);
+    QVERIFY(qAbs(song.noteRate - 3.4) < 0.001);
+    QVERIFY(qAbs(song.fastNoteRate - 0.8) < 0.001);
+    QVERIFY(qAbs(song.speed - 0.41) < 0.001);
+    QVERIFY(qAbs(song.beatStrength - 0.12) < 0.001);
+    QVERIFY(qAbs(song.beatRegularity - 0.18) < 0.001);
+    QCOMPARE(song.beats.size(), 1);
+    QVERIFY(qAbs(song.beats.first().time - 25.0) < 0.001);
+    QCOMPARE(song.beats.first().isolated, true);
+    QCOMPARE(song.parts.size(), 1);
+    const LiveMusic::Part &parsedPart = song.parts.first();
+    QVERIFY(qAbs(parsedPart.energy - 0.36) < 0.001);
+    QVERIFY(qAbs(parsedPart.lowEnergy - 0.17) < 0.001);
+    QVERIFY(qAbs(parsedPart.brightness - 0.42) < 0.001);
+    QVERIFY(qAbs(parsedPart.bpm - 112.0) < 0.001);
+    QVERIFY(qAbs(parsedPart.noteRate - 3.2) < 0.001);
+    QVERIFY(qAbs(parsedPart.fastNoteRate - 0.7) < 0.001);
+    QVERIFY(qAbs(parsedPart.speed - 0.39) < 0.001);
+    QVERIFY(qAbs(parsedPart.beatStrength - 0.11) < 0.001);
+    QVERIFY(qAbs(parsedPart.beatRegularity - 0.16) < 0.001);
+    QCOMPARE(parsedPart.hasConstantBeat, false);
+    QCOMPARE(parsedPart.isolatedBeats, 3);
+    QCOMPARE(song.timeline.size(), 1);
+    QVERIFY(qAbs(song.timeline.first().beatStrength - 0.22) < 0.001);
+    QVERIFY(qAbs(song.timeline.first().noteRate - 3.6) < 0.001);
+    QVERIFY(qAbs(song.timeline.first().fastNoteRate - 0.9) < 0.001);
+}
+
+void VCLiveMusic_Test::legacyWhiteBarPresetMigration()
+{
+    QLCFixtureDef *def = new QLCFixtureDef();
+    def->setManufacturer("Test");
+    def->setModel("White Bar Test");
+    def->setType(QLCFixtureDef::ColorChanger);
+
+    auto addChannel = [def](const QString &name, QLCChannel::Group group,
+                            QLCChannel::Preset preset)
+    {
+        QLCChannel *ch = new QLCChannel();
+        ch->setName(name);
+        ch->setGroup(group);
+        ch->setPreset(preset);
+        def->addChannel(ch);
+    };
+    addChannel("White Bar Dimmer", QLCChannel::Intensity,
+               QLCChannel::IntensityDimmer);
+    addChannel("White Bar Strobe", QLCChannel::Shutter,
+               QLCChannel::ShutterStrobeSlowFast);
+    addChannel("White Bar Constant Strobe Pulse", QLCChannel::Shutter,
+               QLCChannel::Custom);
+    addChannel("Dimmer", QLCChannel::Intensity,
+               QLCChannel::IntensityDimmer);
+    addChannel("Red", QLCChannel::Intensity, QLCChannel::IntensityRed);
+
+    QLCFixtureMode *mode = new QLCFixtureMode(def);
+    const QList<QLCChannel *> defChannels = def->channels();
+    for (int i = 0; i < defChannels.size(); i++)
+        mode->insertChannel(defChannels.at(i), i);
+    def->addMode(mode);
+    QVERIFY(m_doc->fixtureDefCache()->addFixtureDef(def) == true);
+
+    Fixture *fixture = new Fixture(m_doc);
+    fixture->setFixtureDefinition(def, mode);
+    fixture->setAddress(0);
+    fixture->setUniverse(0);
+    QVERIFY(m_doc->addFixture(fixture) == true);
+
+    QWidget parent;
+    VCLiveMusic live(&parent, m_doc);
+    VCLiveMusicPreset preset(1);
+    preset.m_name = "Legacy";
+    LiveMusic::FixtureConfig config;
+    config.fixtureId = fixture->id();
+    config.allChannels = false;
+    config.allowedChannels.insert(3);
+    config.allowedChannels.insert(4);
+    preset.m_fixtures.append(config);
+    live.addPreset(preset);
+
+    QByteArray data;
+    QXmlStreamWriter writer(&data);
+    QVERIFY(live.saveXML(&writer) == true);
+
+    QWidget parent2;
+    VCLiveMusic loaded(&parent2, m_doc);
+    QBuffer buffer(&data);
+    QVERIFY(buffer.open(QIODevice::ReadOnly) == true);
+    QXmlStreamReader reader(&buffer);
+    QVERIFY(reader.readNextStartElement() == true);
+    QVERIFY(loaded.loadXML(reader) == true);
+
+    const VCLiveMusicPreset *legacyPreset = NULL;
+    for (VCLiveMusicPreset *candidate : loaded.presets())
+    {
+        if (candidate->m_name == "Legacy")
+        {
+            legacyPreset = candidate;
+            break;
+        }
+    }
+    QVERIFY(legacyPreset != NULL);
+    const LiveMusic::FixtureConfig *loadedConfig =
+            legacyPreset->fixtureConfig(fixture->id());
+    QVERIFY(loadedConfig != NULL);
+    QVERIFY(loadedConfig->allChannels == false);
+    QVERIFY(loadedConfig->allowedChannels.contains(0));
+    QVERIFY(loadedConfig->allowedChannels.contains(1));
+    QVERIFY(loadedConfig->allowedChannels.contains(2));
+    QVERIFY(loadedConfig->allowedChannels.contains(3));
+    QVERIFY(loadedConfig->allowedChannels.contains(4));
+}
 
 void VCLiveMusic_Test::uiPolish()
 {
