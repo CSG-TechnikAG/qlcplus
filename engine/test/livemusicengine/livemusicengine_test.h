@@ -46,6 +46,7 @@ private slots:
     void riserBuildSurge();
     void confidenceWeighting();
     void saturatedColorsAndRiserVariants();
+    void nerveWhiteBarAccents();
 
 private:
     Fixture *addFixture(const QString &manufacturer, const QString &model,

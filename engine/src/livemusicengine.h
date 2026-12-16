@@ -414,7 +414,7 @@ private:
     {
         Profile() : fixture(NULL), isSmoke(false), isHazer(false),
                     isEffectFixture(false), panMax(540), tiltMax(270),
-                    index(0), count(1), hasDimmer(false) { }
+                    index(0), count(1), hasDimmer(false), hasWhiteBar(false) { }
 
         Fixture *fixture;
         FixtureConfig config;
@@ -439,6 +439,9 @@ private:
         QList<quint32> motor;
         QList<quint32> effectMode;
         QList<quint32> smoke;
+        QList<quint32> whiteBarDimmer; //!< dedicated white bar intensity
+        QList<quint32> whiteBarStrobe; //!< white bar strobe / shutter
+        QList<quint32> whiteBarPulse;  //!< white bar strobe pulse width
         bool isSmoke;
         bool isHazer;
         bool isEffectFixture;
@@ -447,6 +450,7 @@ private:
         int index;
         int count;
         bool hasDimmer;
+        bool hasWhiteBar;
     };
 
     struct HeadLook
@@ -454,6 +458,24 @@ private:
         HeadLook() : level(0.0) { }
         double level;
         QColor color;
+    };
+
+    enum WhiteBarMode
+    {
+        WhiteBarOff = 0,
+        WhiteBarPulse,
+        WhiteBarStrobe,
+        WhiteBarDoublePulse,
+        WhiteBarStrobeBursts,
+        WhiteBarAlternate
+    };
+
+    struct WhiteBarLook
+    {
+        WhiteBarLook() : level(0.0), strobe(false), strobeHz(8.0) { }
+        double level;
+        bool strobe;
+        double strobeHz;
     };
 
     void rebuildProfiles();
@@ -496,6 +518,11 @@ private:
     double fogLevelAt(double position) const;
     bool strobeAllowedAt(const FrameInfo &info, double position,
                          double &windowStart) const;
+    bool whiteBarStrobeAllowedAt(const FrameInfo &info, double position,
+                                 double &windowStart) const;
+    WhiteBarLook whiteBarLook(const FrameInfo &info, double position,
+                              const Profile &profile,
+                              double fixtureScale) const;
     double bpmAt(const Song &song, double position) const;
     double effectiveSegmentBpm(const BpmSegment &segment, double fallback,
                                double globalConfidence) const;

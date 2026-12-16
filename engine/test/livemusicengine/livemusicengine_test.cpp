@@ -1633,6 +1633,339 @@ void LiveMusicEngine_Test::saturatedColorsAndRiserVariants()
     QVERIFY(sawCustomColor);
 }
 
+void LiveMusicEngine_Test::nerveWhiteBarAccents()
+{
+    Fixture *nerve = addFixture("Varytec", "Colors NerveStrobe HP",
+                                "68 Channel", 0);
+    QVERIFY(nerve != NULL);
+
+    LiveMusic::Song song;
+    song.id = "nerve-white-bar";
+    song.title = "White Bar Accents";
+    song.artist = "Test";
+    song.genre = "EDM";
+    song.duration = 100.0;
+    song.bpm = 120.0;
+    song.beatOffset = 0.0;
+    song.lowConfidence = false;
+    song.bpmConfidence = 0.85;
+    LiveMusic::Part verse;
+    verse.start = 0.0; verse.end = 100.0;
+    verse.type = "verse"; verse.label = "Verse 1";
+    song.parts << verse;
+
+    const int accentCount = 6;
+    QList<double> riserStarts;
+    QList<double> riserEnds;
+    QList<double> dropTimes;
+    for (int i = 0; i < accentCount; i++)
+    {
+        const double start = 8.0 + i * 14.0;
+        LiveMusic::Riser riser;
+        riser.start = start;
+        riser.peak = start + 4.0;
+        riser.end = start + 6.0;
+        riser.startBpm = 120.0;
+        riser.peakBpm = 320.0;
+        riser.endBpm = 120.0;
+        riser.confidence = 0.85;
+        song.risers << riser;
+        riserStarts << riser.start;
+        riserEnds << riser.end;
+
+        LiveMusic::Drop drop;
+        drop.time = riser.end;
+        drop.confidence = 0.90;
+        drop.type = "drop";
+        drop.label = "Drop";
+        song.drops << drop;
+        dropTimes << drop.time;
+    }
+
+    LiveMusic::LiveMusicEngine engine(m_doc);
+    LiveMusic::FixtureConfig config;
+    config.fixtureId = nerve->id();
+    config.allChannels = true;
+    engine.setFixtures(QList<LiveMusic::FixtureConfig>() << config);
+    LiveMusic::ShowSettings settings;
+    settings.style = LiveMusic::StyleEDM;
+    settings.colorMode = LiveMusic::ColorRainbow;
+    settings.energy = 100;
+    settings.changeBars = 4;
+    settings.allowColor = true;
+    settings.allowStrobe = true;
+    settings.maxStrobeSeconds = 3.0;
+    engine.setSettings(settings);
+    engine.setSong(song);
+    LiveMusic::Playback playback = makePlayback();
+    playback.duration = song.duration;
+    engine.setPlayback(playback);
+
+    const QPair<quint32, quint32> dimKey(nerve->id(), 0);
+    const QPair<quint32, quint32> strobeKey(nerve->id(), 1);
+    auto isHardwareStrobe = [](int value) -> bool
+    {
+        return value >= 128 && value <= 250;
+    };
+    auto readState = [&](const QMap<QPair<quint32, quint32>, uchar> &frame,
+                         int &dimmer, int &strobe)
+    {
+        dimmer = int(frame.value(dimKey, 0));
+        strobe = int(frame.value(strobeKey, 0));
+    };
+
+    // White bar channels must still be selectable in the UI roles.
+    const QMap<QString, QList<quint32> > roles = engine.defaultRoles(nerve->id());
+    QVERIFY(roles.value("intensity").contains(0));
+    QVERIFY(roles.value("shutter").contains(1));
+    QVERIFY(roles.value("shutter").contains(2));
+
+    const double step = 0.05;
+    int strobeRisers = 0;
+    int pulseRisers = 0;
+    int offRisers = 0;
+    double maxRiserStrobeTime = 0.0;
+
+    for (int i = 0; i < accentCount; i++)
+    {
+        const double from = riserStarts.at(i) + 0.15;
+        const double to = riserEnds.at(i) - 0.02;
+        int activeFrames = 0;
+        int hardwareStrobeFrames = 0;
+        int steadyFrames = 0;
+        double maxActive = 0.0;
+        QSet<int> activeLevels;
+        for (double pos = from; pos <= to; pos += step)
+        {
+            int dimmer = 0, strobe = 0;
+            readState(engine.render(pos), dimmer, strobe);
+            QVERIFY2(dimmer >= 0 && dimmer <= 255, "dimmer out of range");
+            if (dimmer > 0)
+            {
+                activeFrames++;
+                maxActive = qMax(maxActive, double(dimmer));
+                activeLevels.insert(dimmer);
+                if (isHardwareStrobe(strobe))
+                {
+                    hardwareStrobeFrames++;
+                    // Hardware strobe must never fire before the climax
+                    // safety window of the riser.
+                    QVERIFY2(pos >= riserEnds.at(i) - settings.maxStrobeSeconds
+                                     - 0.07,
+                             qPrintable(QString("white bar strobe too early at %1")
+                                        .arg(pos)));
+                }
+                else
+                {
+                    QVERIFY2(strobe <= 5,
+                             qPrintable(QString("unexpected strobe value %1 at %2")
+                                        .arg(strobe).arg(pos)));
+                    steadyFrames++;
+                }
+            }
+            else
+            {
+                QVERIFY2(strobe >= 6 && strobe <= 10,
+                         qPrintable(QString("white bar not closed when off (%1 at %2)")
+                                    .arg(strobe).arg(pos)));
+            }
+        }
+        const double strobeTime = hardwareStrobeFrames * step;
+        maxRiserStrobeTime = qMax(maxRiserStrobeTime, strobeTime);
+        QVERIFY2(strobeTime <= settings.maxStrobeSeconds + 0.11,
+                 qPrintable(QString("riser %1 white bar strobe time %2")
+                            .arg(i).arg(strobeTime)));
+
+        // A single riser keeps one behaviour: it is either off, a steady
+        // pulsing accent or a hardware strobe accent, never a mixture.
+        if (activeFrames == 0)
+            offRisers++;
+        else if (hardwareStrobeFrames > 0)
+        {
+            QCOMPARE(steadyFrames, 0);
+            strobeRisers++;
+        }
+        else
+        {
+            QVERIFY(steadyFrames > 0);
+            pulseRisers++;
+            // Pulses must actually vary rather than sitting at full white.
+            QVERIFY2(activeLevels.size() >= 3,
+                     qPrintable(QString("riser %1 white bar levels=%2")
+                                .arg(i).arg(activeLevels.size())));
+            QVERIFY2(maxActive < 255.0,
+                     qPrintable(QString("riser %1 white bar pinned at %2")
+                                .arg(i).arg(maxActive)));
+        }
+    }
+    QVERIFY2(offRisers >= 1, "white bar should not be used on every riser");
+    QVERIFY2(strobeRisers >= 1, "white bar hardware strobe missing in build-ups");
+    QVERIFY2(pulseRisers >= 1, "white bar steady/pulsing accent missing in build-ups");
+
+    int strobeDrops = 0;
+    int pulseDrops = 0;
+    int offDrops = 0;
+    double maxDropStrobeTime = 0.0;
+    for (int i = 0; i < accentCount; i++)
+    {
+        const double from = dropTimes.at(i) + 0.05;
+        const double to = dropTimes.at(i) + settings.maxStrobeSeconds - 0.05;
+        int activeFrames = 0;
+        int hardwareStrobeFrames = 0;
+        int steadyFrames = 0;
+        QSet<int> activeLevels;
+        for (double pos = from; pos <= to; pos += step)
+        {
+            int dimmer = 0, strobe = 0;
+            readState(engine.render(pos), dimmer, strobe);
+            if (dimmer > 0)
+            {
+                activeFrames++;
+                activeLevels.insert(dimmer);
+                if (isHardwareStrobe(strobe))
+                    hardwareStrobeFrames++;
+                else
+                    steadyFrames++;
+            }
+            else
+            {
+                QVERIFY2(strobe >= 6 && strobe <= 10,
+                         qPrintable(QString("drop white bar not closed (%1 at %2)")
+                                    .arg(strobe).arg(pos)));
+            }
+        }
+        const double strobeTime = hardwareStrobeFrames * step;
+        maxDropStrobeTime = qMax(maxDropStrobeTime, strobeTime);
+        QVERIFY2(strobeTime <= settings.maxStrobeSeconds + 0.11,
+                 qPrintable(QString("drop %1 white bar strobe time %2")
+                            .arg(i).arg(strobeTime)));
+        if (activeFrames == 0)
+            offDrops++;
+        else if (hardwareStrobeFrames > 0)
+        {
+            QCOMPARE(steadyFrames, 0);
+            strobeDrops++;
+        }
+        else
+        {
+            QVERIFY(steadyFrames > 0);
+            pulseDrops++;
+            QVERIFY2(activeLevels.size() >= 2,
+                     qPrintable(QString("drop %1 white bar levels=%2")
+                                .arg(i).arg(activeLevels.size())));
+        }
+    }
+    QVERIFY2(offDrops >= 1, "white bar should not be used on every drop");
+    QVERIFY2(strobeDrops >= 1, "white bar hardware strobe missing in drops");
+    QVERIFY2(pulseDrops >= 1, "white bar steady/pulsing accent missing in drops");
+    QVERIFY(maxRiserStrobeTime > 0.0);
+    QVERIFY(maxDropStrobeTime > 0.0);
+
+    // Across the complete song the white bar is off for a meaningful share
+    // of the time and is never left at full output continuously.
+    int totalSamples = 0;
+    int activeSamples = 0;
+    int offSamples = 0;
+    for (double pos = 0.5; pos < song.duration - 0.5; pos += 0.2)
+    {
+        int dimmer = 0, strobe = 0;
+        readState(engine.render(pos), dimmer, strobe);
+        totalSamples++;
+        if (dimmer > 0)
+            activeSamples++;
+        else
+            offSamples++;
+    }
+    QVERIFY(totalSamples > 100);
+    QVERIFY2(activeSamples > 0, "white bar never used");
+    QVERIFY2(offSamples > totalSamples / 4,
+             qPrintable(QString("white bar off samples %1/%2")
+                        .arg(offSamples).arg(totalSamples)));
+    QVERIFY2(activeSamples < totalSamples * 3 / 4,
+             qPrintable(QString("white bar active samples %1/%2")
+                        .arg(activeSamples).arg(totalSamples)));
+
+    // With strobing disabled the white bar still performs rhythmic accents
+    // through its dimmer, but its hardware strobe channel is never used.
+    settings.allowStrobe = false;
+    engine.setSettings(settings);
+    int nonStrobeActive = 0;
+    for (double pos = 0.5; pos < song.duration - 0.5; pos += 0.1)
+    {
+        int dimmer = 0, strobe = 0;
+        readState(engine.render(pos), dimmer, strobe);
+        QVERIFY2(isHardwareStrobe(strobe) == false,
+                 qPrintable(QString("white bar strobed with allowStrobe=false at %1")
+                            .arg(pos)));
+        if (dimmer > 0)
+            nonStrobeActive++;
+    }
+    QVERIFY2(nonStrobeActive > 10,
+             "white bar accents should still pulse without hardware strobe");
+
+    // A short strobe budget is enforced across each complete riser/drop.
+    settings.allowStrobe = true;
+    settings.maxStrobeSeconds = 1.0;
+    engine.setSettings(settings);
+    const double fineStep = 0.025;
+    int oneSecondStrobeFrames = 0;
+    for (int i = 0; i < accentCount; i++)
+    {
+        int riserStrobeFrames = 0;
+        for (double pos = riserStarts.at(i) + 0.15;
+             pos <= riserEnds.at(i) - 0.02; pos += fineStep)
+        {
+            int dimmer = 0, strobe = 0;
+            readState(engine.render(pos), dimmer, strobe);
+            if (dimmer > 0 && isHardwareStrobe(strobe))
+            {
+                riserStrobeFrames++;
+                oneSecondStrobeFrames++;
+            }
+        }
+        const double riserStrobeTime = riserStrobeFrames * fineStep;
+        QVERIFY2(riserStrobeTime <= 1.0 + 0.11,
+                 qPrintable(QString("riser %1 strobe time %2 with 1s budget")
+                            .arg(i).arg(riserStrobeTime)));
+
+        int dropStrobeFrames = 0;
+        for (double pos = dropTimes.at(i) + 0.05;
+             pos <= dropTimes.at(i) + 3.5; pos += fineStep)
+        {
+            int dimmer = 0, strobe = 0;
+            readState(engine.render(pos), dimmer, strobe);
+            if (dimmer > 0 && isHardwareStrobe(strobe))
+            {
+                dropStrobeFrames++;
+                if (pos > dropTimes.at(i) + 1.0 + 0.10)
+                {
+                    QVERIFY2(false, qPrintable(
+                            QString("drop %1 white bar strobe after 1s budget at %2")
+                            .arg(i).arg(pos)));
+                }
+            }
+        }
+        const double dropStrobeTime = dropStrobeFrames * fineStep;
+        QVERIFY2(dropStrobeTime <= 1.0 + 0.11,
+                 qPrintable(QString("drop %1 strobe time %2 with 1s budget")
+                            .arg(i).arg(dropStrobeTime)));
+    }
+    QVERIFY2(oneSecondStrobeFrames > 0,
+             "short safety budget should still allow a white bar accent");
+
+    // Zero strobe budget disables the hardware strobe entirely.
+    settings.maxStrobeSeconds = 0.0;
+    engine.setSettings(settings);
+    for (double pos = 0.5; pos < song.duration - 0.5; pos += 0.2)
+    {
+        int dimmer = 0, strobe = 0;
+        readState(engine.render(pos), dimmer, strobe);
+        QVERIFY2(isHardwareStrobe(strobe) == false,
+                 qPrintable(QString("white bar strobed with zero budget at %1")
+                            .arg(pos)));
+    }
+}
+
 QTEST_MAIN(LiveMusicEngine_Test)
 
 void LiveMusicEngine_Test::wholeStageCoverageAndBeat()

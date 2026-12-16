@@ -449,6 +449,9 @@ static int strobeValueForHz(const QLCChannel *channel, double hz)
         return 0;
     hz = qBound(0.0, hz, 30.0);
     const double t = clamp01(hz / 20.0);
+
+    // Prefer deterministic frequency ranges over random strobe capabilities
+    // when a channel exposes both (e.g. Colors NerveStrobe HP white bar).
     foreach (QLCCapability *cap, channel->capabilities())
     {
         if (cap->preset() == QLCCapability::StrobeSlowToFast
@@ -458,9 +461,10 @@ static int strobeValueForHz(const QLCChannel *channel, double hz)
             return int(lerp(cap->min(), cap->max(), t));
         }
         if (cap->preset() == QLCCapability::StrobeFastToSlow)
-        {
             return int(lerp(cap->max(), cap->min(), t));
-        }
+    }
+    foreach (QLCCapability *cap, channel->capabilities())
+    {
         if (cap->preset() == QLCCapability::StrobeRandom
                 || cap->preset() == QLCCapability::StrobeRandomSlowToFast
                 || cap->preset() == QLCCapability::StrobeRandomFastToSlow)
@@ -993,6 +997,22 @@ void LiveMusicEngine::classifyChannel(Profile &profile, int headIndex,
 
     const QString name = channel->name().toLower();
     const bool isFine = channel->controlByte() == QLCChannel::LSB;
+
+    // Dedicated white bar channels (Varytec Colors NerveStrobe HP and
+    // similar blinders) are effect accents, not always-on wash dimmers.
+    // Keep them separate so the engine can switch them off, pulse them and
+    // strobe them with variation instead of driving them at full output.
+    if (name.contains("white bar") || name.contains("whitebar"))
+    {
+        if (name.contains("pulse") || name.contains("constant"))
+            profile.whiteBarPulse.append(index);
+        else if (name.contains("strobe") || name.contains("shutter"))
+            profile.whiteBarStrobe.append(index);
+        else
+            profile.whiteBarDimmer.append(index);
+        profile.hasWhiteBar = true;
+        return;
+    }
 
     if (channel->group() == QLCChannel::Pan)
     {
@@ -3674,6 +3694,340 @@ bool LiveMusicEngine::strobeAllowedAt(const FrameInfo &info, double position,
     return position >= windowStart - 0.005 && position < windowStart + limit;
 }
 
+bool LiveMusicEngine::whiteBarStrobeAllowedAt(const FrameInfo &info,
+                                              double position,
+                                              double &windowStart) const
+{
+    windowStart = info.sceneStart;
+    if (m_settings.allowStrobe == false || m_settings.maxStrobeSeconds <= 0.001
+            || info.tempoStable == false
+            || styleAvoidsStrobe(info.style)
+            || songCalmness(info) > 0.68)
+        return false;
+
+    const double limit = qBound(0.0, m_settings.maxStrobeSeconds, 60.0);
+
+    // Risers and build-ups put their white bar strobe at the climax: the
+    // last maxStrobeSeconds before the drop/end. Keeping the window tied to
+    // the structural event guarantees the complete riser never exceeds the
+    // configured budget even when internal scene slots change.
+    double riserEnd = -1.0;
+    const Riser *riser = activeRiser(m_song, position, &riserEnd);
+    if (riser != NULL && riserEnd > riser->start + 0.01)
+    {
+        windowStart = qMax(riser->start, riserEnd - limit);
+        return position >= windowStart - 0.005 && position < riserEnd;
+    }
+
+    double buildEnd = -1.0;
+    const Drop *buildDrop = activeBuildDrop(m_song, position, &buildEnd);
+    if (buildDrop != NULL && buildEnd > buildDrop->time + 0.01)
+    {
+        windowStart = qMax(buildDrop->time, buildEnd - limit);
+        return position >= windowStart - 0.005 && position < buildEnd;
+    }
+
+    const bool buildLike = info.section == SectionBuild
+            || info.scene == SceneBuild
+            || buildStrength(m_song, position) > 0.20;
+    if (buildLike)
+    {
+        const double nextDrop = nextRealDropAfter(m_song, position, 8.0);
+        if (nextDrop > position + 0.05)
+        {
+            windowStart = qMax(0.0, nextDrop - limit);
+            return position >= windowStart - 0.005 && position < nextDrop;
+        }
+        foreach (const Part &part, m_song.parts)
+        {
+            if (position >= part.start && position < part.end
+                    && sectionFromName(part.type + " " + part.label)
+                       == SectionBuild)
+            {
+                windowStart = qMax(part.start, part.end - limit);
+                return position >= windowStart - 0.005 && position < part.end;
+            }
+        }
+        windowStart = info.sceneStart;
+        return position >= windowStart - 0.005
+                && position < windowStart + limit;
+    }
+
+    // A real drop impact starts its strobe window at the drop itself.
+    double dropEnd = -1.0;
+    const Drop *realDrop = activeRealDrop(m_song, position,
+                                          qMax(20.0, info.bpm), &dropEnd);
+    if (realDrop != NULL)
+    {
+        windowStart = realDrop->time;
+        return position >= windowStart - 0.005
+                && position < windowStart + limit
+                && position < dropEnd;
+    }
+
+    // Normal strobe scenes / drop song parts keep the regular per-rendition
+    // safety window.
+    return strobeAllowedAt(info, position, windowStart);
+}
+
+LiveMusicEngine::WhiteBarLook LiveMusicEngine::whiteBarLook(
+        const FrameInfo &info, double position, const Profile &profile,
+        double fixtureScale) const
+{
+    WhiteBarLook look;
+    if (profile.hasWhiteBar == false || m_settings.allowColor == false)
+        return look;
+
+    const double calmness = songCalmness(info);
+    if (calmness > 0.72)
+        return look;
+
+    const double build = buildStrength(m_song, position);
+    const bool buildLike = info.section == SectionBuild
+            || info.scene == SceneBuild || build > 0.20;
+    const bool dropLike = info.section == SectionDrop
+            || info.drop > 0.15 || sceneIsStrobeLike(info.scene);
+
+    // Keep quiet intros/outros/breakdowns of calm songs free of white bar
+    // accents instead of turning every white bar into an always-on blinder.
+    if (buildLike == false && dropLike == false
+            && (info.section == SectionIntro || info.section == SectionOutro
+                || info.section == SectionBreakdown)
+            && calmness > 0.45)
+        return look;
+
+    const quint32 songSeed = hashString(m_song.id + m_song.title + m_song.artist);
+    double keyTime = info.sceneStart;
+    quint32 identity = quint32(info.sceneSlot + 1) * 149u
+            + quint32(info.sectionOccurrence + 1) * 17u;
+    int dropOrdinal = -1;
+    int buildVariant = int(info.riserVariant);
+
+    if (buildLike)
+    {
+        buildVariant = (info.section == SectionBuild)
+                ? int(info.riserVariant)
+                : riserVariantAt(position, SectionBuild);
+        double endTime = -1.0;
+        const Riser *riser = activeRiser(m_song, position, &endTime);
+        double buildEnd = -1.0;
+        const Drop *buildDrop = activeBuildDrop(m_song, position, &buildEnd);
+        if (riser != NULL)
+        {
+            keyTime = riser->start;
+        }
+        else if (buildDrop != NULL)
+        {
+            keyTime = buildDrop->time;
+        }
+        else
+        {
+            const double nextDrop = nextRealDropAfter(m_song, position, 8.0);
+            if (nextDrop > position + 0.05)
+                keyTime = nextDrop;
+            else
+            {
+                foreach (const Part &part, m_song.parts)
+                {
+                    if (position >= part.start && position < part.end)
+                    {
+                        keyTime = part.start;
+                        break;
+                    }
+                }
+            }
+        }
+        identity = quint32(buildVariant + 1) * 131u;
+    }
+    else if (dropLike)
+    {
+        double dropEnd = -1.0;
+        const Drop *realDrop = activeRealDrop(m_song, position,
+                qMax(20.0, info.bpm), &dropEnd);
+        if (realDrop != NULL)
+        {
+            keyTime = realDrop->time;
+            int ord = 0;
+            foreach (const Drop &drop, m_song.drops)
+            {
+                if (dropIsRealDrop(drop) == false || drop.confidence < 0.2)
+                    continue;
+                if (qAbs(drop.time - realDrop->time) < 1e-4)
+                {
+                    dropOrdinal = ord;
+                    break;
+                }
+                ord++;
+            }
+            identity = quint32(dropOrdinal >= 0 ? dropOrdinal + 1 : 1) * 137u;
+        }
+    }
+
+    const bool canStrobe = m_settings.allowStrobe && info.tempoStable
+            && styleAvoidsStrobe(info.style) == false && calmness < 0.62;
+    int mode = WhiteBarOff;
+
+    // Six variations rotate across risers and drops: consecutive accents
+    // get different white bar behaviour, while one accent keeps the same
+    // variation for its whole duration. One of the six is off, so the white
+    // bar is not used all the time.
+    static const int strongModes[6] = {
+        WhiteBarPulse, WhiteBarStrobe, WhiteBarOff,
+        WhiteBarDoublePulse, WhiteBarStrobeBursts, WhiteBarAlternate
+    };
+
+    if (buildLike || dropLike)
+    {
+        if (calmness <= 0.68)
+        {
+            int modeIndex = 0;
+            if (buildLike)
+                modeIndex = int((songSeed + quint32(buildVariant)) % 6u);
+            else if (dropOrdinal >= 0)
+                modeIndex = int((songSeed + quint32(dropOrdinal)) % 6u);
+            else
+                modeIndex = int((songSeed + quint32(info.sceneSlot + 1)
+                                 + quint32(info.sectionOccurrence * 2)) % 6u);
+            mode = strongModes[qBound(0, modeIndex, 5)];
+        }
+    }
+    else
+    {
+        quint32 key = songSeed;
+        key = hashMix(key, quint32(qRound(keyTime * 100.0)) + 0x9E37u);
+        key = hashMix(key, identity);
+        key = hashMix(key, quint32((info.section + 1) * 43u
+                                   + (info.scene + 1) * 7u));
+        int chance = 16;
+        switch (info.section)
+        {
+        case SectionChorus:
+        case SectionDrop: chance = 32; break;
+        case SectionVerse: chance = 20; break;
+        case SectionIntro:
+        case SectionOutro:
+        case SectionBreakdown: chance = 7; break;
+        default: break;
+        }
+        if (calmness > 0.55) chance /= 3;
+        if (calmness > 0.70) chance = 0;
+        if (m_settings.energy < 30) chance /= 2;
+        if (info.tempoStable == false) chance /= 2;
+        if (sceneIsCalmScene(info.scene))
+            chance = qMin(chance, 6);
+        const int roll = int(hashMix(key, 0x51u) % 100u);
+        if (roll < chance)
+        {
+            const int pick = int(hashMix(key, 0x77u) % 100u);
+            if (pick < 44)
+                mode = WhiteBarPulse;
+            else if (pick < 70)
+                mode = WhiteBarAlternate;
+            else if (pick < 88)
+                mode = WhiteBarDoublePulse;
+            else if (canStrobe)
+                mode = WhiteBarStrobeBursts;
+            else
+                mode = WhiteBarPulse;
+        }
+    }
+
+    if (mode == WhiteBarOff)
+        return look;
+
+    if ((mode == WhiteBarStrobe || mode == WhiteBarStrobeBursts)
+            && canStrobe == false)
+    {
+        mode = (mode == WhiteBarStrobe) ? WhiteBarPulse
+                                        : WhiteBarDoublePulse;
+    }
+
+    const double beatPhase = clamp01(info.beatPhase);
+    const double pulse = std::pow(1.0 - beatPhase, 2.2);
+    const double energyScale = clamp01(0.40 + info.energy * 0.60);
+    const double scale = clamp01(fixtureScale) * qBound(0.50, energyScale, 1.0);
+
+    double base = 0.45 + 0.35 * clamp01(info.energy);
+    if (buildLike)
+        base = 0.18 + 0.78 * clamp01(build);
+    else if (dropLike)
+        base = 0.60 + 0.38 * clamp01(info.drop);
+
+    switch (mode)
+    {
+    case WhiteBarPulse:
+        look.level = base * (0.38 + 0.62 * pulse) * scale;
+        break;
+    case WhiteBarDoublePulse:
+    {
+        double hit = 0.0;
+        const int beatParity = ((info.beat % 2) + 2) % 2;
+        if (beatParity == 0)
+        {
+            if (beatPhase < 0.30)
+                hit = std::pow(1.0 - beatPhase / 0.30, 2.0);
+            else if (beatPhase >= 0.36 && beatPhase < 0.62)
+                hit = 0.78 * std::pow(1.0 - (beatPhase - 0.36) / 0.26, 2.0);
+        }
+        look.level = base * hit * scale;
+        break;
+    }
+    case WhiteBarAlternate:
+    {
+        const int cycle = ((info.beat % 4) + 4) % 4;
+        if (cycle < 2)
+        {
+            const double pattern = (cycle == 0)
+                    ? (0.45 + 0.55 * pulse)
+                    : (0.28 + 0.24 * pulse);
+            look.level = base * pattern * scale;
+        }
+        break;
+    }
+    case WhiteBarStrobe:
+    case WhiteBarStrobeBursts:
+    {
+        double windowStart = 0.0;
+        if (whiteBarStrobeAllowedAt(info, position, windowStart) == false)
+            break;
+
+        double freq = qBound(3.5, info.bpm / 60.0 * 4.0, 12.0);
+        if (buildLike)
+        {
+            const double rising = clamp01(build);
+            freq = qBound(3.5, info.bpm / 60.0 * (2.5 + 3.5 * rising), 12.0);
+        }
+
+        if (mode == WhiteBarStrobeBursts)
+        {
+            const double burstLength = dropLike
+                    ? 0.34 : 0.24 + 0.16 * clamp01(build);
+            if (beatPhase >= burstLength)
+                break;
+            base = qMax(base, 0.72);
+        }
+        else
+        {
+            base = qMax(base, 0.80);
+        }
+        look.level = base * scale;
+        look.strobe = true;
+        look.strobeHz = freq;
+        break;
+    }
+    default:
+        break;
+    }
+
+    look.level = clamp01(look.level);
+    if (look.level <= 0.005)
+    {
+        look.level = 0.0;
+        look.strobe = false;
+    }
+    return look;
+}
+
 bool LiveMusicEngine::movementFitsSong(const FrameInfo &info, double calmness) const
 {
     if (m_settings.allowMovement == false)
@@ -4708,6 +5062,48 @@ QMap<QPair<quint32, quint32>, uchar> LiveMusicEngine::render(double position,
                 put(frame, profile, channel, shutterCloseValue(ch));
         }
 
+        // Dedicated white bar accents (e.g. Varytec Colors NerveStrobe HP):
+        // switch the bar off, pulse it on the beat, or use its real hardware
+        // strobe in drops/build-ups with variation and safety limits.
+        if (profile.hasWhiteBar)
+        {
+            const WhiteBarLook wb = whiteBarLook(info, position, profile,
+                                                 fixtureScale);
+            if (wb.level <= 0.005)
+            {
+                putList(frame, profile, profile.whiteBarDimmer, 0);
+                foreach (quint32 channel, profile.whiteBarStrobe)
+                {
+                    const QLCChannel *ch = profile.fixture->channel(channel);
+                    if (ch != NULL)
+                        put(frame, profile, channel, shutterCloseValue(ch));
+                }
+                putList(frame, profile, profile.whiteBarPulse, 0);
+            }
+            else
+            {
+                foreach (quint32 channel, profile.whiteBarDimmer)
+                {
+                    const QLCChannel *ch = profile.fixture->channel(channel);
+                    if (ch != NULL)
+                        put(frame, profile, channel,
+                            dimmerValue(ch, wb.level));
+                }
+                foreach (quint32 channel, profile.whiteBarStrobe)
+                {
+                    const QLCChannel *ch = profile.fixture->channel(channel);
+                    if (ch == NULL)
+                        continue;
+                    if (wb.strobe)
+                        put(frame, profile, channel,
+                            strobeValueForHz(ch, wb.strobeHz));
+                    else
+                        put(frame, profile, channel, shutterOpenValue(ch));
+                }
+                putList(frame, profile, profile.whiteBarPulse, 0);
+            }
+        }
+
         // Gobos: a dedicated scene feature (Gobo Spin) instead of an
         // always-on overlay. Only the first gobo wheel is used so two wheels
         // never overlap accidentally; rotation only runs in Gobo Spin.
@@ -4934,7 +5330,8 @@ QMap<QString, QList<quint32> > LiveMusicEngine::defaultRoles(quint32 fixtureId) 
         classifyChannel(profile, headIndex, i);
     }
 
-    QList<quint32> intensity = profile.dimmer + profile.dimmerFine + profile.lamp;
+    QList<quint32> intensity = profile.dimmer + profile.dimmerFine + profile.lamp
+            + profile.whiteBarDimmer;
     QList<quint32> color = profile.colorWheel;
     QList<quint32> lamp;
     foreach (const ProfileHead &head, profile.heads)
@@ -4950,7 +5347,8 @@ QMap<QString, QList<quint32> > LiveMusicEngine::defaultRoles(quint32 fixtureId) 
     roles.insert("movement", profile.pan + profile.panFine + profile.tilt + profile.tiltFine);
     roles.insert("gobo", profile.gobo + profile.goboRotation);
     roles.insert("prism", profile.prism + profile.prismRotation);
-    roles.insert("shutter", profile.shutter + profile.strobe);
+    roles.insert("shutter", profile.shutter + profile.strobe
+                 + profile.whiteBarStrobe + profile.whiteBarPulse);
     roles.insert("beam", profile.beamZoom + profile.beamFocus);
     roles.insert("effect", profile.motor + profile.effectMode);
     roles.insert("smoke", profile.smoke);
