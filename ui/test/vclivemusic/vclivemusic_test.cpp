@@ -834,7 +834,13 @@ void VCLiveMusic_Test::playlistPlayback()
     QCOMPARE(player->state(), MusicPlaylistPlayer::Paused);
     const double paused = player->position();
     QTest::qWait(300);
-    QVERIFY(qAbs(player->position() - paused) < 0.05);
+    QVERIFY(qAbs(player->position() - paused) < 0.002);     // frozen, no jump
+    player->play();
+    QVERIFY(player->position() >= paused - 0.002);          // goes on from there
+    QTest::qWait(300);
+    QVERIFY(player->position() > paused + 0.1);
+    QVERIFY(player->position() < paused + 0.6);
+    player->pause();
     player->seek(4.0);
     player->play();
     QVERIFY(QTest::qWaitFor([&]() { return player->position() > 4.2; }, 3000));

@@ -258,7 +258,15 @@ void MusicPlaylistPlayer::play(int index)
                 if (d.index >= 0 && d.started)
                 {
                     d.player->play();
-                    d.anchored = false;
+                    if (d.heldPos >= 0)
+                    {
+                        // go on exactly where the pause froze the clock
+                        d.anchorPos = d.heldPos;
+                        d.anchorClock.restart();
+                        d.lastRaw = d.player->position();
+                    }
+                    d.anchored = d.heldPos >= 0;
+                    d.heldPos = -1;
                 }
             }
             m_state = Playing;
@@ -299,7 +307,13 @@ void MusicPlaylistPlayer::pause()
     for (Deck &d : m_decks)
     {
         if (d.index >= 0 && d.started)
+        {
+            // the backend reports steps of about 0.1 s: keep the interpolated
+            // position, otherwise the light clock jumps back
+            d.heldPos = qRound64(deckPosition(d) * 1000.0);
             d.player->pause();
+            d.anchored = false;
+        }
     }
     m_state = Paused;
     feedRegistry();
@@ -358,6 +372,7 @@ void MusicPlaylistPlayer::seek(double seconds)
     Deck &d = current();
     d.player->setPosition(qint64(qMax(0.0, seconds) * 1000.0));
     d.anchored = false;
+    d.heldPos = -1;
     d.lastRaw = -1;
 }
 
@@ -399,6 +414,7 @@ bool MusicPlaylistPlayer::startDeck(Deck &deck, int index, double fromSec)
     deck.loaded = true;
     deck.started = true;
     deck.anchored = false;
+    deck.heldPos = -1;
     deck.lastRaw = -1;
     applyVolume(deck);
     if (fromSec > 0)
@@ -444,6 +460,7 @@ void MusicPlaylistPlayer::stopDeck(Deck &deck)
     deck.started = false;
     deck.gain = 1.0;
     deck.anchored = false;
+    deck.heldPos = -1;
     deck.lastRaw = -1;
 }
 
@@ -451,6 +468,8 @@ qint64 MusicPlaylistPlayer::rawPosition(Deck &deck)
 {
     // the backend reports the position in steps: interpolate with a local
     // clock and pull gently towards the reported value
+    if (deck.heldPos >= 0)
+        return deck.heldPos;
     const qint64 raw = deck.player->position();
     const bool running =
 #ifdef QLC_MEDIA_QT6
@@ -485,6 +504,8 @@ qint64 MusicPlaylistPlayer::rawPosition(Deck &deck)
 
 double MusicPlaylistPlayer::deckPosition(const Deck &deck) const
 {
+    if (deck.heldPos >= 0)
+        return deck.heldPos / 1000.0;
     if (deck.anchored)
         return (deck.anchorPos + deck.anchorClock.elapsed()) / 1000.0;
     return deck.player->position() / 1000.0;

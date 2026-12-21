@@ -117,7 +117,7 @@ private:
     struct Deck
     {
         Deck() : player(NULL), output(NULL), index(-1), number(1), gain(1.0),
-                 lastRaw(-1), anchorPos(0), anchored(false), loaded(false), started(false) { }
+                 lastRaw(-1), anchorPos(0), heldPos(-1), anchored(false), loaded(false), started(false) { }
         QMediaPlayer *player;
         QAudioOutput *output;
         int index;          //!< playlist item, -1 idle
@@ -125,6 +125,7 @@ private:
         double gain;        //!< crossfade gain 0..1
         qint64 lastRaw;
         qint64 anchorPos;
+        qint64 heldPos;             // exact position while paused, -1 = none
         QElapsedTimer anchorClock;
         bool anchored;
         bool loaded;
