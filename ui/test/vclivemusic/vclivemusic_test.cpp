@@ -12,6 +12,7 @@
 #include <QSignalSpy>
 #include <QTreeWidget>
 #include <QRegularExpression>
+#include <QToolButton>
 #include <QSlider>
 #include <QXmlStreamReader>
 #include <QXmlStreamWriter>
@@ -740,6 +741,45 @@ void VCLiveMusic_Test::engineSignalsReachUi()
     QVERIFY(m_doc->deleteFixture(id));
     QCOMPARE(geometry.m_engine->fixtureCount(), 0);     // Doc::fixtureRemoved
     QCOMPARE(scene.fixtures().size(), 0);
+}
+
+void VCLiveMusic_Test::playlistFromEmptyWidget()
+{
+    // a widget added before any fixture: no preset, Design mode
+    QWidget parent;
+    VCLiveMusic live(&parent, m_doc);
+    QCOMPARE(m_doc->mode(), Doc::Design);
+    QCOMPARE(live.presets().size(), 0);
+    QToolButton *button = live.findChild<QToolButton *>("playlistButton");
+    QVERIFY(button != NULL);
+    QVERIFY(button->isVisibleTo(&live));
+    QVERIFY(button->isEnabledTo(&live));
+    QCOMPARE(VCLiveMusic::showWidget(), &live);
+    QCOMPARE(live.showIssue(), VCLiveMusic::NoFixtures);
+    live.startShow();
+    QCOMPARE(m_doc->mode(), Doc::Design);
+
+    Fixture *fixture = new Fixture(m_doc);
+    fixture->setChannels(4);
+    QVERIFY(m_doc->addFixture(fixture));
+    const quint32 id = fixture->id();
+    button->click();
+    QCOMPARE(live.presets().size(), 1);
+    QCOMPARE(live.conceptMode(), true);
+    QCOMPARE(live.showIssue(), VCLiveMusic::NotStarted);
+
+    QPushButton *start = parent.findChild<QPushButton *>("startShow");
+    QVERIFY(start != NULL);
+    QVERIFY(start->isVisibleTo(start->window()));
+    start->click();
+    QCOMPARE(m_doc->mode(), Doc::Operate);
+    QCOMPARE(live.liveEnabled(), true);
+    QCOMPARE(live.showIssue(), VCLiveMusic::ShowReady);
+    QVERIFY(start->isVisibleTo(start->window()) == false);
+
+    m_doc->setMode(Doc::Design);
+    QVERIFY(m_doc->deleteFixture(id));
+    QCOMPARE(live.showIssue(), VCLiveMusic::NoFixtures);
 }
 
 static QByteArray makeWav(double seconds)

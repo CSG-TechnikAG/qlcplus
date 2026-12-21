@@ -97,6 +97,18 @@ public:
     int currentPresetIndex() const;
     VCLiveMusicPreset *currentPreset() const;
 
+    /** Create the "Full stage" preset with all fixtures when there is no
+     *  preset yet. Returns false if that needs fixtures first. */
+    bool ensureDefaultPreset();
+
+    /** What keeps this widget from lighting a planned show. */
+    enum ShowIssue { ShowReady, NoFixtures, EmptyPreset, ClassicEngine, NotStarted };
+    ShowIssue showIssue() const;
+    /** Switch to Operate mode and enable the live output. */
+    void startShow();
+    /** The widget that runs the planned show, NULL if there is none. */
+    static VCLiveMusic *showWidget();
+
     /** True when the current preset runs the Music Mode concept engine. */
     bool conceptMode() const;
     MusicMode::MusicModeEngine *conceptEngine() const { return m_concept; }
@@ -182,6 +194,7 @@ private:
     void updateOperatorBar();
 
     static int s_widgetCount;
+    static QList<VCLiveMusic *> s_widgets;
 
     SongRequestClient *m_client;
     GenericDMXSource *m_source;
@@ -227,6 +240,7 @@ private:
     QWidget *m_presetContainer;
     FlowLayout *m_presetLayout;
     QWidget *m_operatorBar;
+    QToolButton *m_playlistButton;
     QHash<QString, QToolButton *> m_operatorButtons;
 
     /*********************************************************************

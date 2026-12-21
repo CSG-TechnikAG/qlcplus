@@ -53,6 +53,7 @@
 const quint8 VCLiveMusic::enableInputSourceId = 0;
 const quint8 VCLiveMusic::presetInputBaseId = 1;
 int VCLiveMusic::s_widgetCount = 0;
+QList<VCLiveMusic *> VCLiveMusic::s_widgets;
 
 /*****************************************************************************
  * Thumbnail widget
@@ -285,6 +286,7 @@ VCLiveMusic::VCLiveMusic(QWidget *parent, Doc *doc)
     , m_localAudio(false)
     , m_conceptLayoutDirty(true)
     , m_operatorBar(NULL)
+    , m_playlistButton(NULL)
 {
     setObjectName(VCLiveMusic::staticMetaObject.className());
     setType(VCWidget::LiveMusicWidget);
@@ -415,10 +417,26 @@ VCLiveMusic::VCLiveMusic(QWidget *parent, Doc *doc)
     m_volumeSlider = new QSlider(Qt::Horizontal, this);
     m_volumeSlider->setRange(0, 100);
     m_volumeSlider->setValue(100);
-    m_volumeSlider->setFixedWidth(76);
+    m_volumeSlider->setMinimumWidth(24);
+    m_volumeSlider->setMaximumWidth(76);
     m_volumeSlider->setToolTip(tr("Player volume"));
     m_volumeSlider->setFocusPolicy(Qt::TabFocus);
     controlsLayout->addWidget(m_volumeSlider);
+    controlsLayout->addSpacing(4);
+
+    // always reachable: planned shows are prepared in Design mode, before
+    // any preset exists
+    m_playlistButton = new QToolButton(this);
+    m_playlistButton->setObjectName("playlistButton");
+    m_playlistButton->setText(tr("PLAYLIST"));
+    m_playlistButton->setToolTip(tr("Import analysed Stem Mixer songs (.smpkg) and play them as a planned light show"));
+    QFont playlistFont = font();
+    playlistFont.setPixelSize(9);
+    playlistFont.setBold(true);
+    m_playlistButton->setFont(playlistFont);
+    m_playlistButton->setFixedHeight(20);
+    m_playlistButton->setFocusPolicy(Qt::TabFocus);
+    controlsLayout->addWidget(m_playlistButton);
 
     controlsLayout->addStretch(1);
 
@@ -456,6 +474,12 @@ VCLiveMusic::VCLiveMusic(QWidget *parent, Doc *doc)
             this, &VCLiveMusic::slotPlayClicked);
     connect(m_nextButton, &QToolButton::clicked,
             this, &VCLiveMusic::slotNextClicked);
+    connect(m_playlistButton, &QToolButton::clicked, this, [this]()
+    {
+        if (m_presets.isEmpty() && ensureDefaultPreset())
+            m_doc->setModified();
+        MusicPlaylistDialog::showPlaylist(this);
+    });
     connect(m_volumeButton, &QToolButton::clicked,
             this, &VCLiveMusic::slotVolumeButtonClicked);
     connect(m_volumeSlider, &QSlider::valueChanged,
@@ -518,23 +542,11 @@ VCLiveMusic::VCLiveMusic(QWidget *parent, Doc *doc)
     m_renderTimer->start();
 
     s_widgetCount++;
+    s_widgets.append(this);
 
     // A brand new widget starts with a useful "whole stage" preset so the
     // show is literally set-and-forget once the user turns it on.
-    if (m_doc != NULL && m_doc->fixtures().isEmpty() == false)
-    {
-        VCLiveMusicPreset preset(presetInputBaseId);
-        preset.m_name = tr("Full stage");
-        for (Fixture *fixture : m_doc->fixtures())
-        {
-            LiveMusic::FixtureConfig config;
-            config.fixtureId = fixture->id();
-            config.allChannels = true;
-            preset.m_fixtures.append(config);
-        }
-        addPreset(preset);
-        setCurrentPresetIndex(0);
-    }
+    ensureDefaultPreset();
 
     enableWidgetUI(false);
     updateUI(m_lastInfo);
@@ -557,6 +569,7 @@ VCLiveMusic::~VCLiveMusic()
 
     resetPresets();
     s_widgetCount--;
+    s_widgets.removeAll(this);
     stopTrackingIfUnused();
 }
 
@@ -656,6 +669,67 @@ void VCLiveMusic::addPreset(const VCLiveMusicPreset &preset)
 
     if (m_currentPresetIndex < 0)
         setCurrentPresetIndex(0);
+}
+
+bool VCLiveMusic::ensureDefaultPreset()
+{
+    if (m_presets.isEmpty() == false)
+        return true;
+    if (m_doc == NULL || m_doc->fixtures().isEmpty())
+        return false;
+
+    VCLiveMusicPreset preset(presetInputBaseId);
+    preset.m_name = tr("Full stage");
+    for (Fixture *fixture : m_doc->fixtures())
+    {
+        LiveMusic::FixtureConfig config;
+        config.fixtureId = fixture->id();
+        config.allChannels = true;
+        preset.m_fixtures.append(config);
+    }
+    addPreset(preset);
+    return true;
+}
+
+VCLiveMusic *VCLiveMusic::showWidget()
+{
+    for (VCLiveMusic *widget : s_widgets)
+    {
+        if (widget->showIssue() == ShowReady)
+            return widget;
+    }
+    for (VCLiveMusic *widget : s_widgets)
+    {
+        if (widget->conceptMode())
+            return widget;
+    }
+    return s_widgets.isEmpty() ? NULL : s_widgets.first();
+}
+
+VCLiveMusic::ShowIssue VCLiveMusic::showIssue() const
+{
+    const VCLiveMusicPreset *preset = currentPreset();
+    if (preset == NULL)
+        return m_doc == NULL || m_doc->fixtures().isEmpty() ? NoFixtures : NotStarted;
+    if (conceptMode() == false)
+        return ClassicEngine;
+    bool found = false;
+    for (const LiveMusic::FixtureConfig &config : preset->m_fixtures)
+        found = found || (m_doc != NULL && m_doc->fixture(config.fixtureId) != NULL);
+    if (found == false)
+        return m_doc == NULL || m_doc->fixtures().isEmpty() ? NoFixtures : EmptyPreset;
+    if (m_doc->mode() != Doc::Operate || m_liveEnabled == false)
+        return NotStarted;
+    return ShowReady;
+}
+
+void VCLiveMusic::startShow()
+{
+    if (ensureDefaultPreset() == false)
+        return;
+    if (m_doc->mode() != Doc::Operate)
+        m_doc->setMode(Doc::Operate);
+    setLiveEnabled(true);
 }
 
 void VCLiveMusic::resetPresets()
@@ -828,19 +902,7 @@ bool VCLiveMusic::copyFrom(const VCWidget *widget)
 
 void VCLiveMusic::editProperties()
 {
-    if (m_presets.isEmpty() && m_doc != NULL && m_doc->fixtures().isEmpty() == false)
-    {
-        VCLiveMusicPreset preset(presetInputBaseId);
-        preset.m_name = tr("Full stage");
-        for (Fixture *fixture : m_doc->fixtures())
-        {
-            LiveMusic::FixtureConfig config;
-            config.fixtureId = fixture->id();
-            config.allChannels = true;
-            preset.m_fixtures.append(config);
-        }
-        addPreset(preset);
-    }
+    ensureDefaultPreset();
 
     VCLiveMusicProperties properties(this, m_doc);
     if (properties.exec() == QDialog::Accepted)
@@ -1873,15 +1935,6 @@ void VCLiveMusic::buildOperatorBar()
         layout->addWidget(b);
         m_operatorButtons.insert(action, b);
     }
-    layout->addSpacing(8);
-    QToolButton *playlist = new QToolButton(m_operatorBar);
-    playlist->setText(tr("PLAYLIST"));
-    playlist->setToolTip(tr("Play imported Stem Mixer songs (.smpkg) as a planned show"));
-    playlist->setFont(f);
-    playlist->setFixedHeight(20);
-    playlist->setFocusPolicy(Qt::TabFocus);
-    connect(playlist, &QToolButton::clicked, this, [this]() { MusicPlaylistDialog::showPlaylist(this); });
-    layout->addWidget(playlist);
     layout->addStretch(1);
     m_operatorBar->setVisible(false);
     m_operatorBar->setEnabled(false);
