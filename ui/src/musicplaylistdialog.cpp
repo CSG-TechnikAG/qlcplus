@@ -38,6 +38,7 @@
 #include "musicplaylistdialog.h"
 #include "musicplaylistplayer.h"
 #include "musicdataserver.h"
+#include "vclivemusic.h"
 
 #define SETTINGS_LASTDIR QStringLiteral("musicplaylist/lastdir")
 
@@ -138,6 +139,23 @@ MusicPlaylistDialog::MusicPlaylistDialog(QWidget *parent)
     m_showLabel = new QLabel(this);
     m_showLabel->setTextFormat(Qt::RichText);
     main->addWidget(m_showLabel);
+
+    QHBoxLayout *issueRow = new QHBoxLayout();
+    m_issueLabel = new QLabel(this);
+    m_issueLabel->setObjectName("showIssue");
+    m_issueLabel->setWordWrap(true);
+    issueRow->addWidget(m_issueLabel, 1);
+    m_startButton = new QPushButton(tr("Start light show"), this);
+    m_startButton->setObjectName("startShow");
+    m_startButton->setToolTip(tr("Switch to Operate mode and turn on LIVE in the Live Music widget"));
+    issueRow->addWidget(m_startButton);
+    main->addLayout(issueRow);
+    connect(m_startButton, &QPushButton::clicked, this, [this]()
+    {
+        if (VCLiveMusic *widget = VCLiveMusic::showWidget())
+            widget->startShow();
+        refreshIssue();
+    });
 
     // -------------------------------------------------------------- settings
     QHBoxLayout *settings = new QHBoxLayout();
@@ -300,8 +318,31 @@ void MusicPlaylistDialog::slotRefreshList()
     slotSelectionChanged();
 }
 
+void MusicPlaylistDialog::refreshIssue()
+{
+    const VCLiveMusic *widget = VCLiveMusic::showWidget();
+    const VCLiveMusic::ShowIssue issue = widget != NULL ? widget->showIssue() : VCLiveMusic::ShowReady;
+    QString text;
+    if (widget == NULL)
+        text = tr("Light show: add a Live Music widget to the Virtual Console.");
+    else if (issue == VCLiveMusic::NoFixtures)
+        text = tr("Light show: this workspace has no fixtures yet. Add your fixtures first.");
+    else if (issue == VCLiveMusic::EmptyPreset)
+        text = tr("Light show: the current preset has no fixtures. Select them in the widget properties.");
+    else if (issue == VCLiveMusic::ClassicEngine)
+        text = tr("Light show: the current preset uses the classic engine, which does not follow the "
+                  "playlist. Choose the Music Mode engine in the widget properties.");
+    else if (issue == VCLiveMusic::NotStarted)
+        text = tr("Light show: ready, but the light output is off.");
+    if (m_issueLabel->text() != text)
+        m_issueLabel->setText(text);
+    m_issueLabel->setVisible(text.isEmpty() == false);
+    m_startButton->setVisible(widget != NULL && issue == VCLiveMusic::NotStarted);
+}
+
 void MusicPlaylistDialog::slotRefreshTransport()
 {
+    refreshIssue();
     MusicPlaylistPlayer *player = MusicPlaylistPlayer::instance();
     const bool playing = player->state() == MusicPlaylistPlayer::Playing;
     m_playButton->setIcon(style()->standardIcon(playing ? QStyle::SP_MediaPause : QStyle::SP_MediaPlay));
@@ -320,8 +361,7 @@ void MusicPlaylistDialog::slotRefreshTransport()
     if (player->state() == MusicPlaylistPlayer::Stopped)
         m_showLabel->setText(tr("Stopped"));
     else if (st.isEmpty())
-        m_showLabel->setText(tr("<b>No Live Music widget runs Music Mode.</b> Add one, select the fixtures, "
-                                "switch to Operate mode and enable it to see the light follow the songs."));
+        m_showLabel->setText(tr("Playing"));
     else
     {
         QString colors;

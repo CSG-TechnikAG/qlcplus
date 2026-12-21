@@ -57,6 +57,7 @@ private slots:
 private:
     int selectedRow() const;
     static QString formatTime(double sec);
+    void refreshIssue();
 
     QTreeWidget *m_list;
     QToolButton *m_prevButton;
@@ -67,6 +68,8 @@ private:
     bool m_seeking;
     QLabel *m_timeLabel;
     QLabel *m_showLabel;
+    QLabel *m_issueLabel;
+    QPushButton *m_startButton;
     QDoubleSpinBox *m_crossfade;
     QSpinBox *m_latency;
     QSlider *m_volume;

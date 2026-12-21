@@ -34,6 +34,7 @@ private slots:
     void legacyWhiteBarPresetMigration();
     void stageCalibrationWiring();
     void engineSignalsReachUi();
+    void playlistFromEmptyWidget();
     void conceptPresetXml();
     void playlistPlayback();
 
