@@ -11,6 +11,8 @@ add_library(${module_name}
     beattracker.cpp beattracker.h
 )
 set_property(TARGET ${module_name} PROPERTY POSITION_INDEPENDENT_CODE ON)
+# linked into the engine library, see qlcengineapi.h
+target_compile_definitions(${module_name} PRIVATE QLCPLUS_ENGINE_BUILD)
 target_include_directories(${module_name} PUBLIC
     ../../../plugins/interfaces
     ../../src

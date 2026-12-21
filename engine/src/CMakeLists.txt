@@ -54,6 +54,7 @@ add_library(${module_name} SHARED
     qlccapability.cpp qlccapability.h
     qlcchannel.cpp qlcchannel.h
     qlcclipboard.cpp qlcclipboard.h
+    qlcengineapi.h
     qlcfile.cpp qlcfile.h
     qlcfixturedef.cpp qlcfixturedef.h
     qlcfixturedefcache.cpp qlcfixturedefcache.h
@@ -87,6 +88,8 @@ add_library(${module_name} SHARED
     universe.cpp universe.h
     video.cpp video.h
 )
+# see qlcengineapi.h
+target_compile_definitions(${module_name} PRIVATE QLCPLUS_ENGINE_BUILD)
 target_include_directories(${module_name} PUBLIC
     ../../plugins/interfaces
     ../audio/src

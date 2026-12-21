@@ -33,6 +33,7 @@ private slots:
     void analysisParsing();
     void legacyWhiteBarPresetMigration();
     void stageCalibrationWiring();
+    void engineSignalsReachUi();
     void conceptPresetXml();
     void playlistPlayback();
 

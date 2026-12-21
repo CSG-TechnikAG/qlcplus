@@ -11,6 +11,7 @@
 #include <QPushButton>
 #include <QSignalSpy>
 #include <QTreeWidget>
+#include <QRegularExpression>
 #include <QSlider>
 #include <QXmlStreamReader>
 #include <QXmlStreamWriter>
@@ -40,6 +41,7 @@
 #include "stagegeometry/stagegeometry.h"
 #include "doc.h"
 #include "musicmodeengine.h"
+#include "preview3d/fixturescene.h"
 #include "musicplaylistplayer.h"
 #include "musicplaylistdialog.h"
 #include "musicdataserver.h"
@@ -683,6 +685,61 @@ void VCLiveMusic_Test::conceptPresetXml()
     QCOMPARE(live.conceptEngine()->settings().venue, int(MusicMode::VenueEvent));
     live.conceptControl("blackout", true);
     QCOMPARE(live.conceptEngine()->director().blackout(), true);
+}
+
+void VCLiveMusic_Test::engineSignalsReachUi()
+{
+#if QT_VERSION >= QT_VERSION_CHECK(6, 3, 0)
+    QTest::failOnWarning(QRegularExpression("signal not found"));
+#endif
+    StageGeometry geometry(NULL, m_doc);
+    FixtureScene scene(m_doc);
+    QCOMPARE(geometry.m_engine->fixtureCount(), 0);
+    QCOMPARE(scene.fixtures().size(), 0);
+
+    // pointer-to-member connect() from the UI library to engine signals:
+    // on Windows these need QLC_ENGINE_API on the sender's class
+    QLCFixtureDef *def = new QLCFixtureDef();
+    def->setManufacturer("Test");
+    def->setModel("Signal Moving Head");
+    def->setType(QLCFixtureDef::MovingHead);
+    QLCChannel *pan = new QLCChannel();
+    pan->setName("Pan");
+    pan->setGroup(QLCChannel::Pan);
+    pan->setPreset(QLCChannel::PositionPan);
+    def->addChannel(pan);
+    QLCChannel *tilt = new QLCChannel();
+    tilt->setName("Tilt");
+    tilt->setGroup(QLCChannel::Tilt);
+    tilt->setPreset(QLCChannel::PositionTilt);
+    def->addChannel(tilt);
+    QLCFixtureMode *mode = new QLCFixtureMode(def);
+    mode->insertChannel(pan, 0);
+    mode->insertChannel(tilt, 1);
+    def->addMode(mode);
+    QVERIFY(m_doc->fixtureDefCache()->addFixtureDef(def));
+
+    Fixture *fixture = new Fixture(m_doc);
+    fixture->setFixtureDefinition(def, mode);
+    QVERIFY(m_doc->addFixture(fixture));
+    const quint32 id = fixture->id();
+    QCOMPARE(geometry.m_engine->fixtureCount(), 1);     // Doc::fixtureAdded
+    QCOMPARE(scene.fixtures().size(), 1);
+
+    // replaceFixtures() deletes the watched fixture without a signal
+    {
+        QObject owner;
+        Fixture *copy = new Fixture(&owner);
+        copy->setID(id);
+        copy->setFixtureDefinition(def, mode);
+        QVERIFY(m_doc->replaceFixtures(QList<Fixture *>() << copy));
+    }
+    scene.rebuild();
+    QCOMPARE(scene.fixtures().size(), 1);
+
+    QVERIFY(m_doc->deleteFixture(id));
+    QCOMPARE(geometry.m_engine->fixtureCount(), 0);     // Doc::fixtureRemoved
+    QCOMPARE(scene.fixtures().size(), 0);
 }
 
 static QByteArray makeWav(double seconds)

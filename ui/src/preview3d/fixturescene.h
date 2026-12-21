@@ -17,6 +17,7 @@
 #ifndef FIXTURESCENE_H
 #define FIXTURESCENE_H
 
+#include <QPointer>
 #include <QObject>
 #include <QList>
 #include <QMap>
@@ -199,7 +200,7 @@ private:
         QVector<quint32> shutter;
     };
     QHash<quint32, LiveCache> m_liveCache;
-    QList<Fixture *> m_liveFixtures;    // fixtures whose valuesChanged we watch
+    QList<QPointer<Fixture> > m_liveFixtures;    // fixtures whose valuesChanged we watch
     QTimer *m_liveTimer;                // coalesces rapid updates
     QTimer *m_animTimer;                // drives strobe/rainbow/gobo/prism animation
     QTimer *m_smokeTimer;               // drives the smoke simulation
