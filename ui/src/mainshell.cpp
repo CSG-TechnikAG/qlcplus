@@ -109,6 +109,8 @@ public:
         , m_pressedIndex(-1)
         , m_hoverProgress(0.0)
         , m_indicatorPos(-1.0)
+        , m_hoverAnim(NULL)
+        , m_indicatorAnim(NULL)
     {
         setMouseTracking(true);
         setOrientation(Qt::Vertical);

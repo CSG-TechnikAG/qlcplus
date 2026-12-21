@@ -47,6 +47,9 @@ add_library(${module_name}
     audiobar.cpp audiobar.h
     audioeditor.cpp audioeditor.h audioeditor.ui
     audioanalyzer.cpp audioanalyzer.h
+    musicdataserver.cpp musicdataserver.h
+    musicplaylistdialog.cpp musicplaylistdialog.h
+    musicplaylistplayer.cpp musicplaylistplayer.h
     songrequestclient.cpp songrequestclient.h
     songrequestdialog.cpp songrequestdialog.h
     audiotriggerwidget.cpp audiotriggerwidget.h

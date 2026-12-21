@@ -10,9 +10,16 @@
 #include <QLabel>
 #include <QPushButton>
 #include <QSignalSpy>
+#include <QTreeWidget>
 #include <QSlider>
 #include <QXmlStreamReader>
 #include <QXmlStreamWriter>
+#include <QTemporaryDir>
+#include <QJsonDocument>
+#include <QJsonArray>
+#include <QJsonObject>
+#include <QtEndian>
+#include <cmath>
 
 #define protected public
 #define private public
@@ -32,6 +39,11 @@
 #include "fixture.h"
 #include "stagegeometry/stagegeometry.h"
 #include "doc.h"
+#include "musicmodeengine.h"
+#include "musicplaylistplayer.h"
+#include "musicplaylistdialog.h"
+#include "musicdataserver.h"
+#include "mmzip.h"
 #undef private
 #undef protected
 
@@ -591,6 +603,246 @@ void VCLiveMusic_Test::uiLayoutAndToggle()
     QCOMPARE(live.m_enableSwitch->m_progress, 0.0);
 
     Theme::instance()->apply(Theme::Classic, QColor("#2D8CFF"), false, false);
+}
+
+void VCLiveMusic_Test::conceptPresetXml()
+{
+    // a preset saved before the concept engine existed runs the concept engine
+    const QByteArray legacy =
+            "<Preset ID=\"1\" Name=\"Old\">"
+            "<Fixture ID=\"3\" AllChannels=\"True\"/>"
+            "<Settings Style=\"0\" Energy=\"50\"/>"
+            "</Preset>";
+    {
+        QXmlStreamReader reader(legacy);
+        QVERIFY(reader.readNextStartElement());
+        VCLiveMusicPreset preset;
+        QVERIFY(preset.loadXML(reader));
+        QCOMPARE(preset.m_concept.engine, int(LiveMusicConceptSettings::EngineConcept));
+        QCOMPARE(preset.m_concept.venue, int(MusicMode::VenueClub));
+        QCOMPARE(preset.m_concept.genreOverride, -1);
+    }
+
+    VCLiveMusicPreset preset(2);
+    preset.m_name = "Wedding";
+    LiveMusic::FixtureConfig fc;
+    fc.fixtureId = 5;
+    preset.m_fixtures << fc;
+    preset.m_concept.engine = LiveMusicConceptSettings::EngineClassic;
+    preset.m_concept.venue = MusicMode::VenueEvent;
+    preset.m_concept.genreOverride = MusicMode::GenrePop;
+    preset.m_concept.harmonic = true;
+    preset.m_concept.atmosphere = false;
+    preset.m_concept.localAudio = false;
+    preset.m_concept.energyBias = -1;
+    preset.m_concept.paletteLock = "GOLDEN_HOUR";
+    preset.m_concept.customDj = true;
+    preset.m_concept.djX = 2.5;
+    preset.m_concept.djY = 1.25;
+    preset.m_concept.audienceSign = -1.0;
+    preset.m_concept.roles.insert(5, MusicMode::RoleWarm);
+    preset.m_concept.classes.insert(5, MusicMode::ClassTungsten);
+
+    QByteArray data;
+    QXmlStreamWriter writer(&data);
+    QVERIFY(preset.saveXML(&writer));
+    QVERIFY(data.contains("<Concept"));
+
+    QXmlStreamReader reader(data);
+    QVERIFY(reader.readNextStartElement());
+    VCLiveMusicPreset loaded;
+    QVERIFY(loaded.loadXML(reader));
+    const LiveMusicConceptSettings &cs = loaded.m_concept;
+    QCOMPARE(cs.engine, int(LiveMusicConceptSettings::EngineClassic));
+    QCOMPARE(cs.venue, int(MusicMode::VenueEvent));
+    QCOMPARE(cs.genreOverride, int(MusicMode::GenrePop));
+    QCOMPARE(cs.harmonic, true);
+    QCOMPARE(cs.atmosphere, false);
+    QCOMPARE(cs.localAudio, false);
+    QCOMPARE(cs.energyBias, -1);
+    QCOMPARE(cs.paletteLock, QString("GOLDEN_HOUR"));
+    QCOMPARE(cs.customDj, true);
+    QCOMPARE(cs.djX, 2.5);
+    QCOMPARE(cs.djY, 1.25);
+    QCOMPARE(cs.audienceSign, -1.0);
+    QCOMPARE(cs.roles.value(5, -99), int(MusicMode::RoleWarm));
+    QCOMPARE(cs.classes.value(5, -99), int(MusicMode::ClassTungsten));
+
+    // the widget follows the preset engine mode
+    QWidget parent;
+    VCLiveMusic live(&parent, m_doc);
+    live.addPreset(loaded);
+    live.setCurrentPresetIndex(0);
+    QCOMPARE(live.conceptMode(), false);
+    loaded.m_concept.engine = LiveMusicConceptSettings::EngineConcept;
+    live.resetPresets();
+    live.addPreset(loaded);
+    live.setCurrentPresetIndex(0);
+    QCOMPARE(live.conceptMode(), true);
+    QVERIFY(live.conceptEngine() != NULL);
+    QCOMPARE(live.conceptEngine()->settings().venue, int(MusicMode::VenueEvent));
+    live.conceptControl("blackout", true);
+    QCOMPARE(live.conceptEngine()->director().blackout(), true);
+}
+
+static QByteArray makeWav(double seconds)
+{
+    const int rate = 44100, channels = 2;
+    const int frames = int(seconds * rate);
+    QByteArray pcm(frames * channels * 2, '\0');
+    qint16 *p = reinterpret_cast<qint16 *>(pcm.data());
+    for (int i = 0; i < frames; i++)
+    {
+        const qint16 v = qint16(3000.0 * std::sin(2.0 * 3.14159265 * 220.0 * i / rate));
+        p[2 * i] = v;
+        p[2 * i + 1] = v;
+    }
+    QByteArray h;
+    auto u32 = [&h](quint32 v) { char b[4]; qToLittleEndian(v, b); h.append(b, 4); };
+    auto u16 = [&h](quint16 v) { char b[2]; qToLittleEndian(v, b); h.append(b, 2); };
+    h.append("RIFF"); u32(quint32(36 + pcm.size())); h.append("WAVE");
+    h.append("fmt "); u32(16); u16(1); u16(channels); u32(rate); u32(rate * channels * 2);
+    u16(channels * 2); u16(16);
+    h.append("data"); u32(quint32(pcm.size()));
+    return h + pcm;
+}
+
+static bool writeZip(const QString &path, const QList<QPair<QString, QByteArray> > &files)
+{
+    QFile f(path);
+    if (f.open(QIODevice::WriteOnly) == false)
+        return false;
+    QByteArray out, cd;
+    auto le16 = [](QByteArray &b, quint16 v) { char c[2]; qToLittleEndian(v, c); b.append(c, 2); };
+    auto le32 = [](QByteArray &b, quint32 v) { char c[4]; qToLittleEndian(v, c); b.append(c, 4); };
+    for (const QPair<QString, QByteArray> &e : files)
+    {
+        const QByteArray name = e.first.toUtf8();
+        const quint32 crc = MusicMode::crc32(e.second), off = quint32(out.size()), n = quint32(e.second.size());
+        le32(out, 0x04034b50u); le16(out, 20); le16(out, 0x0800); le16(out, 0); le16(out, 0); le16(out, 0);
+        le32(out, crc); le32(out, n); le32(out, n); le16(out, quint16(name.size())); le16(out, 0);
+        out.append(name).append(e.second);
+        le32(cd, 0x02014b50u); le16(cd, 20); le16(cd, 20); le16(cd, 0x0800); le16(cd, 0); le16(cd, 0);
+        le16(cd, 0); le32(cd, crc); le32(cd, n); le32(cd, n); le16(cd, quint16(name.size()));
+        le16(cd, 0); le16(cd, 0); le16(cd, 0); le16(cd, 0); le32(cd, 0); le32(cd, off);
+        cd.append(name);
+    }
+    const quint32 cdOff = quint32(out.size());
+    out.append(cd);
+    le32(out, 0x06054b50u); le16(out, 0); le16(out, 0); le16(out, quint16(files.size()));
+    le16(out, quint16(files.size())); le32(out, quint32(cd.size())); le32(out, cdOff); le16(out, 0);
+    return f.write(out) == out.size();
+}
+
+void VCLiveMusic_Test::playlistPlayback()
+{
+    QTemporaryDir tmp;
+    QVERIFY(tmp.isValid());
+    QJsonObject manifest{ { "format", "stem-mixer-package" }, { "format_version", 1 },
+                          { "title", "Unit - Sine" }, { "duration", 6.0 },
+                          { "groups", QJsonArray() }, { "checksums", QJsonObject() },
+                          { "lightshow", QJsonObject{ { "file", "lightshow.json" }, { "tier", 3 },
+                                                      { "mix", QJsonObject{ { "file", "mix/mix.wav" },
+                                                                            { "codec", "wav" } } } } } };
+    QJsonObject lightshow{
+        { "format", "stem-mixer-lightshow" }, { "format_version", 1 },
+        { "track", QJsonObject{ { "id", "sha256:unit-sine" }, { "title", "Sine" }, { "artist", "Unit" },
+                                { "durationSec", 6.0 }, { "bpm", 120.0 } } },
+        { "analysis", QJsonObject{ { "tier", 3 },
+                                   { "beatGrid", QJsonObject{ { "bpm", 120.0 }, { "firstBeatSec", 0.0 } } },
+                                   { "sections", QJsonArray{ QJsonObject{ { "startSec", 0.0 }, { "endSec", 6.0 },
+                                                                          { "type", "GROOVE" } } } } } } };
+    QList<QPair<QString, QByteArray> > files;
+    files << qMakePair(QString("manifest.json"), QJsonDocument(manifest).toJson())
+          << qMakePair(QString("lightshow.json"), QJsonDocument(lightshow).toJson())
+          << qMakePair(QString("mix/mix.wav"), makeWav(6.0));
+    const QString pkgPath = tmp.filePath("Unit - Sine.smpkg");
+    QVERIFY(writeZip(pkgPath, files));
+
+    MusicPlaylistPlayer *player = MusicPlaylistPlayer::instance();
+    player->setPaths(QStringList() << pkgPath);
+    QCOMPARE(player->count(), 1);
+    QVERIFY2(player->item(0).valid, qPrintable(player->item(0).error));
+    QVERIFY(player->item(0).hasMix());
+    MusicDataServer *hub = MusicDataServer::instance();
+    QVERIFY(hub->registry().hasAnalysis("sha256:unit-sine"));
+    QVERIFY(hub->registry().analysis("sha256:unit-sine").tier >= MusicMode::T3);
+
+    // workspace round trip through the Live Music widget
+    {
+        QWidget parent;
+        VCLiveMusic live(&parent, m_doc);
+        QByteArray data;
+        QXmlStreamWriter writer(&data);
+        QVERIFY(live.saveXML(&writer));
+        QVERIFY(data.contains("<Playlist"));
+        QVERIFY(data.contains("Unit - Sine.smpkg"));
+        player->clear();
+        QCOMPARE(player->count(), 0);
+        QBuffer buffer(&data);
+        QVERIFY(buffer.open(QIODevice::ReadOnly));
+        QXmlStreamReader reader(&buffer);
+        QVERIFY(reader.readNextStartElement());
+        QWidget parent2;
+        VCLiveMusic loaded(&parent2, m_doc);
+        QVERIFY(loaded.loadXML(reader));
+        QCOMPARE(player->count(), 1);
+        QCOMPARE(QFileInfo(player->paths().first()).fileName(), QString("Unit - Sine.smpkg"));
+    }
+
+    // the playlist window lists the song with its analysis
+    {
+        QWidget host;
+        MusicPlaylistDialog::showPlaylist(&host);
+        QTreeWidget *list = host.findChild<QTreeWidget *>();
+        QVERIFY(list != NULL);
+        QCOMPARE(list->topLevelItemCount(), 1);
+        QCOMPARE(list->topLevelItem(0)->text(1), QString("Sine"));
+        QCOMPARE(list->topLevelItem(0)->text(2), QString("Unit"));
+        QCOMPARE(list->topLevelItem(0)->text(3), QString("120.0"));
+        QVERIFY(list->topLevelItem(0)->text(6).startsWith("Light show T3"));
+    }
+
+    // real playback (needs the multimedia backend and an audio device)
+    // string based: staticMetaObject of the UI library is not exported on Windows
+    QSignalSpy errors(player, SIGNAL(errorOccurred(QString)));
+    QString error;
+    player->setVolume(0.0);
+    player->play(0);
+    const bool advanced = QTest::qWaitFor([&]() { return player->position() > 1.0 || errors.isEmpty() == false; },
+                                          8000);
+    if (errors.isEmpty() == false)
+        error = errors.first().first().toString();
+    if (error.isEmpty() == false || advanced == false)
+    {
+        player->stop();
+        QSKIP(qPrintable(QString("no audio playback here: %1").arg(error.isEmpty() ? "timeout" : error)));
+    }
+    QCOMPARE(player->state(), MusicPlaylistPlayer::Playing);
+    QCOMPARE(player->currentIndex(), 0);
+    const MusicMode::SourceInfo *src = hub->registry().source(MusicPlaylistPlayer::sourceId());
+    QVERIFY(src != NULL);
+    QCOMPARE(src->priority, 120);
+    const MusicMode::DeckState *ds = hub->registry().deckState(MusicMode::DeckRef(MusicPlaylistPlayer::sourceId(), 1));
+    QVERIFY(ds != NULL);
+    QVERIFY(ds->playing);
+    QCOMPARE(ds->trackId, QString("sha256:unit-sine"));
+    // the deck clock follows the audio clock
+    QVERIFY(qAbs(ds->positionAt(hub->nowMs()) - player->position()) < 0.15);
+
+    player->pause();
+    QCOMPARE(player->state(), MusicPlaylistPlayer::Paused);
+    const double paused = player->position();
+    QTest::qWait(300);
+    QVERIFY(qAbs(player->position() - paused) < 0.05);
+    player->seek(4.0);
+    player->play();
+    QVERIFY(QTest::qWaitFor([&]() { return player->position() > 4.2; }, 3000));
+
+    // end of the last song stops the playlist and removes the source
+    QVERIFY(QTest::qWaitFor([&]() { return player->state() == MusicPlaylistPlayer::Stopped; }, 6000));
+    QVERIFY(hub->registry().source(MusicPlaylistPlayer::sourceId()) == NULL);
+    player->clear();
 }
 
 QTEST_MAIN(VCLiveMusic_Test)

@@ -37,6 +37,7 @@ VCLiveMusicPreset &VCLiveMusicPreset::operator=(const VCLiveMusicPreset &preset)
         m_name = preset.m_name;
         m_fixtures = preset.m_fixtures;
         m_settings = preset.m_settings;
+        m_concept = preset.m_concept;
         m_keySequence = preset.m_keySequence;
 
         if (preset.m_inputSource.isNull() == false)
@@ -153,6 +154,66 @@ bool VCLiveMusicPreset::loadXML(QXmlStreamReader &root)
                         sAttrs.value(KXMLQLCVCLiveMusicMaxFog).toString().toDouble(), 60.0);
             root.skipCurrentElement();
         }
+        else if (root.name() == KXMLQLCVCLiveMusicConcept)
+        {
+            const QXmlStreamAttributes c = root.attributes();
+            LiveMusicConceptSettings &cs = m_concept;
+            cs.engine = c.value("Engine").toString().compare("Classic", Qt::CaseInsensitive) == 0
+                    ? LiveMusicConceptSettings::EngineClassic : LiveMusicConceptSettings::EngineConcept;
+            if (c.hasAttribute("Venue"))
+            {
+                const int v = MusicMode::venueFromName(c.value("Venue").toString());
+                if (v >= 0)
+                    cs.venue = v;
+            }
+            if (c.hasAttribute("Genre"))
+            {
+                const QString g = c.value("Genre").toString();
+                cs.genreOverride = g.compare("AUTO", Qt::CaseInsensitive) == 0 ? -1 : MusicMode::genreFromText(g);
+            }
+            auto flag = [&c](const char *name, bool def)
+            {
+                return c.hasAttribute(QLatin1String(name)) ? c.value(QLatin1String(name)).toString() == KXMLQLCTrue : def;
+            };
+            cs.harmonic = flag("Harmonic", cs.harmonic);
+            cs.expertFlash = flag("ExpertFlash", cs.expertFlash);
+            cs.atmosphere = flag("Atmosphere", cs.atmosphere);
+            cs.fogEnabled = flag("Fog", cs.fogEnabled);
+            cs.localAudio = flag("LocalAudio", cs.localAudio);
+            cs.variety = flag("Variety", cs.variety);
+            cs.fullBlackout = flag("FullBlackout", cs.fullBlackout);
+            cs.customDj = flag("CustomDJ", cs.customDj);
+            if (c.hasAttribute("ExpertFlashHz"))
+                cs.expertFlashHz = qBound(3.0, c.value("ExpertFlashHz").toString().toDouble(), 10.0);
+            if (c.hasAttribute("EnergyBias"))
+                cs.energyBias = qBound(-2, c.value("EnergyBias").toString().toInt(), 2);
+            cs.paletteLock = c.value("Palette").toString();
+            if (c.hasAttribute("DJX"))
+                cs.djX = c.value("DJX").toString().toDouble();
+            if (c.hasAttribute("DJY"))
+                cs.djY = c.value("DJY").toString().toDouble();
+            if (c.hasAttribute("AudienceSign"))
+                cs.audienceSign = c.value("AudienceSign").toString().toDouble() < 0 ? -1.0 : 1.0;
+            if (c.hasAttribute("EyeLow"))
+                cs.eyeLow = c.value("EyeLow").toString().toDouble();
+            if (c.hasAttribute("EyeHigh"))
+                cs.eyeHigh = c.value("EyeHigh").toString().toDouble();
+            while (root.readNextStartElement())
+            {
+                if (root.name() == KXMLQLCVCLiveMusicConceptRole)
+                {
+                    const QXmlStreamAttributes r = root.attributes();
+                    const quint32 id = r.value("Fixture").toString().toUInt();
+                    const int role = r.hasAttribute("Role") ? MusicMode::roleFromName(r.value("Role").toString()) : -1;
+                    const int cls = r.hasAttribute("Class") ? MusicMode::fixtureClassFromName(r.value("Class").toString()) : 0;
+                    if (role >= 0)
+                        cs.roles.insert(id, role);
+                    if (cls > 0)
+                        cs.classes.insert(id, cls);
+                }
+                root.skipCurrentElement();
+            }
+        }
         else if (root.name() == KXMLQLCVCWidgetInput)
         {
             m_inputSource = VCWidget::getXMLInput(root);
@@ -232,6 +293,45 @@ bool VCLiveMusicPreset::saveXML(QXmlStreamWriter *doc) const
                         QString::number(m_settings.maxStrobeSeconds, 'f', 2));
     doc->writeAttribute(KXMLQLCVCLiveMusicMaxFog,
                         QString::number(m_settings.maxFogSeconds, 'f', 2));
+    doc->writeEndElement();
+
+    const LiveMusicConceptSettings &cs = m_concept;
+    doc->writeStartElement(KXMLQLCVCLiveMusicConcept);
+    doc->writeAttribute("Engine", cs.engine == LiveMusicConceptSettings::EngineClassic ? "Classic" : "Concept");
+    doc->writeAttribute("Venue", MusicMode::venueName(cs.venue));
+    doc->writeAttribute("Genre", cs.genreOverride < 0 ? QString("AUTO") : MusicMode::genreName(cs.genreOverride));
+    doc->writeAttribute("Harmonic", cs.harmonic ? KXMLQLCTrue : KXMLQLCFalse);
+    doc->writeAttribute("ExpertFlash", cs.expertFlash ? KXMLQLCTrue : KXMLQLCFalse);
+    doc->writeAttribute("ExpertFlashHz", QString::number(cs.expertFlashHz, 'f', 1));
+    doc->writeAttribute("Atmosphere", cs.atmosphere ? KXMLQLCTrue : KXMLQLCFalse);
+    doc->writeAttribute("Fog", cs.fogEnabled ? KXMLQLCTrue : KXMLQLCFalse);
+    doc->writeAttribute("LocalAudio", cs.localAudio ? KXMLQLCTrue : KXMLQLCFalse);
+    doc->writeAttribute("Variety", cs.variety ? KXMLQLCTrue : KXMLQLCFalse);
+    doc->writeAttribute("FullBlackout", cs.fullBlackout ? KXMLQLCTrue : KXMLQLCFalse);
+    doc->writeAttribute("EnergyBias", QString::number(cs.energyBias));
+    if (cs.paletteLock.isEmpty() == false)
+        doc->writeAttribute("Palette", cs.paletteLock);
+    doc->writeAttribute("CustomDJ", cs.customDj ? KXMLQLCTrue : KXMLQLCFalse);
+    doc->writeAttribute("DJX", QString::number(cs.djX, 'f', 3));
+    doc->writeAttribute("DJY", QString::number(cs.djY, 'f', 3));
+    doc->writeAttribute("AudienceSign", cs.audienceSign < 0 ? "-1" : "1");
+    doc->writeAttribute("EyeLow", QString::number(cs.eyeLow, 'f', 2));
+    doc->writeAttribute("EyeHigh", QString::number(cs.eyeHigh, 'f', 2));
+    QList<quint32> ids = cs.roles.keys();
+    for (quint32 id : cs.classes.keys())
+        if (ids.contains(id) == false)
+            ids << id;
+    std::sort(ids.begin(), ids.end());
+    for (quint32 id : ids)
+    {
+        doc->writeStartElement(KXMLQLCVCLiveMusicConceptRole);
+        doc->writeAttribute("Fixture", QString::number(id));
+        if (cs.roles.contains(id))
+            doc->writeAttribute("Role", MusicMode::roleName(cs.roles.value(id)));
+        if (cs.classes.contains(id))
+            doc->writeAttribute("Class", MusicMode::fixtureClassName(cs.classes.value(id)));
+        doc->writeEndElement();
+    }
     doc->writeEndElement();
 
     if (m_inputSource.isNull() == false && m_inputSource->isValid())
