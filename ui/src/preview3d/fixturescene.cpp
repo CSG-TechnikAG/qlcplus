@@ -387,8 +387,12 @@ void FixtureScene::rebuild()
     m_fixtures = out;
 
     // Re-arm live value tracking for the new fixture set.
-    for (Fixture *fx : m_liveFixtures)
-        disconnect(fx, nullptr, this, nullptr);
+    // Doc::replaceFixtures() deletes fixtures without announcing it.
+    for (const QPointer<Fixture> &fx : m_liveFixtures)
+    {
+        if (fx.isNull() == false)
+            disconnect(fx.data(), nullptr, this, nullptr);
+    }
     m_liveFixtures.clear();
     m_liveCache.clear();
     if (m_doc != NULL)

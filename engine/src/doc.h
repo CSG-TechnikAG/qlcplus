@@ -28,6 +28,7 @@
 #include <QFile>
 #include <QMap>
 
+#include "qlcengineapi.h"
 #include "qlcfixturedefcache.h"
 #include "qlcmodifierscache.h"
 #include "inputoutputmap.h"
@@ -52,7 +53,7 @@ class MonitorProperties;
 #define KXMLQLCEngine QStringLiteral("Engine")
 #define KXMLQLCStartupFunction QStringLiteral("Autostart")
 
-class Doc final : public QObject
+class QLC_ENGINE_API Doc final : public QObject
 {
     Q_OBJECT
     Q_DISABLE_COPY(Doc)

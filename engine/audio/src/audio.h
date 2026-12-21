@@ -24,6 +24,7 @@
 #include <QByteArray>
 #include <QVector>
 
+#include "qlcengineapi.h"
 #include "audiorenderer.h"
 #include "audiodecoder.h"
 #include "function.h"
@@ -34,7 +35,7 @@ class QXmlStreamReader;
  * @{
  */
 
-class Audio final : public Function
+class QLC_ENGINE_API Audio final : public Function
 {
     Q_OBJECT
     Q_DISABLE_COPY(Audio)
