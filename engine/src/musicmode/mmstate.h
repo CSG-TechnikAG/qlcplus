@@ -1,0 +1,305 @@
+/*
+  Q Light Controller Plus
+  mmstate.h
+
+  Music Mode: the Musical State Model (concept Section 6) and the state
+  builder that fuses all sources (Section 5.3, 17) into it: clock, section,
+  energy, events, character and mix state. Includes the T0/T1 inference of
+  sections from energy (Section 20.2) and a simple live beat tracker.
+
+  Licensed under the Apache License, Version 2.0
+*/
+
+#ifndef MMSTATE_H
+#define MMSTATE_H
+
+#include <QHash>
+#include <QList>
+#include <QString>
+#include <QVector>
+
+#include "mmsources.h"
+
+namespace MusicMode
+{
+
+struct StateEvent
+{
+    StateEvent() : type(EvBeat), confidence(1.0), strength(1.0), lateBeats(0.0),
+                   fromTimeline(false), fx(FxNone), amount(0.0), deck(0) { }
+    StateEvent(int t, double c, double s = 1.0)
+        : type(t), confidence(c), strength(s), lateBeats(0.0), fromTimeline(false),
+          fx(FxNone), amount(0.0), deck(0) { }
+    int type;
+    double confidence;
+    double strength;
+    double lateBeats;     //!< how late the event is relative to its real time
+    bool fromTimeline;    //!< planned from T2+ analysis (lookahead)
+    int fx;
+    double amount;
+    int deck;
+};
+
+struct DeckView
+{
+    DeckView() : weight(0), lowPresence(0), energy(0), tier(T1), positionSec(0),
+                 playing(false), section(SecUnknown) { }
+    DeckRef ref;
+    double weight;
+    double lowPresence;
+    double energy;
+    int tier;
+    double positionSec;
+    bool playing;
+    int section;
+    QString trackId;
+    QString title;
+};
+
+struct MusicalState
+{
+    MusicalState();
+
+    qint64 nowMs;
+    double dt;                  //!< seconds since the previous update
+
+    // --- general ---
+    bool playing;
+    bool silence;
+    bool sourcesLost;           //!< no data at all for > 2 s (fail-safe)
+    int tier;
+    QString trackId;
+    TrackInfo track;
+    bool trackChanged;
+    TrackAnalysis analysis;     //!< analysis of the lighting master track
+    double positionSec;
+    double durationSec;
+
+    // --- clock (6.1) ---
+    bool hasClock;
+    double clockConfidence;
+    double bpm;
+    double feelBpm;
+    double beatSec;
+    double beat;                //!< continuous beat counter (track grid)
+    int beatIndex;
+    double beatPhase;
+    int beatsPerBar;
+    int beatInBar;              //!< 1..beatsPerBar
+    int barIndex;
+    double barPhase;
+    int barInPhrase;            //!< 1..phraseLen
+    int phraseLen;
+    int phraseIndex;
+    bool isBeat;
+    bool isOffbeat;             //!< half beat edge
+    bool isDownbeat;
+    bool isPhraseStart;
+
+    // --- section (6.2) ---
+    int section;
+    int sectionOccurrence;
+    int isLastOccurrence;       //!< -1 unknown, 0, 1
+    double sectionProgress;     //!< -1 unknown
+    double barsToBoundary;      //!< -1 unknown
+    int nextSection;
+    double sectionConfidence;
+    double sectionStartBeat;
+    bool sectionChanged;
+    bool planned;               //!< section from a T2+ timeline
+    bool reducedDrive;          //!< T0/T1 E4 drive at reduced values
+    int buildPhase;             //!< 0 none, 1 gather (A), 2 intensify (B), 3 suck (C)
+    double buildProgress;       //!< -1 unknown
+    int buildEndsInDrop;        //!< -1 unknown, 0 fake build, 1 drop follows
+    double beatsToNextHit;      //!< -1 unknown: beats to the next DROP/CHORUS hit
+    int nextHitType;
+    bool inCut;
+    double fillStartBeat;       //!< -1 none: fill of the current phrase
+
+    // --- energy (6.3) ---
+    double energy;
+    double energyFast;
+    double energyTrend;
+    int energyBand;             //!< 0..5 (with hysteresis)
+    double lowPresence;
+    double brightness;
+    double density;
+    double vocalPresence;
+    double bassEnvelope;
+
+    // --- events (6.4), this frame ---
+    QList<StateEvent> events;
+
+    // --- character (6.5) ---
+    double arousal;
+    double valence;
+    double aggressiveness;
+    int mode;
+    QString key;
+    int genre;
+    double genreConfidence;
+    bool metal;
+    bool halfTime;
+    int rbBank;
+
+    // --- mix (6.6) ---
+    QList<DeckView> decks;
+    DeckRef lightingMaster;
+    DeckRef rhythmMaster;
+    int transitionState;
+    double transitionProgress;
+    DeckRef outgoing;
+    QString outgoingTrackId;
+    bool masterSwitched;
+
+    // --- DJ FX (17.6) ---
+    double hpf;                 //!< 0..1 amount
+    double lpf;
+    bool echo;
+    bool loopRoll;
+    double loopBeats;
+    bool brake;
+    bool eqLowKill;
+    bool reverb;
+    bool scratching;
+    bool loopActive;
+
+    Annotations annotations;
+
+    bool hasEvent(int type) const;
+    const StateEvent *event(int type) const;
+};
+
+/** Thresholds E0..E5 (Section 10). */
+int energyToBand(double energy);
+
+/** Live beat tracker for T0 (no player clock). */
+class LiveBeatTracker
+{
+public:
+    LiveBeatTracker();
+    void reset();
+    /** Feed one frame; `onset` > 0 marks a kick/onset with that strength. */
+    void update(qint64 nowMs, double onset, double externalBpm, double externalPhase);
+    double bpm() const { return m_bpm; }
+    double confidence() const { return m_confidence; }
+    /** Continuous beat counter (free running between onsets). */
+    double beatAt(qint64 nowMs) const;
+
+private:
+    QList<qint64> m_onsets;
+    double m_bpm;
+    double m_confidence;
+    qint64 m_anchorMs;      //!< time of beat `m_anchorBeat`
+    double m_anchorBeat;
+    double m_prevOnset;
+    qint64 m_lastOnsetMs;
+};
+
+class StateBuilder
+{
+public:
+    StateBuilder();
+
+    void reset();
+
+    /** Build the state for `nowMs`. `events` are the live events received
+     *  since the previous call (from the registry/hub). `localFeatures` is the
+     *  QLC+ audio input (invalid if not used); registry live features win. */
+    const MusicalState &update(const SourceRegistry &registry, qint64 nowMs,
+                               const QList<LiveEvent> &events,
+                               const LiveFeatures &localFeatures);
+
+    const MusicalState &state() const { return m_state; }
+
+    /** Operator: force a DROP_HIT on the next downbeat (ARM_DROP). */
+    void armDrop() { m_armDrop = true; }
+    /** Operator: run a BUILD for `bars` ending on a bar boundary (FORCE_BUILD). */
+    void forceBuild(int bars);
+    void cancelForced();
+    bool forcedBuildActive() const { return m_forceBuildEndBeat > 0; }
+
+private:
+    struct DeckCalc
+    {
+        DeckCalc() : state(NULL), weight(0), lowPresence(0), energy(0), position(0),
+                     hasAnalysis(false) { }
+        DeckRef ref;
+        const DeckState *state;
+        TrackInfo info;
+        double weight;
+        double lowPresence;
+        double energy;
+        double position;
+        bool hasAnalysis;
+        TrackAnalysis analysis;
+    };
+
+    void computeDecks(const SourceRegistry &registry, qint64 nowMs, QList<DeckCalc> &decks);
+    void chooseMasters(QList<DeckCalc> &decks, qint64 nowMs);
+    void computeClock(const DeckCalc *master, const LiveFeatures &live, qint64 nowMs);
+    void computeEnergy(const QList<DeckCalc> &decks, const DeckCalc *master,
+                       const LiveFeatures &live, double liveNorm);
+    void computeSectionPlanned(const DeckCalc &master);
+    void computeSectionInferred();
+    void computeEvents(const QList<DeckCalc> &decks, const DeckCalc *master,
+                       const DeckCalc *rhythm, const LiveFeatures &live,
+                       double liveNorm, const QList<LiveEvent> &events);
+    void computeCharacter(const DeckCalc *master);
+    void applyForced();
+    void addEvent(const StateEvent &e);
+    double liveNormalise(double rms);
+
+    MusicalState m_state;
+    LiveBeatTracker m_tracker;
+
+    QString m_masterKey;
+    QString m_pendingMasterKey;
+    double m_pendingSinceBeat;
+    QString m_rhythmKey;
+    qint64 m_lastUpdateMs;
+    qint64 m_lastDataMs;
+    double m_prevBeat;
+    int m_prevSection;
+    QString m_prevTrackId;
+    QHash<QString, double> m_prevPositions;
+
+    // energy
+    double m_liveMaxDb;
+    QVector<double> m_energyHistory;   //!< one sample per beat
+    QVector<double> m_lowHistory;
+    double m_bandCandidateSince;
+    int m_bandCandidate;
+    double m_prevRawEnergy;
+    double m_silentSinceMs;
+    double m_slowEnergy;
+    int m_onsetCount;
+
+    // T0/T1 inference
+    int m_inferCandidate;
+    double m_inferCandidateSinceBeat;
+    double m_trackStartBeat;
+    int m_peakCount;
+    int m_inferredSection;
+    bool m_dropPending;
+    double m_lowAbsentSinceBeat;
+
+    // cuts / onsets
+    bool m_liveInCut;
+    double m_cutSinceMs;
+    double m_prevKick;
+    double m_prevSnare;
+    double m_prevHat;
+    bool m_vocalOn;
+
+    // operator
+    bool m_armDrop;
+    double m_forceBuildStartBeat;
+    double m_forceBuildEndBeat;
+
+    qint64 m_genreChangeMs;
+};
+
+} // namespace MusicMode
+
+#endif // MMSTATE_H

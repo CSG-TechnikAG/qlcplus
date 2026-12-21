@@ -36,6 +36,11 @@
 #include "fixture.h"
 #include "doc.h"
 #include "vclivemusic.h"
+#include "musicdataserver.h"
+#include "musicplaylistplayer.h"
+#include "musicplaylistdialog.h"
+#include "mmprofiles.h"
+#include "mmtypes.h"
 
 #define KColumnName  0
 #define KColumnRole  1
@@ -272,8 +277,24 @@ void VCLiveMusicProperties::buildUi()
     fixtureForm->addRow(tr("Movement range"), m_fixtureMovement);
     fixtureForm->addRow(QString(), m_invertPan);
     fixtureForm->addRow(QString(), m_invertTilt);
+    m_fixtureRoleCombo = new QComboBox(fixtureLimits);
+    m_fixtureRoleCombo->addItem(tr("Auto (from fixture type and position)"), int(MusicMode::RoleAuto));
+    for (int r = 0; r < MusicMode::RoleCount; r++)
+        m_fixtureRoleCombo->addItem(MusicMode::roleName(r), r);
+    m_fixtureClassCombo = new QComboBox(fixtureLimits);
+    m_fixtureClassCombo->addItem(tr("Auto (from the fixture definition)"), -1);
+    for (int c = 1; c < MusicMode::ClassCount; c++)
+        m_fixtureClassCombo->addItem(MusicMode::fixtureClassName(c), c);
+    fixtureForm->addRow(tr("Music Mode role"), m_fixtureRoleCombo);
+    fixtureForm->addRow(tr("Music Mode class"), m_fixtureClassCombo);
+    connect(m_fixtureRoleCombo, QOverload<int>::of(&QComboBox::currentIndexChanged),
+            this, &VCLiveMusicProperties::slotFixtureControlsChanged);
+    connect(m_fixtureClassCombo, QOverload<int>::of(&QComboBox::currentIndexChanged),
+            this, &VCLiveMusicProperties::slotFixtureControlsChanged);
     fixtureLayout->addWidget(fixtureLimits);
     m_tabs->addTab(fixtureTab, tr("Fixtures && channels"));
+    m_tabs->insertTab(0, buildConceptTab(), tr("Music Mode"));
+    m_tabs->setCurrentIndex(0);
 
     // --------------------------------------------------------------- input
     QWidget *inputTab = new QWidget(m_tabs);
@@ -465,6 +486,7 @@ void VCLiveMusicProperties::loadPresetEditor()
 
     m_presetInput->setInputSource(preset->m_inputSource);
     m_presetInput->setKeySequence(preset->m_keySequence);
+    loadConcept(preset);
     m_updating = false;
 
     updateColorButtons();
@@ -499,6 +521,7 @@ void VCLiveMusicProperties::savePresetEditor()
     preset->m_settings.maxFogSeconds = m_maxFogSpin->value();
     preset->m_inputSource = m_presetInput->inputSource();
     preset->m_keySequence = m_presetInput->keySequence();
+    saveConcept(preset);
 
     saveFixtureTree();
 }
@@ -801,6 +824,16 @@ void VCLiveMusicProperties::updateFixtureControls()
     m_fixtureMovement->setEnabled(config != NULL);
     m_invertPan->setEnabled(config != NULL);
     m_invertTilt->setEnabled(config != NULL);
+    m_fixtureRoleCombo->setEnabled(config != NULL);
+    m_fixtureClassCombo->setEnabled(config != NULL);
+    if (config != NULL && currentPreset() != NULL)
+    {
+        const LiveMusicConceptSettings &cs = currentPreset()->m_concept;
+        const int role = cs.roles.value(config->fixtureId, MusicMode::RoleAuto);
+        const int cls = cs.classes.value(config->fixtureId, -1);
+        m_fixtureRoleCombo->setCurrentIndex(qMax(0, m_fixtureRoleCombo->findData(role)));
+        m_fixtureClassCombo->setCurrentIndex(qMax(0, m_fixtureClassCombo->findData(cls)));
+    }
     if (config != NULL)
     {
         m_fixtureIntensity->setValue(config->intensityLimit);
@@ -822,6 +855,18 @@ void VCLiveMusicProperties::slotFixtureControlsChanged()
     config->movementRange = m_fixtureMovement->value();
     config->invertPan = m_invertPan->isChecked();
     config->invertTilt = m_invertTilt->isChecked();
+
+    LiveMusicConceptSettings &cs = currentPreset()->m_concept;
+    const int role = m_fixtureRoleCombo->currentData().toInt();
+    const int cls = m_fixtureClassCombo->currentData().toInt();
+    if (role >= 0)
+        cs.roles.insert(config->fixtureId, role);
+    else
+        cs.roles.remove(config->fixtureId);
+    if (cls > 0)
+        cs.classes.insert(config->fixtureId, cls);
+    else
+        cs.classes.remove(config->fixtureId);
 }
 
 void VCLiveMusicProperties::slotSelectShowChannels()
@@ -886,6 +931,16 @@ void VCLiveMusicProperties::accept()
 {
     savePresetEditor();
 
+    MusicDataServer *server = MusicDataServer::instance();
+    if (m_serverEnabled->isChecked() != server->enabled()
+            || m_serverBind->text().trimmed() != server->bindAddress()
+            || quint16(m_serverPort->value()) != server->port()
+            || m_serverToken->text().trimmed() != server->token())
+    {
+        server->configure(m_serverEnabled->isChecked(), m_serverBind->text().trimmed(),
+                          quint16(m_serverPort->value()), m_serverToken->text().trimmed());
+    }
+
     m_widget->resetPresets();
     for (VCLiveMusicPreset *preset : m_presets)
         m_widget->addPreset(*preset);
@@ -896,4 +951,247 @@ void VCLiveMusicProperties::accept()
     m_widget->setEnableKeySequence(m_enableInput->keySequence());
 
     QDialog::accept();
+}
+
+/*********************************************************************
+ * Music Mode concept engine
+ *********************************************************************/
+
+QWidget *VCLiveMusicProperties::buildConceptTab()
+{
+    QWidget *tab = new QWidget(m_tabs);
+    QVBoxLayout *layout = new QVBoxLayout(tab);
+
+    QLabel *note = new QLabel(tr("The Music Mode engine follows the lighting concept: it reads the "
+                                 "song structure, energy and live events from the connected music "
+                                 "data sources and builds the show from fixture roles and their "
+                                 "positions in the 3D view. Energy, intensity and movement range "
+                                 "from the \"Live show\" tab are used as excitement, grand master "
+                                 "and movement size."), tab);
+    note->setWordWrap(true);
+    layout->addWidget(note);
+
+    QGroupBox *showBox = new QGroupBox(tr("Show"), tab);
+    QFormLayout *form = new QFormLayout(showBox);
+    m_engineCombo = new QComboBox(showBox);
+    m_engineCombo->addItem(tr("Music Mode (concept engine)"), int(LiveMusicConceptSettings::EngineConcept));
+    m_engineCombo->addItem(tr("Classic"), int(LiveMusicConceptSettings::EngineClassic));
+    form->addRow(tr("Engine"), m_engineCombo);
+
+    m_venueCombo = new QComboBox(showBox);
+    m_venueCombo->addItem(tr("Home (gentle, no blinders, no fog)"), int(MusicMode::VenueHome));
+    m_venueCombo->addItem(tr("Event / wedding (moderate)"), int(MusicMode::VenueEvent));
+    m_venueCombo->addItem(tr("Club (full dynamics)"), int(MusicMode::VenueClub));
+    m_venueCombo->addItem(tr("Stage (maximum)"), int(MusicMode::VenueStage));
+    form->addRow(tr("Venue profile"), m_venueCombo);
+
+    m_genreCombo = new QComboBox(showBox);
+    m_genreCombo->addItem(tr("Auto (from track data)"), -1);
+    for (int g = 0; g < MusicMode::GenreCount; g++)
+        m_genreCombo->addItem(MusicMode::genreName(g), g);
+    form->addRow(tr("Genre"), m_genreCombo);
+
+    m_paletteCombo = new QComboBox(showBox);
+    m_paletteCombo->addItem(tr("Auto (mood, genre, key)"), QString());
+    for (const MusicMode::Palette &pal : MusicMode::paletteLibrary())
+        m_paletteCombo->addItem(pal.id, pal.id);
+    form->addRow(tr("Palette"), m_paletteCombo);
+
+    m_harmonicCheck = new QCheckBox(tr("Harmonic colours from the musical key"), showBox);
+    form->addRow(QString(), m_harmonicCheck);
+    m_energyBiasSpin = new QSpinBox(showBox);
+    m_energyBiasSpin->setRange(-2, 2);
+    m_energyBiasSpin->setToolTip(tr("Shifts the energy band up or down"));
+    form->addRow(tr("Energy bias"), m_energyBiasSpin);
+    m_varietyCheck = new QCheckBox(tr("Different variations on every play"), showBox);
+    form->addRow(QString(), m_varietyCheck);
+    m_localAudioCheck = new QCheckBox(tr("Use the QLC+ audio input when no music data is available"), showBox);
+    form->addRow(QString(), m_localAudioCheck);
+    layout->addWidget(showBox);
+
+    QGroupBox *safetyBox = new QGroupBox(tr("Effects && safety"), tab);
+    QFormLayout *sform = new QFormLayout(safetyBox);
+    m_atmosphereCheck = new QCheckBox(tr("Haze / fog available (beam looks)"), safetyBox);
+    sform->addRow(QString(), m_atmosphereCheck);
+    m_fogCheck = new QCheckBox(tr("Allow fog bursts outside club/stage profiles"), safetyBox);
+    sform->addRow(QString(), m_fogCheck);
+    m_fullBlackoutCheck = new QCheckBox(tr("Blackout also switches off the ambient floor"), safetyBox);
+    sform->addRow(QString(), m_fullBlackoutCheck);
+    QHBoxLayout *flashRow = new QHBoxLayout();
+    m_expertFlashCheck = new QCheckBox(tr("Expert flash rate (club/stage only)"), safetyBox);
+    m_expertFlashSpin = new QDoubleSpinBox(safetyBox);
+    m_expertFlashSpin->setRange(3.0, 10.0);
+    m_expertFlashSpin->setSingleStep(0.5);
+    m_expertFlashSpin->setSuffix(" Hz");
+    flashRow->addWidget(m_expertFlashCheck);
+    flashRow->addWidget(m_expertFlashSpin);
+    flashRow->addStretch(1);
+    sform->addRow(tr("Flash cap"), flashRow);
+    QLabel *flashNote = new QLabel(tr("Large-area flashes are limited to 3 Hz (red always 3 Hz)."), safetyBox);
+    flashNote->setWordWrap(true);
+    sform->addRow(QString(), flashNote);
+    layout->addWidget(safetyBox);
+
+    QGroupBox *roomBox = new QGroupBox(tr("Room"), tab);
+    QFormLayout *rform = new QFormLayout(roomBox);
+    QHBoxLayout *djRow = new QHBoxLayout();
+    m_customDjCheck = new QCheckBox(tr("Custom"), roomBox);
+    m_djXSpin = new QDoubleSpinBox(roomBox);
+    m_djYSpin = new QDoubleSpinBox(roomBox);
+    for (QDoubleSpinBox *sp : { m_djXSpin, m_djYSpin })
+    {
+        sp->setRange(-100.0, 100.0);
+        sp->setDecimals(2);
+        sp->setSingleStep(0.1);
+        sp->setSuffix(" m");
+    }
+    djRow->addWidget(m_customDjCheck);
+    djRow->addWidget(new QLabel("X", roomBox));
+    djRow->addWidget(m_djXSpin);
+    djRow->addWidget(new QLabel("Y", roomBox));
+    djRow->addWidget(m_djYSpin);
+    djRow->addStretch(1);
+    rform->addRow(tr("DJ booth (front edge)"), djRow);
+    QLabel *djNote = new QLabel(tr("Default: centre of the stage front edge (Stage Geometry coordinates)."), roomBox);
+    djNote->setWordWrap(true);
+    rform->addRow(QString(), djNote);
+    m_audienceCombo = new QComboBox(roomBox);
+    m_audienceCombo->addItem(tr("In front of the stage (+Y)"), 1);
+    m_audienceCombo->addItem(tr("Behind the stage origin (-Y)"), -1);
+    rform->addRow(tr("Audience"), m_audienceCombo);
+    QHBoxLayout *eyeRow = new QHBoxLayout();
+    m_eyeLowSpin = new QDoubleSpinBox(roomBox);
+    m_eyeHighSpin = new QDoubleSpinBox(roomBox);
+    for (QDoubleSpinBox *sp : { m_eyeLowSpin, m_eyeHighSpin })
+    {
+        sp->setRange(0.5, 3.0);
+        sp->setDecimals(2);
+        sp->setSingleStep(0.05);
+        sp->setSuffix(" m");
+    }
+    eyeRow->addWidget(m_eyeLowSpin);
+    eyeRow->addWidget(new QLabel("-", roomBox));
+    eyeRow->addWidget(m_eyeHighSpin);
+    eyeRow->addStretch(1);
+    rform->addRow(tr("Eye level band (no narrow beams)"), eyeRow);
+    layout->addWidget(roomBox);
+
+    MusicDataServer *server = MusicDataServer::instance();
+    QGroupBox *serverBox = new QGroupBox(tr("Music Data API (all Live Music widgets)"), tab);
+    QFormLayout *svForm = new QFormLayout(serverBox);
+    m_serverEnabled = new QCheckBox(tr("Accept music data from DJ software, SongRequest and other sources"), serverBox);
+    m_serverEnabled->setChecked(server->enabled());
+    svForm->addRow(QString(), m_serverEnabled);
+    m_serverBind = new QLineEdit(server->bindAddress(), serverBox);
+    m_serverBind->setToolTip(tr("127.0.0.1 = this computer only, 0.0.0.0 = whole network (set a token!)"));
+    svForm->addRow(tr("Bind address"), m_serverBind);
+    m_serverPort = new QSpinBox(serverBox);
+    m_serverPort->setRange(1, 65535);
+    m_serverPort->setValue(server->port());
+    svForm->addRow(tr("Port"), m_serverPort);
+    m_serverToken = new QLineEdit(server->token(), serverBox);
+    m_serverToken->setEchoMode(QLineEdit::PasswordEchoOnEdit);
+    m_serverToken->setPlaceholderText(tr("empty = no authentication"));
+    svForm->addRow(tr("Token"), m_serverToken);
+    m_serverStatus = new QLabel(serverBox);
+    m_serverStatus->setWordWrap(true);
+    QStringList srcNames;
+    for (const MusicMode::SourceInfo &si : server->registry().sources())
+        srcNames << QString("%1 (%2)").arg(si.name, si.kind);
+    m_serverStatus->setText(server->isListening()
+            ? tr("Listening on %1:%2 - ws://…/api/music/v1/ws - %3 client(s). Sources: %4")
+              .arg(server->bindAddress()).arg(server->port()).arg(server->clientCount())
+              .arg(srcNames.isEmpty() ? tr("none") : srcNames.join(", "))
+            : tr("Not listening. %1").arg(server->errorString()));
+    svForm->addRow(tr("Status"), m_serverStatus);
+    layout->addWidget(serverBox);
+
+    QGroupBox *playlistBox = new QGroupBox(tr("Planned show"), tab);
+    QHBoxLayout *plRow = new QHBoxLayout(playlistBox);
+    QLabel *plInfo = new QLabel(tr("Play fully analysed songs exported by Stem Mixer (.smpkg) from a playlist. "
+                                   "Imported songs are also recognised when DJ software plays them."), playlistBox);
+    plInfo->setWordWrap(true);
+    plRow->addWidget(plInfo, 1);
+    QPushButton *plButton = new QPushButton(tr("Playlist (%1 songs)...")
+                                            .arg(MusicPlaylistPlayer::instance()->count()), playlistBox);
+    connect(plButton, &QPushButton::clicked, this, [this]() { MusicPlaylistDialog::showPlaylist(this); });
+    plRow->addWidget(plButton);
+    layout->addWidget(playlistBox);
+    layout->addStretch(1);
+
+    for (QComboBox *c : { m_engineCombo, m_venueCombo, m_genreCombo, m_paletteCombo, m_audienceCombo })
+        connect(c, QOverload<int>::of(&QComboBox::currentIndexChanged), this, &VCLiveMusicProperties::slotConceptChanged);
+    for (QCheckBox *c : { m_harmonicCheck, m_atmosphereCheck, m_fogCheck, m_localAudioCheck, m_varietyCheck,
+                          m_fullBlackoutCheck, m_expertFlashCheck, m_customDjCheck })
+        connect(c, &QCheckBox::toggled, this, &VCLiveMusicProperties::slotConceptChanged);
+    for (QDoubleSpinBox *sp : { m_expertFlashSpin, m_djXSpin, m_djYSpin, m_eyeLowSpin, m_eyeHighSpin })
+        connect(sp, QOverload<double>::of(&QDoubleSpinBox::valueChanged), this, &VCLiveMusicProperties::slotConceptChanged);
+    connect(m_energyBiasSpin, QOverload<int>::of(&QSpinBox::valueChanged), this, &VCLiveMusicProperties::slotConceptChanged);
+
+    return tab;
+}
+
+void VCLiveMusicProperties::loadConcept(const VCLiveMusicPreset *preset)
+{
+    const LiveMusicConceptSettings &cs = preset->m_concept;
+    m_engineCombo->setCurrentIndex(qMax(0, m_engineCombo->findData(cs.engine)));
+    m_venueCombo->setCurrentIndex(qMax(0, m_venueCombo->findData(cs.venue)));
+    m_genreCombo->setCurrentIndex(qMax(0, m_genreCombo->findData(cs.genreOverride)));
+    m_paletteCombo->setCurrentIndex(qMax(0, m_paletteCombo->findData(cs.paletteLock.toUpper())));
+    m_harmonicCheck->setChecked(cs.harmonic);
+    m_energyBiasSpin->setValue(cs.energyBias);
+    m_varietyCheck->setChecked(cs.variety);
+    m_localAudioCheck->setChecked(cs.localAudio);
+    m_atmosphereCheck->setChecked(cs.atmosphere);
+    m_fogCheck->setChecked(cs.fogEnabled);
+    m_fullBlackoutCheck->setChecked(cs.fullBlackout);
+    m_expertFlashCheck->setChecked(cs.expertFlash);
+    m_expertFlashSpin->setValue(cs.expertFlashHz);
+    m_customDjCheck->setChecked(cs.customDj);
+    m_djXSpin->setValue(cs.djX);
+    m_djYSpin->setValue(cs.djY);
+    m_audienceCombo->setCurrentIndex(cs.audienceSign < 0 ? 1 : 0);
+    m_eyeLowSpin->setValue(cs.eyeLow);
+    m_eyeHighSpin->setValue(cs.eyeHigh);
+    slotConceptChanged();
+}
+
+void VCLiveMusicProperties::saveConcept(VCLiveMusicPreset *preset)
+{
+    LiveMusicConceptSettings &cs = preset->m_concept;
+    cs.engine = m_engineCombo->currentData().toInt();
+    cs.venue = m_venueCombo->currentData().toInt();
+    cs.genreOverride = m_genreCombo->currentData().toInt();
+    cs.paletteLock = m_paletteCombo->currentData().toString();
+    cs.harmonic = m_harmonicCheck->isChecked();
+    cs.energyBias = m_energyBiasSpin->value();
+    cs.variety = m_varietyCheck->isChecked();
+    cs.localAudio = m_localAudioCheck->isChecked();
+    cs.atmosphere = m_atmosphereCheck->isChecked();
+    cs.fogEnabled = m_fogCheck->isChecked();
+    cs.fullBlackout = m_fullBlackoutCheck->isChecked();
+    cs.expertFlash = m_expertFlashCheck->isChecked();
+    cs.expertFlashHz = m_expertFlashSpin->value();
+    cs.customDj = m_customDjCheck->isChecked();
+    cs.djX = m_djXSpin->value();
+    cs.djY = m_djYSpin->value();
+    cs.audienceSign = m_audienceCombo->currentData().toInt() < 0 ? -1.0 : 1.0;
+    cs.eyeLow = qMin(m_eyeLowSpin->value(), m_eyeHighSpin->value());
+    cs.eyeHigh = qMax(m_eyeLowSpin->value(), m_eyeHighSpin->value());
+}
+
+void VCLiveMusicProperties::slotConceptChanged()
+{
+    const bool conceptOn = m_engineCombo->currentData().toInt() == LiveMusicConceptSettings::EngineConcept;
+    for (QWidget *w : std::initializer_list<QWidget *>{ m_venueCombo, m_genreCombo, m_paletteCombo,
+                         m_harmonicCheck, m_energyBiasSpin, m_varietyCheck, m_localAudioCheck,
+                         m_atmosphereCheck, m_fogCheck, m_fullBlackoutCheck, m_expertFlashCheck,
+                         m_customDjCheck, m_audienceCombo, m_eyeLowSpin, m_eyeHighSpin })
+        w->setEnabled(conceptOn);
+    const int venue = m_venueCombo->currentData().toInt();
+    const bool expertAllowed = venue == MusicMode::VenueClub || venue == MusicMode::VenueStage;
+    m_expertFlashCheck->setEnabled(conceptOn && expertAllowed);
+    m_expertFlashSpin->setEnabled(conceptOn && expertAllowed && m_expertFlashCheck->isChecked());
+    m_djXSpin->setEnabled(conceptOn && m_customDjCheck->isChecked());
+    m_djYSpin->setEnabled(conceptOn && m_customDjCheck->isChecked());
 }

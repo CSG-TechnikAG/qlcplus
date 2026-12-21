@@ -37,6 +37,12 @@ class VCLiveMusicProperties;
 class AppSwitch;
 class ThumbnailWidget;
 class QImage;
+class QJsonValue;
+
+namespace MusicMode
+{
+class MusicModeEngine;
+}
 
 /** @addtogroup ui_vc_widgets
  * @{
@@ -90,6 +96,12 @@ public:
     void setCurrentPresetIndex(int index);
     int currentPresetIndex() const;
     VCLiveMusicPreset *currentPreset() const;
+
+    /** True when the current preset runs the Music Mode concept engine. */
+    bool conceptMode() const;
+    MusicMode::MusicModeEngine *conceptEngine() const { return m_concept; }
+    /** Operator control for the concept engine (blackout, strobe, ...). */
+    void conceptControl(const QString &action, const QJsonValue &value);
 
 private:
     void rebuildPresetWidgets();
@@ -160,6 +172,15 @@ private:
     void refreshStageCalibration();
     void updatePlaybackControls();
 
+    // Music Mode concept engine
+    void applyConceptPreset();
+    void refreshConceptLayout();
+    void renderConcept(bool output);
+    void updateConceptUI();
+    void updateLocalAudio();
+    void buildOperatorBar();
+    void updateOperatorBar();
+
     static int s_widgetCount;
 
     SongRequestClient *m_client;
@@ -179,6 +200,11 @@ private:
     double m_lastVolumeBeforeMute;
     int m_pendingVolume;
     QTimer *m_volumeDebounce;
+
+    MusicMode::MusicModeEngine *m_concept;
+    int m_consumer;
+    bool m_localAudio;
+    bool m_conceptLayoutDirty;
 
     /*********************************************************************
      * Widgets
@@ -200,6 +226,8 @@ private:
     QProgressBar *m_progressBar;
     QWidget *m_presetContainer;
     FlowLayout *m_presetLayout;
+    QWidget *m_operatorBar;
+    QHash<QString, QToolButton *> m_operatorButtons;
 
     /*********************************************************************
      * Painting

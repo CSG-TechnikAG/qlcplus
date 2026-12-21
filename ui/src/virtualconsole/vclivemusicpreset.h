@@ -10,6 +10,7 @@
 #ifndef VCLIVEMUSICPRESET_H
 #define VCLIVEMUSICPRESET_H
 
+#include <QHash>
 #include <QKeySequence>
 #include <QList>
 #include <QSharedPointer>
@@ -17,6 +18,7 @@
 
 #include "qlcinputsource.h"
 #include "livemusicengine.h"
+#include "mmtypes.h"
 
 class QXmlStreamReader;
 class QXmlStreamWriter;
@@ -55,6 +57,41 @@ class QXmlStreamWriter;
 #define KXMLQLCVCLiveMusicSecondaryColor  QStringLiteral("SecondaryColor")
 #define KXMLQLCVCLiveMusicMaxStrobe       QStringLiteral("MaxStrobeSeconds")
 #define KXMLQLCVCLiveMusicMaxFog          QStringLiteral("MaxFogSeconds")
+#define KXMLQLCVCLiveMusicConcept         QStringLiteral("Concept")
+#define KXMLQLCVCLiveMusicConceptRole     QStringLiteral("Role")
+
+/** Settings of the Music Mode concept engine (per preset). */
+struct LiveMusicConceptSettings
+{
+    enum EngineMode { EngineConcept = 0, EngineClassic = 1 };
+
+    LiveMusicConceptSettings()
+        : engine(EngineConcept), venue(MusicMode::VenueClub), genreOverride(-1)
+        , harmonic(false), expertFlash(false), expertFlashHz(3.0), atmosphere(true)
+        , fogEnabled(false), localAudio(true), variety(false), fullBlackout(false)
+        , energyBias(0), customDj(false), djX(0), djY(0)
+        , audienceSign(1.0), eyeLow(1.2), eyeHigh(2.0) { }
+
+    int engine;
+    int venue;
+    int genreOverride;      //!< MusicMode::Genre or -1 = auto
+    bool harmonic;          //!< palette from the musical key (9.2.3)
+    bool expertFlash;       //!< flash cap above 3 Hz (CLUB/STAGE only)
+    double expertFlashHz;
+    bool atmosphere;        //!< haze/fog present: beam looks allowed
+    bool fogEnabled;        //!< fog bursts also outside CLUB/STAGE
+    bool localAudio;        //!< use the QLC+ audio input as T0 source
+    bool variety;           //!< non-deterministic variation per play
+    bool fullBlackout;      //!< blackout without the ambient floor
+    int energyBias;         //!< -2..+2
+    QString paletteLock;    //!< palette id or empty
+    bool customDj;          //!< DJ booth position given explicitly
+    double djX, djY;        //!< world metres (Stage Geometry)
+    double audienceSign;    //!< +1 audience at +y, -1 at -y
+    double eyeLow, eyeHigh;
+    QHash<quint32, int> roles;      //!< fixture -> MusicMode::Role (absent = auto)
+    QHash<quint32, int> classes;    //!< fixture -> MusicMode::FixtureClass (absent = auto)
+};
 
 class VCLiveMusicPreset final
 {
@@ -78,6 +115,7 @@ public:
     QString m_name;
     QList<LiveMusic::FixtureConfig> m_fixtures;
     LiveMusic::ShowSettings m_settings;
+    LiveMusicConceptSettings m_concept;
     QSharedPointer<QLCInputSource> m_inputSource;
     QKeySequence m_keySequence;
 };

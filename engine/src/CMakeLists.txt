@@ -37,6 +37,17 @@ add_library(${module_name} SHARED
     ioplugincache.cpp ioplugincache.h
     keypadparser.cpp keypadparser.h
     livemusicengine.cpp livemusicengine.h
+    musicmode/mmtypes.cpp musicmode/mmtypes.h
+    musicmode/mmsources.cpp musicmode/mmsources.h
+    musicmode/mmlegacy.cpp musicmode/mmlegacy.h
+    musicmode/mmstate.cpp musicmode/mmstate.h
+    musicmode/mmrig.cpp musicmode/mmrig.h
+    musicmode/mmprofiles.cpp musicmode/mmprofiles.h
+    musicmode/mmdirector.cpp musicmode/mmdirector.h
+    musicmode/mmrender.cpp musicmode/mmrender.h
+    musicmode/musicmodeengine.cpp musicmode/musicmodeengine.h
+    musicmode/mmzip.cpp musicmode/mmzip.h
+    musicmode/mmpackage.cpp musicmode/mmpackage.h
     mastertimer.cpp mastertimer.h
     monitorproperties.cpp monitorproperties.h
     outputpatch.cpp outputpatch.h
@@ -79,6 +90,8 @@ add_library(${module_name} SHARED
 target_include_directories(${module_name} PUBLIC
     ../../plugins/interfaces
     ../audio/src
+    ${CMAKE_CURRENT_SOURCE_DIR}
+    ${CMAKE_CURRENT_SOURCE_DIR}/musicmode
 )
 
 target_link_libraries(${module_name} PUBLIC
