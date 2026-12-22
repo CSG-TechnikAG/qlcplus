@@ -1,0 +1,625 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE Workspace>
+<Workspace xmlns="http://www.qlcplus.org/Workspace" CurrentWindow="VirtualConsole">
+ <Creator>
+  <Name>Q Light Controller ++</Name>
+  <Version>4.20 GIT</Version>
+  <Author>Technik AG</Author>
+ </Creator>
+ <Engine>
+  <InputOutputMap>
+   <BeatGenerator BeatType="Disabled" BPM="0"/>
+   <NetworkServer Type="Native" AutoStart="False" Name="" Password=""/>
+   <Universe Name="Universe 1" ID="0"/>
+   <Universe Name="Universe 2" ID="1"/>
+   <Universe Name="Universe 3" ID="2"/>
+   <Universe Name="Universe 4" ID="3"/>
+  </InputOutputMap>
+  <Fixture>
+   <Manufacturer>Generic</Manufacturer>
+   <Model>Generic</Model>
+   <Mode>4 Channel</Mode>
+   <ID>2</ID>
+   <Name>LED Derby 17 (4)</Name>
+   <Universe>0</Universe>
+   <Address>108</Address>
+   <Channels>4</Channels>
+  </Fixture>
+  <Fixture>
+   <Manufacturer>Lucifer Lighting (depreached)</Manufacturer>
+   <Model>ra-ii-eva-rack-6x23kva</Model>
+   <Mode>6-Channel (default)</Mode>
+   <ID>26</ID>
+   <Name>Dimmer Box 2 (6)</Name>
+   <Universe>0</Universe>
+   <Address>172</Address>
+   <Channels>6</Channels>
+  </Fixture>
+  <Fixture>
+   <Manufacturer>Eurolite</Manufacturer>
+   <Model>LED CLS-18 QCL RGB 18x8W</Model>
+   <Mode>15-Channel Mode (default)</Mode>
+   <ID>32</ID>
+   <Name>LED 25 Fluter (15) </Name>
+   <Universe>0</Universe>
+   <Address>197</Address>
+   <Channels>15</Channels>
+  </Fixture>
+  <Fixture>
+   <Manufacturer>Generic</Manufacturer>
+   <Model>Generic</Model>
+   <Mode>16 Channel</Mode>
+   <ID>38</ID>
+   <Name>MH 05 Spot (16)</Name>
+   <Universe>0</Universe>
+   <Address>283</Address>
+   <Channels>16</Channels>
+  </Fixture>
+  <Fixture>
+   <Manufacturer>Generic</Manufacturer>
+   <Model>Generic</Model>
+   <Mode>16 Channel</Mode>
+   <ID>40</ID>
+   <Name>MH 07 Spot (16)</Name>
+   <Universe>0</Universe>
+   <Address>315</Address>
+   <Channels>16</Channels>
+  </Fixture>
+  <Fixture>
+   <Manufacturer>Generic</Manufacturer>
+   <Model>Generic</Model>
+   <Mode>16 Channel</Mode>
+   <ID>41</ID>
+   <Name>MH 08 Spot (16) </Name>
+   <Universe>0</Universe>
+   <Address>331</Address>
+   <Channels>16</Channels>
+  </Fixture>
+  <Fixture>
+   <Manufacturer>Generic</Manufacturer>
+   <Model>Generic</Model>
+   <Mode>16 Channel</Mode>
+   <ID>42</ID>
+   <Name>MH 09 Spot (16) </Name>
+   <Universe>0</Universe>
+   <Address>347</Address>
+   <Channels>16</Channels>
+  </Fixture>
+  <Fixture>
+   <Manufacturer>Generic</Manufacturer>
+   <Model>Generic</Model>
+   <Mode>13 Channel</Mode>
+   <ID>44</ID>
+   <Name>LED Typhoon PAR Outdoor (12x10) [46]</Name>
+   <Universe>0</Universe>
+   <Address>379</Address>
+   <Channels>13</Channels>
+  </Fixture>
+  <Fixture>
+   <Manufacturer>Generic</Manufacturer>
+   <Model>Generic</Model>
+   <Mode>13 Channel</Mode>
+   <ID>45</ID>
+   <Name>LED Typhoon PAR Outdoor (12x10) [47]</Name>
+   <Universe>0</Universe>
+   <Address>392</Address>
+   <Channels>13</Channels>
+  </Fixture>
+  <Fixture>
+   <Manufacturer>Generic</Manufacturer>
+   <Model>Generic</Model>
+   <Mode>13 Channel</Mode>
+   <ID>46</ID>
+   <Name>LED Typhoon PAR Outdoor (12x10) [48]</Name>
+   <Universe>0</Universe>
+   <Address>405</Address>
+   <Channels>13</Channels>
+  </Fixture>
+  <Fixture>
+   <Manufacturer>Generic</Manufacturer>
+   <Model>Generic</Model>
+   <Mode>13 Channel</Mode>
+   <ID>47</ID>
+   <Name>LED Typhoon PAR Outdoor (12x10) [49]</Name>
+   <Universe>0</Universe>
+   <Address>418</Address>
+   <Channels>13</Channels>
+  </Fixture>
+  <Fixture>
+   <Manufacturer>Generic</Manufacturer>
+   <Model>Generic</Model>
+   <Mode>13 Channel</Mode>
+   <ID>48</ID>
+   <Name>LED Typhoon PAR Outdoor (12x10) [50]</Name>
+   <Universe>0</Universe>
+   <Address>431</Address>
+   <Channels>13</Channels>
+  </Fixture>
+  <Fixture>
+   <Manufacturer>Generic</Manufacturer>
+   <Model>Generic</Model>
+   <Mode>13 Channel</Mode>
+   <ID>50</ID>
+   <Name>LED Typhoon PAR Outdoor (12x10) [52]</Name>
+   <Universe>0</Universe>
+   <Address>457</Address>
+   <Channels>13</Channels>
+  </Fixture>
+  <Fixture>
+   <Manufacturer>Generic</Manufacturer>
+   <Model>Generic</Model>
+   <Mode>13 Channel</Mode>
+   <ID>51</ID>
+   <Name>LED Typhoon PAR Outdoor (12x10) [53]</Name>
+   <Universe>0</Universe>
+   <Address>470</Address>
+   <Channels>13</Channels>
+  </Fixture>
+  <Fixture>
+   <Manufacturer>Generic</Manufacturer>
+   <Model>Generic</Model>
+   <Mode>13 Channel</Mode>
+   <ID>52</ID>
+   <Name>LED Typhoon PAR Outdoor (12x10) [54]</Name>
+   <Universe>0</Universe>
+   <Address>483</Address>
+   <Channels>13</Channels>
+  </Fixture>
+  <Fixture>
+   <Manufacturer>Generic</Manufacturer>
+   <Model>Generic</Model>
+   <Mode>68 Channel</Mode>
+   <ID>54</ID>
+   <Name>Colors NerveStrobe HP [56]</Name>
+   <Universe>1</Universe>
+   <Address>0</Address>
+   <Channels>68</Channels>
+  </Fixture>
+  <Fixture>
+   <Manufacturer>Generic</Manufacturer>
+   <Model>Generic</Model>
+   <Mode>68 Channel</Mode>
+   <ID>55</ID>
+   <Name>Colors NerveStrobe HP [57]</Name>
+   <Universe>1</Universe>
+   <Address>68</Address>
+   <Channels>68</Channels>
+  </Fixture>
+  <Function ID="0" Type="Path" Name="New Path 0" Mode="0" Easing="0" Z="0" ManualPosition="0" Invert="false">
+   <RunOrder>Loop</RunOrder>
+   <Speed FadeIn="0" FadeOut="0" Duration="6100"/>
+   <Points/>
+   <Fixture ID="38" X="-0.75020969" Y="1.0446295" Z="2.1904886" PanK="-0.037203567873" PanT="-6.15911046407" TiltK="-0.0147491529201" TiltT="1.80922942486" PanCh="0" TiltCh="2" DimCh="5" Invert="false" Offset="0"/>
+   <Fixture ID="40" X="0.54372317" Y="0.39581096" Z="2.6972799" PanK="-0.0369199496551" PanT="-1.49197260621" TiltK="-0.0153237483103" TiltT="-4.35239302008" PanCh="0" TiltCh="2" DimCh="5" Invert="false" Offset="25"/>
+   <Fixture ID="41" X="3.1667452" Y="0.13866718" Z="2.1135819" PanK="-0.0368448641614" PanT="-1.65238843885" TiltK="-0.0153218039806" TiltT="-4.37817434559" PanCh="0" TiltCh="2" DimCh="5" Invert="false" Offset="50"/>
+   <Fixture ID="42" X="4.159523" Y="1.1779348" Z="2.49335" PanK="-0.0368471813027" PanT="0.0893519450089" TiltK="-0.0150259252571" TiltT="-4.36988415778" PanCh="0" TiltCh="2" DimCh="5" Invert="false" Offset="75"/>
+  </Function>
+  <Monitor DisplayMode="1" ShowLabels="0">
+   <Font>Arial,12,-1,5,400,0,0,0,0,0,0,0,0,0,0,1,,0,0</Font>
+   <ChannelStyle>0</ChannelStyle>
+   <ValueStyle>0</ValueStyle>
+   <Grid Width="0" Height="3" Depth="10" Units="0"/>
+   <FxItem ID="2" XPos="3200" YPos="5800" Rotation="180"/>
+   <FxItem ID="26" XPos="5030" YPos="1310" Rotation="90"/>
+   <FxItem ID="32" XPos="3200" YPos="4700"/>
+   <FxItem ID="38" XPos="449.79" YPos="3955.37"/>
+   <FxItem ID="40" XPos="1743.72" YPos="4604.19"/>
+   <FxItem ID="41" XPos="4366.75" YPos="4861.33"/>
+   <FxItem ID="42" XPos="5359.52" YPos="3822.06"/>
+   <FxItem ID="44" XPos="5100" YPos="3400" Rotation="-90"/>
+   <FxItem ID="45" XPos="5100" YPos="2200" Rotation="-90"/>
+   <FxItem ID="46" XPos="1300" YPos="1600" Rotation="90"/>
+   <FxItem ID="47" XPos="1300" YPos="2200" Rotation="90"/>
+   <FxItem ID="48" XPos="5100" YPos="1600" Rotation="-90"/>
+   <FxItem ID="50" XPos="1300" YPos="3400" Rotation="90"/>
+   <FxItem ID="51" XPos="1300" YPos="2800" Rotation="90"/>
+   <FxItem ID="52" XPos="5100" YPos="2800" Rotation="-90"/>
+   <FxItem ID="54" XPos="5000" YPos="4640" Rotation="-45"/>
+   <FxItem ID="55" XPos="1400" YPos="4600" Rotation="45"/>
+  </Monitor>
+ </Engine>
+ <VirtualConsole>
+  <Frame Caption="">
+   <Appearance>
+    <FrameStyle>None</FrameStyle>
+    <ForegroundColor>Default</ForegroundColor>
+    <BackgroundColor>Default</BackgroundColor>
+    <BackgroundImage>None</BackgroundImage>
+    <Font>Default</Font>
+   </Appearance>
+   <LiveMusic Caption="Live Music" ID="0">
+    <WindowState Visible="True" X="40" Y="35" Width="1230" Height="185"/>
+    <Appearance>
+     <FrameStyle>None</FrameStyle>
+     <ForegroundColor>Default</ForegroundColor>
+     <BackgroundColor>Default</BackgroundColor>
+     <BackgroundImage>None</BackgroundImage>
+     <Font>Default</Font>
+    </Appearance>
+    <Enabled>True</Enabled>
+    <CurrentPreset>0</CurrentPreset>
+    <Preset ID="1" Name="Full stage">
+     <Fixture ID="32" AllChannels="False" IntensityLimit="100" MovementRange="100" InvertPan="False" InvertTilt="False">
+      <Channel>1</Channel>
+      <Channel>3</Channel>
+      <Channel>4</Channel>
+      <Channel>5</Channel>
+      <Channel>6</Channel>
+      <Channel>7</Channel>
+      <Channel>8</Channel>
+      <Channel>9</Channel>
+      <Channel>10</Channel>
+      <Channel>11</Channel>
+      <Channel>12</Channel>
+      <Channel>13</Channel>
+      <Channel>14</Channel>
+     </Fixture>
+     <Fixture ID="38" AllChannels="False" IntensityLimit="100" MovementRange="100" InvertPan="False" InvertTilt="False">
+      <Channel>0</Channel>
+      <Channel>1</Channel>
+      <Channel>2</Channel>
+      <Channel>3</Channel>
+      <Channel>4</Channel>
+      <Channel>5</Channel>
+      <Channel>6</Channel>
+      <Channel>7</Channel>
+      <Channel>8</Channel>
+      <Channel>9</Channel>
+      <Channel>10</Channel>
+      <Channel>11</Channel>
+      <Channel>12</Channel>
+     </Fixture>
+     <Fixture ID="40" AllChannels="False" IntensityLimit="100" MovementRange="100" InvertPan="False" InvertTilt="False">
+      <Channel>0</Channel>
+      <Channel>1</Channel>
+      <Channel>2</Channel>
+      <Channel>3</Channel>
+      <Channel>4</Channel>
+      <Channel>5</Channel>
+      <Channel>6</Channel>
+      <Channel>7</Channel>
+      <Channel>8</Channel>
+      <Channel>9</Channel>
+      <Channel>10</Channel>
+      <Channel>11</Channel>
+      <Channel>12</Channel>
+     </Fixture>
+     <Fixture ID="41" AllChannels="False" IntensityLimit="100" MovementRange="100" InvertPan="False" InvertTilt="False">
+      <Channel>0</Channel>
+      <Channel>1</Channel>
+      <Channel>2</Channel>
+      <Channel>3</Channel>
+      <Channel>4</Channel>
+      <Channel>5</Channel>
+      <Channel>6</Channel>
+      <Channel>7</Channel>
+      <Channel>8</Channel>
+      <Channel>9</Channel>
+      <Channel>10</Channel>
+      <Channel>11</Channel>
+      <Channel>12</Channel>
+     </Fixture>
+     <Fixture ID="42" AllChannels="False" IntensityLimit="100" MovementRange="100" InvertPan="False" InvertTilt="False">
+      <Channel>0</Channel>
+      <Channel>1</Channel>
+      <Channel>2</Channel>
+      <Channel>3</Channel>
+      <Channel>4</Channel>
+      <Channel>5</Channel>
+      <Channel>6</Channel>
+      <Channel>7</Channel>
+      <Channel>8</Channel>
+      <Channel>9</Channel>
+      <Channel>10</Channel>
+      <Channel>11</Channel>
+      <Channel>12</Channel>
+     </Fixture>
+     <Fixture ID="44" AllChannels="False" IntensityLimit="100" MovementRange="100" InvertPan="False" InvertTilt="False">
+      <Channel>0</Channel>
+      <Channel>1</Channel>
+      <Channel>2</Channel>
+      <Channel>3</Channel>
+      <Channel>4</Channel>
+      <Channel>5</Channel>
+      <Channel>6</Channel>
+     </Fixture>
+     <Fixture ID="45" AllChannels="False" IntensityLimit="100" MovementRange="100" InvertPan="False" InvertTilt="False">
+      <Channel>0</Channel>
+      <Channel>1</Channel>
+      <Channel>2</Channel>
+      <Channel>3</Channel>
+      <Channel>4</Channel>
+      <Channel>5</Channel>
+      <Channel>6</Channel>
+     </Fixture>
+     <Fixture ID="46" AllChannels="False" IntensityLimit="100" MovementRange="100" InvertPan="False" InvertTilt="False">
+      <Channel>0</Channel>
+      <Channel>1</Channel>
+      <Channel>2</Channel>
+      <Channel>3</Channel>
+      <Channel>4</Channel>
+      <Channel>5</Channel>
+      <Channel>6</Channel>
+     </Fixture>
+     <Fixture ID="47" AllChannels="False" IntensityLimit="100" MovementRange="100" InvertPan="False" InvertTilt="False">
+      <Channel>0</Channel>
+      <Channel>1</Channel>
+      <Channel>2</Channel>
+      <Channel>3</Channel>
+      <Channel>4</Channel>
+      <Channel>5</Channel>
+      <Channel>6</Channel>
+     </Fixture>
+     <Fixture ID="48" AllChannels="False" IntensityLimit="100" MovementRange="100" InvertPan="False" InvertTilt="False">
+      <Channel>0</Channel>
+      <Channel>1</Channel>
+      <Channel>2</Channel>
+      <Channel>3</Channel>
+      <Channel>4</Channel>
+      <Channel>5</Channel>
+      <Channel>6</Channel>
+     </Fixture>
+     <Fixture ID="50" AllChannels="False" IntensityLimit="100" MovementRange="100" InvertPan="False" InvertTilt="False">
+      <Channel>0</Channel>
+      <Channel>1</Channel>
+      <Channel>2</Channel>
+      <Channel>3</Channel>
+      <Channel>4</Channel>
+      <Channel>5</Channel>
+      <Channel>6</Channel>
+     </Fixture>
+     <Fixture ID="51" AllChannels="False" IntensityLimit="100" MovementRange="100" InvertPan="False" InvertTilt="False">
+      <Channel>0</Channel>
+      <Channel>1</Channel>
+      <Channel>2</Channel>
+      <Channel>3</Channel>
+      <Channel>4</Channel>
+      <Channel>5</Channel>
+      <Channel>6</Channel>
+     </Fixture>
+     <Fixture ID="52" AllChannels="False" IntensityLimit="100" MovementRange="100" InvertPan="False" InvertTilt="False">
+      <Channel>0</Channel>
+      <Channel>1</Channel>
+      <Channel>2</Channel>
+      <Channel>3</Channel>
+      <Channel>4</Channel>
+      <Channel>5</Channel>
+      <Channel>6</Channel>
+     </Fixture>
+     <Fixture ID="54" AllChannels="False" IntensityLimit="100" MovementRange="100" InvertPan="False" InvertTilt="False">
+      <Channel>3</Channel>
+      <Channel>4</Channel>
+      <Channel>8</Channel>
+      <Channel>9</Channel>
+      <Channel>10</Channel>
+      <Channel>11</Channel>
+      <Channel>12</Channel>
+      <Channel>13</Channel>
+      <Channel>14</Channel>
+      <Channel>15</Channel>
+      <Channel>16</Channel>
+      <Channel>17</Channel>
+      <Channel>18</Channel>
+      <Channel>19</Channel>
+      <Channel>20</Channel>
+      <Channel>21</Channel>
+      <Channel>22</Channel>
+      <Channel>23</Channel>
+      <Channel>24</Channel>
+      <Channel>25</Channel>
+      <Channel>26</Channel>
+      <Channel>27</Channel>
+      <Channel>28</Channel>
+      <Channel>29</Channel>
+      <Channel>30</Channel>
+      <Channel>31</Channel>
+      <Channel>32</Channel>
+      <Channel>33</Channel>
+      <Channel>34</Channel>
+      <Channel>35</Channel>
+      <Channel>36</Channel>
+      <Channel>37</Channel>
+      <Channel>38</Channel>
+      <Channel>39</Channel>
+      <Channel>40</Channel>
+      <Channel>41</Channel>
+      <Channel>42</Channel>
+      <Channel>43</Channel>
+      <Channel>44</Channel>
+      <Channel>45</Channel>
+      <Channel>46</Channel>
+      <Channel>47</Channel>
+      <Channel>48</Channel>
+      <Channel>49</Channel>
+      <Channel>50</Channel>
+      <Channel>51</Channel>
+      <Channel>52</Channel>
+      <Channel>53</Channel>
+      <Channel>54</Channel>
+      <Channel>55</Channel>
+      <Channel>56</Channel>
+      <Channel>57</Channel>
+      <Channel>58</Channel>
+      <Channel>59</Channel>
+      <Channel>60</Channel>
+      <Channel>61</Channel>
+      <Channel>62</Channel>
+      <Channel>63</Channel>
+      <Channel>64</Channel>
+      <Channel>65</Channel>
+      <Channel>66</Channel>
+      <Channel>67</Channel>
+     </Fixture>
+     <Fixture ID="55" AllChannels="False" IntensityLimit="100" MovementRange="100" InvertPan="False" InvertTilt="False">
+      <Channel>3</Channel>
+      <Channel>4</Channel>
+      <Channel>8</Channel>
+      <Channel>9</Channel>
+      <Channel>10</Channel>
+      <Channel>11</Channel>
+      <Channel>12</Channel>
+      <Channel>13</Channel>
+      <Channel>14</Channel>
+      <Channel>15</Channel>
+      <Channel>16</Channel>
+      <Channel>17</Channel>
+      <Channel>18</Channel>
+      <Channel>19</Channel>
+      <Channel>20</Channel>
+      <Channel>21</Channel>
+      <Channel>22</Channel>
+      <Channel>23</Channel>
+      <Channel>24</Channel>
+      <Channel>25</Channel>
+      <Channel>26</Channel>
+      <Channel>27</Channel>
+      <Channel>28</Channel>
+      <Channel>29</Channel>
+      <Channel>30</Channel>
+      <Channel>31</Channel>
+      <Channel>32</Channel>
+      <Channel>33</Channel>
+      <Channel>34</Channel>
+      <Channel>35</Channel>
+      <Channel>36</Channel>
+      <Channel>37</Channel>
+      <Channel>38</Channel>
+      <Channel>39</Channel>
+      <Channel>40</Channel>
+      <Channel>41</Channel>
+      <Channel>42</Channel>
+      <Channel>43</Channel>
+      <Channel>44</Channel>
+      <Channel>45</Channel>
+      <Channel>46</Channel>
+      <Channel>47</Channel>
+      <Channel>48</Channel>
+      <Channel>49</Channel>
+      <Channel>50</Channel>
+      <Channel>51</Channel>
+      <Channel>52</Channel>
+      <Channel>53</Channel>
+      <Channel>54</Channel>
+      <Channel>55</Channel>
+      <Channel>56</Channel>
+      <Channel>57</Channel>
+      <Channel>58</Channel>
+      <Channel>59</Channel>
+      <Channel>60</Channel>
+      <Channel>61</Channel>
+      <Channel>62</Channel>
+      <Channel>63</Channel>
+      <Channel>64</Channel>
+      <Channel>65</Channel>
+      <Channel>66</Channel>
+      <Channel>67</Channel>
+     </Fixture>
+     <Settings Style="1" ColorMode="1" MovementStyle="0" Energy="100" GlobalIntensity="100" GlobalMovement="100" AllowColor="True" AllowMovement="True" AllowStrobe="False" AllowGobo="True" AllowPrism="True" AllowBeam="True" AllowSmoke="True" ChangeBars="4" SecondaryColor="#ff5500" MaxStrobeSeconds="3.00" MaxFogSeconds="3.00"/>
+    </Preset>
+   </LiveMusic>
+   <Button Caption="New Path 0" ID="1" Icon="">
+    <WindowState Visible="True" X="640" Y="235" Width="105" Height="50"/>
+    <Appearance>
+     <FrameStyle>None</FrameStyle>
+     <ForegroundColor>Default</ForegroundColor>
+     <BackgroundColor>Default</BackgroundColor>
+     <BackgroundImage>None</BackgroundImage>
+     <Font>Default</Font>
+    </Appearance>
+    <Function ID="0"/>
+    <Action>Toggle</Action>
+    <Intensity Adjust="False">100</Intensity>
+   </Button>
+   <StageMap Caption="Stage Map" ID="2">
+    <WindowState Visible="True" X="40" Y="220" Width="585" Height="635"/>
+    <Appearance>
+     <FrameStyle>None</FrameStyle>
+     <ForegroundColor>Default</ForegroundColor>
+     <BackgroundColor>Default</BackgroundColor>
+     <BackgroundImage>None</BackgroundImage>
+     <Font>Default</Font>
+    </Appearance>
+    <Lamps/>
+    <Height>1</Height>
+    <Stretch>false</Stretch>
+    <XInput/>
+    <YInput/>
+    <ZInput/>
+    <InvertX>false</InvertX>
+    <InvertY>false</InvertY>
+    <InvertZ>false</InvertZ>
+   </StageMap>
+  </Frame>
+  <Properties>
+   <Size Width="1920" Height="1080"/>
+   <GrandMaster Visible="1" ChannelMode="Intensity" ValueMode="Reduce" SliderMode="Normal"/>
+  </Properties>
+ </VirtualConsole>
+ <SimpleDesk>
+  <Engine/>
+ </SimpleDesk>
+ <StageGeometry>
+  <Stage SX="4" SY="4" OX="1.2" OY="5" SH="0.5"/>
+  <Room Z1="4"/>
+  <Live Universe="0" XCh="1" YCh="2" ZCh="3" All="true"/>
+  <Fixtures/>
+ </StageGeometry>
+ <Preview3D Yaw="51.143225" Pitch="0.72290659" Dist="12.792785" TargetX="3.1771173" TargetY="1.0632579" TargetZ="1.7414361" Grid="true" BeamPreview="false" Panel="false">
+  <Trusses>
+   <Truss ID="1" Type="triangle" Profile="box" Length="4" Width="0.3" Height="0.3" Bay="0.5" X="1.98989" Y="4.3367586" Z="2.6500289" QW="1" QX="-1.1920928e-07" QY="-1.1920928e-07" QZ="5.9604638e-08" Visible="true" Color="#a8b2be"/>
+   <Truss ID="2" Type="triangle" Profile="box" Length="4" Width="0.3" Height="0.3" Bay="0.5" X="1.9898908" Y="0.036757212" Z="2.6500294" QW="1" QX="-1.1920929e-07" QY="-1.1920929e-07" QZ="5.9604652e-08" Visible="true" Color="#a8b2be"/>
+   <Truss ID="3" Type="triangle" Profile="box" Length="4" Width="0.3" Height="0.3" Bay="0.5" X="1.9898903" Y="-0.66324323" Z="2.6500299" QW="0.70710695" QX="0.70710671" QY="5.9604645e-08" QZ="-7.1054274e-15" Visible="true" Color="#a8b2be"/>
+   <Truss ID="4" Type="triangle" Profile="box" Length="4" Width="0.3" Height="0.3" Bay="0.5" X="4.1398907" Y="2.1867578" Z="2.6500294" QW="0.70710683" QX="0" QY="-1.1920928e-07" QZ="-0.70710677" Visible="true" Color="#a8b2be"/>
+   <Truss ID="5" Type="triangle" Profile="box" Length="4" Width="0.3" Height="0.3" Bay="0.5" X="-0.16010949" Y="2.186758" Z="2.6500287" QW="0.70710665" QX="0" QY="5.9604638e-08" QZ="0.70710695" Visible="true" Color="#a8b2be"/>
+   <Truss ID="6" Type="cross6" Profile="triangle" Length="4" Width="0.3" Height="0.3" Bay="0.5" X="4.1398907" Y="0.036757469" Z="2.6500299" QW="1" QX="-1.1920928e-07" QY="-1.1920928e-07" QZ="5.9604638e-08" Visible="true" Color="#a8b2be"/>
+   <Truss ID="7" Type="cross6" Profile="triangle" Length="4" Width="0.3" Height="0.3" Bay="0.5" X="4.1398902" Y="4.3367591" Z="2.6500294" QW="1" QX="-1.1920929e-07" QY="-1.1920929e-07" QZ="5.9604652e-08" Visible="true" Color="#a8b2be"/>
+   <Truss ID="8" Type="cross6" Profile="triangle" Length="4" Width="0.3" Height="0.3" Bay="0.5" X="-0.16011056" Y="4.3367586" Z="2.6500287" QW="0.70710683" QX="-3.6156034e-09" QY="-1.1920928e-07" QZ="-0.70710677" Visible="true" Color="#a8b2be"/>
+   <Truss ID="9" Type="cross6" Profile="triangle" Length="4" Width="0.3" Height="0.3" Bay="0.5" X="-0.1601088" Y="0.03675735" Z="2.6500285" QW="1" QX="0" QY="0" QZ="1.490116e-07" Visible="true" Color="#a8b2be"/>
+   <Truss ID="10" Type="triangle" Profile="box" Length="0.4" Width="0.3" Height="0.3" Bay="0.5" X="-0.16010872" Y="-0.31324276" Z="2.6500285" QW="0.70710671" QX="0" QY="0" QZ="0.70710689" Visible="true" Color="#a8b2be"/>
+   <Truss ID="11" Type="triangle" Profile="box" Length="0.4" Width="0.3" Height="0.3" Bay="0.5" X="4.1398907" Y="-0.31324261" Z="2.6500299" QW="0.70710677" QX="-1.1920929e-07" QY="0" QZ="0.70710683" Visible="true" Color="#a8b2be"/>
+   <Truss ID="12" Type="cross6" Profile="triangle" Length="4" Width="0.3" Height="0.3" Bay="0.5" X="4.1398907" Y="-0.66324294" Z="2.6500299" QW="0.70710695" QX="0.70710665" QY="5.9604638e-08" QZ="0" Visible="true" Color="#a8b2be"/>
+   <Truss ID="13" Type="cross6" Profile="triangle" Length="4" Width="0.3" Height="0.3" Bay="0.5" X="-0.16010869" Y="-0.6632427" Z="2.6500285" QW="1" QX="-5.9604638e-08" QY="5.9604638e-08" QZ="1.1920928e-07" Visible="true" Color="#a8b2be"/>
+   <Truss ID="14" Type="triangle" Profile="box" Length="3" Width="0.3" Height="0.3" Bay="0.5" X="-0.16010892" Y="-0.6632427" Z="1.0000277" QW="0.70710689" QX="5.9604645e-08" QY="-0.70710677" QZ="1.4389835e-07" Visible="true" Color="#a8b2be"/>
+   <Truss ID="15" Type="triangle" Profile="box" Length="3" Width="0.3" Height="0.3" Bay="0.5" X="4.1398892" Y="-0.66324389" Z="1.0000304" QW="0.70710689" QX="-1.947741e-07" QY="-0.70710677" QZ="2.1223188e-07" Visible="true" Color="#a8b2be"/>
+   <Truss ID="16" Type="triangle" Profile="box" Length="3" Width="0.3" Height="0.3" Bay="0.5" X="-0.16011015" Y="4.3367586" Z="1.0000283" QW="0.50000006" QX="-0.50000006" QY="-0.50000012" QZ="-0.49999997" Visible="true" Color="#a8b2be"/>
+   <Truss ID="17" Type="triangle" Profile="box" Length="3" Width="0.3" Height="0.3" Bay="0.5" X="4.1398907" Y="4.3367586" Z="1.000028" QW="0.70710671" QX="0" QY="-0.70710689" QZ="7.7062438e-08" Visible="true" Color="#a8b2be"/>
+  </Trusses>
+  <Links>
+   <Link A="6" APort="3" B="4" BPort="1"/>
+   <Link A="4" APort="0" B="7" BPort="2"/>
+   <Link A="1" APort="1" B="7" BPort="0"/>
+   <Link A="2" APort="1" B="6" BPort="0"/>
+   <Link A="1" APort="0" B="8" BPort="3"/>
+   <Link A="5" APort="1" B="8" BPort="1"/>
+   <Link A="5" APort="0" B="9" BPort="3"/>
+   <Link A="11" APort="1" B="6" BPort="2"/>
+   <Link A="9" APort="2" B="10" BPort="1"/>
+   <Link A="11" APort="0" B="12" BPort="4"/>
+   <Link A="3" APort="1" B="12" BPort="0"/>
+   <Link A="10" APort="0" B="13" BPort="3"/>
+   <Link A="14" APort="1" B="13" BPort="4"/>
+   <Link A="15" APort="1" B="12" BPort="2"/>
+   <Link A="16" APort="1" B="8" BPort="4"/>
+   <Link A="17" APort="1" B="7" BPort="4"/>
+  </Links>
+  <Fixtures>
+   <Fixture ID="2" Height="2.8" Pitch="-45" Visible="true"/>
+   <Fixture ID="26" Height="-0.44999999" Pitch="0" Visible="true"/>
+   <Fixture ID="32" Height="2.7" Pitch="-45" Visible="true"/>
+   <Fixture ID="38" Height="2.1904886" Pitch="0" Visible="true"/>
+   <Fixture ID="40" Height="2.6972799" Pitch="0" Visible="true"/>
+   <Fixture ID="41" Height="2.1135819" Pitch="0" Visible="true"/>
+   <Fixture ID="42" Height="2.49335" Pitch="0" Visible="true"/>
+   <Fixture ID="44" Height="2.5999999" Pitch="-45" Visible="true"/>
+   <Fixture ID="45" Height="2.5999999" Pitch="-45" Visible="true"/>
+   <Fixture ID="46" Height="2.5999999" Pitch="-45" Visible="true"/>
+   <Fixture ID="47" Height="2.5999999" Pitch="-45" Visible="true"/>
+   <Fixture ID="48" Height="2.5999999" Pitch="-45" Visible="true"/>
+   <Fixture ID="50" Height="2.5999999" Pitch="-45" Visible="true"/>
+   <Fixture ID="51" Height="2.5999999" Pitch="-45" Visible="true"/>
+   <Fixture ID="52" Height="2.5999999" Pitch="-45" Visible="true"/>
+   <Fixture ID="54" Height="2.5999999" Pitch="-45" Visible="true"/>
+   <Fixture ID="55" Height="2.5999999" Pitch="-45" Visible="true"/>
+  </Fixtures>
+ </Preview3D>
+</Workspace>
