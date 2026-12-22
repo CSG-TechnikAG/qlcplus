@@ -206,6 +206,116 @@ int choosePalette(double valence, double arousal, int genre, double genreConfide
     return best;
 }
 
+/** Smallest distance between two hues of the palettes; white goes with everything. */
+static double hueKinship(const Palette &a, const Palette &b)
+{
+    double best = 180.0;
+    for (const LightColor &x : { a.p1, a.p2, a.p3 })
+        for (const LightColor &y : { b.p1, b.p2, b.p3 })
+            best = qMin(best, x.isWhite() || y.isWhite() ? 30.0 : qAbs(hueDelta(x.hue, y.hue)));
+    return best;
+}
+
+static double leadDistance(const LightColor &a, const LightColor &b)
+{
+    if (a.isWhite() || b.isWhite())
+        return a.isWhite() && b.isWhite() ? 0.0 : 90.0;
+    return qAbs(hueDelta(a.hue, b.hue));
+}
+
+/** A palette of the library that shares a colour with the song, but looks
+ *  different at first sight. `peak`: the second colour leads (drop, chorus). */
+static Palette relatedPalette(const Palette &song, double valence, double arousal, int genre, double confidence,
+                              quint32 seed, bool peak, QStringList &used)
+{
+    const QStringList preferred = genrePalettes(genre);
+    Palette best = song;
+    double bestScore = 1e9;
+    for (const Palette &p : paletteLibrary())
+    {
+        // several minutes of white or of rainbow are not a colour scheme
+        if (used.contains(p.id) || p.rainbow || p.id == "PURE_WHITE")
+            continue;
+        const double dv = p.valence - clamp01(valence), da = p.arousal - clamp01(arousal);
+        const int pref = preferred.indexOf(p.id);
+        double affinity = p.genres.contains(genre) ? 0.6 : 0.0;
+        if (pref >= 0)
+            affinity = qMax(affinity, 1.0 - pref * 0.15);
+        affinity *= qMax(0.3, confidence);
+        const double kin = clamp01(hueKinship(p, song) / 60.0);
+        const double same = 1.0 - clamp01(leadDistance(peak ? p.p2 : p.p1, song.p1) / 60.0);
+        const double score = 0.45 * std::sqrt(dv * dv + da * da) / 1.4142 + 0.25 * (1.0 - affinity) + 0.35 * kin
+                + 0.30 * same + 0.03 * hashUnit(hashMix(seed, hashString(p.id)));
+        if (score < bestScore)
+        {
+            bestScore = score;
+            best = p;
+        }
+    }
+    used << best.id;
+    // no colour in common: the song lends its own
+    if (hueKinship(best, song) > 40.0)
+        (peak ? best.p3 : best.p2) = song.p1;
+    return best;
+}
+
+QVector<Palette> sectionPalettes(const Palette &song, double valence, double arousal, int genre,
+                                 double genreConfidence, quint32 seed)
+{
+    QVector<Palette> out(SecCount, song);
+    Palette intro = song, calm = song, chorus = song, drop = song, bridge = song;
+    if (song.id == "HARMONIC")
+    {
+        // around the colour of the key: the neighbour that is closer to blue
+        // for the quiet parts, the opposite side of the circle for the peaks
+        const double h = song.p1.hue, sat = song.p1.sat;
+        const double side = qAbs(hueDelta(h - 60.0, 235.0)) <= qAbs(hueDelta(h + 60.0, 235.0)) ? -1.0 : 1.0;
+        intro.p2 = LightColor(h + side * 60.0, sat * 0.95);
+        intro.p3 = LightColor(h + side * 30.0, sat * 0.9);
+        calm.p1 = LightColor(h + side * 60.0, sat * 0.9);
+        calm.p2 = LightColor(h, sat * 0.9);
+        calm.p3 = LightColor(h + side * 100.0, sat * 0.85);
+        chorus.p3 = LightColor(h + 210.0, sat);
+        drop.p2 = LightColor(h + 180.0, qMax(0.95, sat));
+        drop.p1 = LightColor(h + 240.0, qMax(0.95, sat));
+        drop.p3 = LightColor(h, sat);
+        bridge.p3 = LightColor(h - 90.0, sat);
+        bridge.p1 = LightColor(h - 120.0, sat * 0.9);
+        bridge.p2 = LightColor(h, sat);
+    }
+    else
+    {
+        QStringList used;
+        used << song.id;
+        if (song.rainbow == false)
+        {
+            drop = relatedPalette(song, valence, arousal + 0.25, genre, genreConfidence, seed, true, used);
+            chorus = relatedPalette(song, valence + 0.1, arousal + 0.1, genre, genreConfidence, seed, true, used);
+        }
+        calm = relatedPalette(song, valence, qMax(0.2, arousal - 0.35), genre, genreConfidence, seed, false, used);
+        bridge = relatedPalette(song, valence - 0.1, arousal - 0.1, genre, genreConfidence, seed, false, used);
+        qSwap(bridge.p1, bridge.p3);    // the third colour leads a bridge
+        if (song.rainbow == false)
+            intro.p3 = calm.p1;
+    }
+    out[SecIntro] = out[SecOutro] = intro;
+    out[SecBreakdown] = calm;
+    out[SecChorus] = chorus;
+    out[SecDrop] = drop;
+    out[SecBridge] = bridge;
+    // tension: from the colour of the song to the one that follows
+    for (int section : { int(SecPreChorus), int(SecBuild) })
+    {
+        const Palette &next = section == SecBuild ? drop : chorus;
+        if (song.rainbow == false)
+        {
+            out[section].p2 = next.p2;
+            out[section].acc = next.acc;
+        }
+    }
+    return out;
+}
+
 GenreProfile genreProfile(int genre, bool metal)
 {
     GenreProfile g;

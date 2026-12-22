@@ -17,10 +17,14 @@
 
 #include <QJsonObject>
 #include <QJsonValue>
+#include <QHash>
 #include <QList>
 #include <QString>
 #include <QStringList>
 
+#include "mmpixels.h"
+#include "mmanim.h"
+#include "mmpaths.h"
 #include "mmprofiles.h"
 #include "mmrig.h"
 #include "mmstate.h"
@@ -49,8 +53,10 @@ struct RoleCard
     int alternation;        //!< Alternation
     double snareBoost;      //!< PUNCH added on snares
     double bassFollow;      //!< 0..1: intensity follows the bass envelope
+    double melodyFollow;    //!< 0..1: intensity follows the melody / chords stem
     int pixel;              //!< PixelEffect
     double pixelBeats;      //!< pixel effect cycle / step length in beats
+    double pixelMix;        //!< 0..1: how deep the effect cuts into the light
     double pixelParam;      //!< effect parameter (fill level, density)
     int field;              //!< intensity field
     double fieldBeats;
@@ -67,10 +73,14 @@ struct RoleCard
 struct MoveCard
 {
     MoveCard();
+    int path;               //!< StagePath, used instead of preset and shape
+    int zone;               //!< StageZone of the path
+    bool ramp;              //!< the speed changes all the time (builds)
     int preset;             //!< PositionPreset
     int shape;              //!< Shape
     int formation;          //!< Formation
     double cycleBeats;      //!< feel-tempo beats per cycle
+    double phaseShift;      //!< cycles, set by the renderer: the speed may change, the position must not jump
     double size;            //!< 0..1
     double spread;          //!< phase spread (0 unison .. 1)
     bool mirror;
@@ -123,6 +133,7 @@ struct DirectorSettings
     bool harmonic;              //!< Harmonic Color mode
     bool expertFlash;           //!< expert unlock (CLUB/STAGE only)
     double expertFlashHz;       //!< <= 10
+    bool riserFlashLimit;       //!< off: the strobe of a riser follows its kicks, up to 10 Hz (CLUB/STAGE only)
     bool atmosphereAvailable;
     bool fogEnabled;            //!< operator allows fog (venue decides default)
     double excitement;          //!< 0..1 (0.5 default)
@@ -130,11 +141,14 @@ struct DirectorSettings
     QString paletteLock;
     double grandMaster;
     double movementSize;
+    double headSpeed;           //!< fastest movement of the heads in degrees per second
     double fogLatencySec;
     double fogHeatupSec;
     double hazeIntervalSec;
     double hazeBurstSec;
     bool fullBlackout;          //!< BLACKOUT also kills the ambient floor
+    bool allowStrobe;           //!< strobe hits and bursts in builds and drops
+    double maxStrobeSec;        //!< longest continuous strobe (the venue may allow less)
     bool variety;               //!< variety mode (palette not fixed per track)
 };
 
@@ -149,6 +163,14 @@ struct ShowPlan
     int rainbowStep;
     RoleCard roles[RoleCount];
     MoveCard move;
+    AnimCard lampAnim;          //!< runs through all lamps that do not move
+    AnimCard headAnim;          //!< runs through the moving heads
+    AnimCard pixelAnim;         //!< runs through the segments of small bars and panels
+    PixelCard pixelShow;        //!< effect of the LED rows and matrices
+    PixelCard pixelFrom;        //!< the effect before, while it fades out
+    double pixelBlend;          //!< 0 = pixelFrom .. 1 = pixelShow
+    double headSpeed;           //!< fastest movement in degrees per second
+    bool headTest;              //!< moving heads swing at exactly this speed
     double blendBeats;          //!< crossfade time of the base look
     bool lookChanged;
     bool paletteChanged;
@@ -212,6 +234,14 @@ public:
     bool safeMode() const { return m_safeMode; }
     bool movementFreeze() const { return m_freeze; }
     bool djSpot() const { return m_djSpot; }
+    bool m_headTest;
+    double m_riserHitBeat;              //!< drop the flashes were planned for
+    double m_riserPlanCap;
+    QVector<double> m_riserFlashes;     //!< beats of the flashes still to come
+    qint64 m_riserCapUntilMs;
+    int m_pickBump;             //!< the operator asked for another variation
+    double m_moveSpeedMul, m_moveSizeMul;   //!< genre and venue
+    bool headTest() const { return m_headTest; }
     bool autoMode() const { return m_auto; }
     int moment() const { return m_moment; }
     bool strobeHeld() const { return m_strobeHeld; }
@@ -262,6 +292,24 @@ private:
     void applyBandLimits(const MusicalState &s);
     void applyVariation(const MusicalState &s);
     void applyDjFx(const MusicalState &s);
+    void applyDynamics(const MusicalState &s);
+    void adaptToRig(const Rig &rig);
+    void routeAccents(const Rig &rig);
+    /** The last bars before a drop: 0..1, -1 = not there (yet). They end one
+     *  beat before the drop, that beat belongs to the darkness. */
+    double finale(const MusicalState &s) const;
+    double riserBeats(const MusicalState &s, int bars) const;
+    /** Flash cap of the riser strobe. */
+    double riserCap() const;
+    /** Strobe hits on the kicks of the riser. */
+    void strobeOnKicks(const MusicalState &s);
+    void planRiser(const MusicalState &s, double start, double hitBeat, double cap);
+    void applyAnimations(const MusicalState &s, const Rig &rig);
+    /** Choose the effect of the LED rows: another one every few bars. */
+    void applyPixelShow(const MusicalState &s, const Rig &rig);
+    void applyStagePaths(const MusicalState &s, const Rig &rig);
+    /** Which entry of a pool of \a size runs now: changes every \a bars, never repeats at once. */
+    int pick(const MusicalState &s, int size, int bars, quint32 salt) const;
     void applySpatial(const MusicalState &s, const Rig &rig);
     void handleEvents(const MusicalState &s, const Rig &rig);
     void handleOverrides(const MusicalState &s, const Rig &rig);
@@ -275,6 +323,7 @@ private:
     bool fireStrobe(const MusicalState &s, double strength, double beats, double hz, RoleMask roles);
     bool canFog(const MusicalState &s) const;
     void startFog(const MusicalState &s, double seconds);
+    bool strobeAllowed(const MusicalState &s) const;
     bool whiteAllowed(const MusicalState &s) const;
     void noteWhite(const MusicalState &s, double seconds);
     double strobeSecondsLastMinute(qint64 nowMs) const;
@@ -293,6 +342,13 @@ private:
     quint32 m_seed;
     int m_paletteIndex;
     Palette m_trackPalette;
+    QVector<Palette> m_schemes;     //!< colours of every kind of section
+    int m_schemeSection;            //!< the one that shows now
+    PixelCard m_show, m_showBefore;
+    quint32 m_showKey;
+    double m_showSinceBeat, m_showFade;
+    QHash<int, int> m_showUsed;     //!< when an effect ran last
+    int m_showCount;
     QStringList m_recentPalettes;
     QList<int> m_recentVariants;    //!< first drop variant of the last tracks
     QList<int> m_trackVariants;     //!< variants used in this track

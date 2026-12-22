@@ -30,5 +30,5 @@ if [ -n "$NEWER_SOURCE" ]; then
 fi
 
 cd "$PREFIX"
-export LD_LIBRARY_PATH="$PREFIX/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+export LD_LIBRARY_PATH="$PREFIX/lib64:$PREFIX/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 exec "$PREFIX/bin/qlcplus" "$@"

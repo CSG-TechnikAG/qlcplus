@@ -48,7 +48,7 @@ public:
     Renderer();
 
     void reset();
-    DmxFrame render(const ShowPlan &plan, const MusicalState &state, const Rig &rig);
+    DmxFrame render(const ShowPlan &directed, const MusicalState &state, const Rig &rig);
 
     QList<FixtureOutput> outputs() const { return m_outputs; }
     /** Large-area flashes in the last second (safety monitor). */
@@ -66,8 +66,9 @@ private:
     struct FixtureState
     {
         FixtureState() : out(0), trough(0), peak(0), armed(true), warm(0), pan(-1), tilt(-1),
-                         hasTarget(false), wheel(-1), dipUntilMs(-1), gobo1(-1), gobo2(-1),
-                         curve(-1), lastOutMs(0) { }
+                         hasTarget(false), whiteOn(false), whiteHeld(false), wheel(-1), dipUntilMs(-1), gobo1(-1), gobo2(-1),
+                         curve(-1), lastOutMs(0), wheelMs(-1), focusOn(false), focusMix(0),
+                         aimPan(-1), aimTilt(-1), panVel(0), tiltVel(0) { }
         double out;
         double trough;
         double peak;
@@ -77,11 +78,19 @@ private:
         double pan, tilt;
         Vec3 target;
         bool hasTarget;
+        bool whiteOn, whiteHeld;        //!< flash state of the white bar
+        QList<qint64> whiteFlashes;
         int wheel;
         qint64 dipUntilMs;
         int gobo1, gobo2;
         int curve;
         qint64 lastOutMs;
+        qint64 wheelMs;                 //!< last visible colour wheel change
+        bool focusOn;                   //!< takes over the performer
+        double focusMix;                //!< 0 = own role, 1 = FOCUS
+        double aimPan, aimTilt;         //!< where the head should be (pan / tilt: where it is)
+        double panVel, tiltVel;         //!< degrees per second
+        Vec3 aimed;
         QVector<double> heads;
     };
 
@@ -90,8 +99,10 @@ private:
                            const Rig &rig) const;
     double pulseEnvelope(const ShowPlan &p, const RoleCard &c, const Emitter &e, int head,
                          const MusicalState &s, const Rig &rig) const;
+    /** The effect of the LED rows on one LED. */
+    void applyPixelShow(const ShowPlan &p, const RoleCard &c, const Emitter &e, EmitterOut &out, double &I) const;
     bool alternationMatch(int alt, int index, const Emitter &e, int head, const Rig &rig) const;
-    double pixelValue(const ShowPlan &p, const RoleCard &c, double u, int head, quint32 key,
+    double pixelValue(const ShowPlan &p, const RoleCard &c, double u, int count, int head, quint32 key,
                       const MusicalState &s) const;
     double fieldValue(const ShowPlan &p, const RoleCard &c, const Emitter &e, const MusicalState &s,
                       const Rig &rig) const;
@@ -101,29 +112,51 @@ private:
                       const MusicalState &s, const Rig &rig, EmitterOut &out) const;
     double accentValue(const Accent &a, double since, const ShowPlan &p, const MusicalState &s) const;
     double spatialMask(const ShowPlan &p, int role, const Emitter &e, const Rig &rig) const;
+    double effectU(const Emitter &e, bool reverse) const { return reverse ? 1.0 - e.u : e.u; }
     double emitterU(const Emitter &e, const Rig &rig, bool reverse) const;
 
     Vec3 moveTarget(const ShowPlan &p, const MoveCard &m, const RigFixture &rf, const MusicalState &s,
                     const Rig &rig, bool focus) const;
     Vec3 presetPoint(int preset, const RigFixture &rf, const Rig &rig, int formation) const;
-    void aim(const RigFixture &rf, const Vec3 &target, const Rig &rig, FixtureState &st) const;
+    /** Pan / tilt for a target, never faster than the head can follow in \a dt seconds. */
+    void aim(const RigFixture &rf, const Vec3 &target, const Rig &rig, double speed, double dt, FixtureState &st) const;
+    /** Pan / tilt DMX values for a target, nearest to the previous ones (-1: none). */
+    void solve(const RigFixture &rf, const Vec3 &target, const Rig &rig, double prevPan, double prevTilt,
+               double &pan, double &tilt) const;
+    /** Turn the head towards pan / tilt with limited speed and acceleration. */
+    static void follow(const RigFixture &rf, double pan, double tilt, double speed, double dt, FixtureState &st);
+    /** Slow a movement down until every head can follow it (8.5). */
+    void fitMovement(ShowPlan &plan, const MusicalState &s, const Rig &rig);
+    Vec3 shapeTarget(const ShowPlan &p, const MoveCard &m, const RigFixture &rf, const Rig &rig,
+                     double cycles, double steps) const;
+    void testHeads(const ShowPlan &plan, const MusicalState &s, const RigFixture &rf, const Rig &rig,
+                   double dt, FixtureState &st, double &light);
+
     Vec3 beamSafety(const ShowPlan &p, const RigFixture &rf, const Vec3 &target, const Rig &rig,
                     double &intensityScale) const;
 
     double beatsSince(double startBeat, qint64 startMs, const MusicalState &s) const;
+    /** Movement cycles done at the current beat. */
+    static double moveCycles(const MoveCard &m, const MusicalState &s, double beat);
 
     ShowPlan m_from;
     ShowPlan m_last;
     bool m_hasLast;
-    double m_blendStartBeat;
     qint64 m_blendStartMs;
-    double m_blendBeats;
+    double m_blendSec;
+    bool m_fromFrozen;                              //!< fade from the last picture, not from a running look
+    QHash<quint32, QVector<EmitterOut> > m_lastHeads, m_fromHeads;
+    QHash<quint32, Vec3> m_fromTargets;
     QList<Accent> m_accents;
     QList<double> m_kicks, m_snares, m_hats;
+    PixelMusic m_music;                             //!< the music for the effects of the LED rows
     double m_stutterAnchor;
     bool m_stutterOn;
     qint64 m_darkSinceMs;
     qint64 m_lastMs;
+    QHash<QByteArray, double> m_travel;             //!< degrees per cycle / longest step of a movement
+    qint64 m_testSinceMs;
+    double m_lastCycleRate;                         //!< movement cycles per beat
     QList<qint64> m_globalFlashes;
     int m_suppressed;
     QHash<quint32, FixtureState> m_state;

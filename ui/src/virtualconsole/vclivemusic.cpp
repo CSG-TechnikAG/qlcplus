@@ -285,7 +285,11 @@ VCLiveMusic::VCLiveMusic(QWidget *parent, Doc *doc)
     , m_consumer(MusicDataServer::instance()->attachConsumer())
     , m_localAudio(false)
     , m_conceptLayoutDirty(true)
+    , m_seekFraction(-1.0)
     , m_operatorBar(NULL)
+    , m_headBar(NULL)
+    , m_headSpeedSlider(NULL)
+    , m_headSpeedLabel(NULL)
     , m_playlistButton(NULL)
 {
     setObjectName(VCLiveMusic::staticMetaObject.className());
@@ -359,6 +363,7 @@ VCLiveMusic::VCLiveMusic(QWidget *parent, Doc *doc)
     m_progressBar->setValue(0);
     m_progressBar->setTextVisible(false);
     m_progressBar->setFixedHeight(4);
+    m_progressBar->installEventFilter(this);
     progressRow->addWidget(m_progressBar, 1);
 
     m_timeLabel = new QLabel("--:--", this);
@@ -393,6 +398,16 @@ VCLiveMusic::VCLiveMusic(QWidget *parent, Doc *doc)
     m_playButton->setToolTip(tr("Play / pause"));
     m_playButton->setFocusPolicy(Qt::TabFocus);
     controlsLayout->addWidget(m_playButton);
+
+    m_stopButton = new QToolButton(this);
+    m_stopButton->setObjectName("stopButton");
+    m_stopButton->setProperty("uiRole", "ghost");
+    m_stopButton->setIcon(AppIcons::icon("square", 15));
+    m_stopButton->setIconSize(QSize(15, 15));
+    m_stopButton->setFixedSize(26, 24);
+    m_stopButton->setToolTip(tr("Stop: the light show fades to black"));
+    m_stopButton->setFocusPolicy(Qt::TabFocus);
+    controlsLayout->addWidget(m_stopButton);
 
     m_nextButton = new QToolButton(this);
     m_nextButton->setProperty("uiRole", "ghost");
@@ -462,6 +477,7 @@ VCLiveMusic::VCLiveMusic(QWidget *parent, Doc *doc)
             m_concept->reset();
     });
     mainLayout->addWidget(m_operatorBar);
+    mainLayout->addWidget(m_headBar);
     mainLayout->addWidget(m_presetContainer);
 
     mainLayout->addStretch(1);
@@ -480,6 +496,14 @@ VCLiveMusic::VCLiveMusic(QWidget *parent, Doc *doc)
             m_doc->setModified();
         MusicPlaylistDialog::showPlaylist(this);
     });
+    connect(m_stopButton, &QToolButton::clicked,
+            this, &VCLiveMusic::slotStopClicked);
+    connect(MusicPlaylistPlayer::instance(), &MusicPlaylistPlayer::stateChanged,
+            this, &VCLiveMusic::updatePlaybackControls);
+    connect(MusicPlaylistPlayer::instance(), &MusicPlaylistPlayer::itemsChanged,
+            this, &VCLiveMusic::updatePlaybackControls);
+    connect(MusicPlaylistPlayer::instance(), &MusicPlaylistPlayer::currentChanged,
+            this, &VCLiveMusic::updatePlaybackControls);
     connect(m_volumeButton, &QToolButton::clicked,
             this, &VCLiveMusic::slotVolumeButtonClicked);
     connect(m_volumeSlider, &QSlider::valueChanged,
@@ -509,6 +533,12 @@ VCLiveMusic::VCLiveMusic(QWidget *parent, Doc *doc)
         update();
         updateUI(m_lastInfo);
     });
+
+    // the show uses the fixtures of the open workspace: follow the patch
+    connect(m_doc, &Doc::fixtureAdded, this, &VCLiveMusic::slotFixturesChanged);
+    connect(m_doc, &Doc::fixtureRemoved, this, &VCLiveMusic::slotFixturesChanged);
+    connect(m_doc, &Doc::fixtureChanged, this, &VCLiveMusic::slotFixturesChanged);
+    m_fixtureStamp = fixtureStamp();
 
     // Follow calibrated stage/room geometry so moving heads aim at real
     // stage and room points instead of using raw pan/tilt percentages.
@@ -579,6 +609,10 @@ void VCLiveMusic::enableWidgetUI(bool enable)
     m_presetContainer->setEnabled(enable);
     if (m_operatorBar != NULL)
         m_operatorBar->setEnabled(enable);
+    if (m_headBar != NULL)
+        m_headBar->setEnabled(enable);
+    if (enable == false && m_concept != NULL && m_concept->director().headTest())
+        conceptControl(QStringLiteral("head_test"), false);
     updatePlaybackControls();
 }
 
@@ -588,13 +622,102 @@ void VCLiveMusic::updatePlaybackControls()
     const bool configured = (m_client != NULL && m_client->isConfigured());
     const bool controls = uiEnabled && configured;
 
-    m_prevButton->setEnabled(controls);
-    m_playButton->setEnabled(controls);
-    m_nextButton->setEnabled(controls);
+    // the playlist also plays in Design mode, like in its own window
+    MusicPlaylistPlayer *player = MusicPlaylistPlayer::instance();
+    const bool playlist = playlistControls();
+    const bool active = playlist && player->state() != MusicPlaylistPlayer::Stopped;
+    const bool playing = playlist ? player->state() == MusicPlaylistPlayer::Playing : m_playback.playing;
+    const bool seekable = active && conceptMode();
 
-    const bool volumeEnabled = controls && m_playback.canControlVolume;
+    m_prevButton->setEnabled(playlist ? active : controls);
+    m_playButton->setEnabled(playlist || controls);
+    m_nextButton->setEnabled(playlist ? active && player->currentIndex() + 1 < player->count() : controls);
+    m_stopButton->setVisible(playlist);
+    m_stopButton->setEnabled(active);
+    m_playButton->setIcon(AppIcons::icon(playing ? "pause" : "play", 17));
+    m_playButton->setToolTip(playing ? tr("Pause") : (playlist ? tr("Play playlist") : tr("Play")));
+    m_progressBar->setFixedHeight(seekable ? 8 : 4);
+    m_progressBar->setCursor(seekable ? Qt::PointingHandCursor : Qt::ArrowCursor);
+    m_progressBar->setToolTip(seekable ? tr("Click to jump to this position") : QString());
+
+    const double volume = qBound(0.0, playlist ? player->volume() : m_playback.volume, 1.0);
+    m_volumeButton->setIcon(AppIcons::icon(volume > 0.01 ? "volume-2" : "volume-x", 16));
+    if (m_volumeSlider->isSliderDown() == false && m_volumeDebounce->isActive() == false)
+    {
+        const bool syncing = m_syncingControls;
+        m_syncingControls = true;
+        m_volumeSlider->setValue(int(volume * 100.0 + 0.5));
+        m_syncingControls = syncing;
+        m_pendingVolume = int(volume * 100.0 + 0.5);
+    }
+
+    const bool volumeEnabled = playlist || (controls && m_playback.canControlVolume);
     m_volumeButton->setEnabled(volumeEnabled);
     m_volumeSlider->setEnabled(volumeEnabled);
+}
+
+bool VCLiveMusic::playlistControls() const
+{
+    const MusicPlaylistPlayer *player = MusicPlaylistPlayer::instance();
+    if (player->count() == 0)
+        return false;
+    // a stopped playlist leaves the buttons to a player that is running
+    return player->state() != MusicPlaylistPlayer::Stopped || m_playback.playing == false;
+}
+
+void VCLiveMusic::seekPlaylist(double fraction)
+{
+    MusicPlaylistPlayer *player = MusicPlaylistPlayer::instance();
+    if (player->state() == MusicPlaylistPlayer::Stopped || player->duration() <= 0.0)
+        return;
+    player->seek(qBound(0.0, fraction, 1.0) * player->duration());
+}
+
+bool VCLiveMusic::eventFilter(QObject *object, QEvent *event)
+{
+    if (object == m_progressBar && conceptMode() && playlistControls()
+            && MusicPlaylistPlayer::instance()->state() != MusicPlaylistPlayer::Stopped
+            && (event->type() == QEvent::MouseButtonPress || event->type() == QEvent::MouseButtonRelease
+                || event->type() == QEvent::MouseMove))
+    {
+        const QMouseEvent *mouse = static_cast<QMouseEvent *>(event);
+        const double x = mouse->pos().x();
+        const double fraction = x / qMax(1, m_progressBar->width());
+        if (event->type() == QEvent::MouseButtonPress && mouse->button() == Qt::LeftButton)
+            m_seekFraction = fraction;
+        else if (event->type() == QEvent::MouseMove && m_seekFraction >= 0.0)
+            m_seekFraction = fraction;
+        else if (event->type() == QEvent::MouseButtonRelease && m_seekFraction >= 0.0)
+        {
+            m_seekFraction = -1.0;
+            seekPlaylist(fraction);
+        }
+        if (m_seekFraction >= 0.0)
+            m_progressBar->setValue(int(qBound(0.0, m_seekFraction, 1.0) * 1000.0));
+        return true;    // do not start dragging the widget
+    }
+    return VCWidget::eventFilter(object, event);
+}
+
+QList<QPair<quint32, const void *> > VCLiveMusic::fixtureStamp() const
+{
+    QList<QPair<quint32, const void *> > stamp;
+    for (const Fixture *fixture : m_doc->fixtures())
+        stamp << qMakePair(fixture->id(), static_cast<const void *>(fixture));
+    return stamp;
+}
+
+void VCLiveMusic::slotFixturesChanged()
+{
+    for (VCLiveMusicPreset *preset : m_presets)
+        preset->syncFixtures(m_doc);
+    m_fixtureStamp = fixtureStamp();
+    // a widget added before the first fixture starts to work now
+    if (m_presets.isEmpty() && ensureDefaultPreset() && m_currentPresetIndex < 0)
+        setCurrentPresetIndex(0);
+    // the rig keeps pointers to the fixtures: rebuild it in any case
+    applyCurrentPreset();
+    updateUI(m_lastInfo);
 }
 
 void VCLiveMusic::setLiveEnabled(bool enabled)
@@ -680,13 +803,7 @@ bool VCLiveMusic::ensureDefaultPreset()
 
     VCLiveMusicPreset preset(presetInputBaseId);
     preset.m_name = tr("Full stage");
-    for (Fixture *fixture : m_doc->fixtures())
-    {
-        LiveMusic::FixtureConfig config;
-        config.fixtureId = fixture->id();
-        config.allChannels = true;
-        preset.m_fixtures.append(config);
-    }
+    preset.addShowFixtures(m_doc);
     addPreset(preset);
     return true;
 }
@@ -1027,10 +1144,15 @@ void VCLiveMusic::slotThumbnailReady(const QString &songKey,
 
 void VCLiveMusic::slotTick()
 {
+    // remapping replaces all fixtures of the workspace without a signal
+    if (fixtureStamp() != m_fixtureStamp)
+        slotFixturesChanged();
+
     if (conceptMode())
     {
         const bool operate = m_doc->mode() == Doc::Operate && isDisabled() == false && isEnabled();
-        renderConcept(operate && m_liveEnabled);
+        // the speed test also works while the show is off
+        renderConcept(operate && (m_liveEnabled || m_concept->director().headTest()));
         return;
     }
 
@@ -1203,19 +1325,6 @@ void VCLiveMusic::updateUI(const LiveMusic::FrameInfo &info)
     m_liveLabel->setStyleSheet(QString("color: %1;").arg(
             (m_liveEnabled ? theme->accent() : theme->color(Theme::TextDim)).name()));
 
-    m_playButton->setIcon(AppIcons::icon(m_playback.playing ? "pause" : "play", 17));
-    m_playButton->setToolTip(m_playback.playing ? tr("Pause") : tr("Play"));
-
-    const double volume = qBound(0.0, m_playback.volume, 1.0);
-    m_volumeButton->setIcon(AppIcons::icon(volume > 0.01 ? "volume-2" : "volume-x", 16));
-    if (m_volumeSlider->isSliderDown() == false)
-    {
-        m_syncingControls = true;
-        m_volumeSlider->setValue(int(volume * 100.0 + 0.5));
-        m_syncingControls = false;
-    }
-    m_pendingVolume = int(volume * 100.0 + 0.5);
-
     updatePlaybackControls();
 
     for (QPushButton *button : m_presetButtons.keys())
@@ -1236,24 +1345,54 @@ void VCLiveMusic::updateUI(const LiveMusic::FrameInfo &info)
 
 void VCLiveMusic::slotPrevClicked()
 {
-    if (m_client != NULL)
+    if (playlistControls())
+        MusicPlaylistPlayer::instance()->previous();
+    else if (m_client != NULL)
         m_client->previous();
 }
 
 void VCLiveMusic::slotPlayClicked()
 {
-    if (m_client != NULL)
+    if (playlistControls())
+    {
+        MusicPlaylistPlayer *player = MusicPlaylistPlayer::instance();
+        if (player->state() == MusicPlaylistPlayer::Playing)
+            player->pause();
+        else
+            player->play();
+    }
+    else if (m_client != NULL)
         m_client->playPause();
+}
+
+void VCLiveMusic::slotStopClicked()
+{
+    MusicPlaylistPlayer::instance()->stop();
 }
 
 void VCLiveMusic::slotNextClicked()
 {
-    if (m_client != NULL)
+    if (playlistControls())
+        MusicPlaylistPlayer::instance()->next();
+    else if (m_client != NULL)
         m_client->next();
 }
 
 void VCLiveMusic::slotVolumeButtonClicked()
 {
+    if (playlistControls())
+    {
+        MusicPlaylistPlayer *player = MusicPlaylistPlayer::instance();
+        if (player->volume() > 0.01)
+        {
+            m_lastVolumeBeforeMute = player->volume();
+            player->setVolume(0.0);
+        }
+        else
+            player->setVolume(m_lastVolumeBeforeMute > 0.01 ? m_lastVolumeBeforeMute : 1.0);
+        updatePlaybackControls();
+        return;
+    }
     if (m_client == NULL)
         return;
     if (m_playback.volume > 0.01)
@@ -1272,6 +1411,14 @@ void VCLiveMusic::slotVolumeSliderChanged(int value)
     if (m_syncingControls)
         return;
     m_pendingVolume = value;
+    if (playlistControls())
+    {
+        // local playback: no need to wait for the end of the movement
+        MusicPlaylistPlayer::instance()->setVolume(value / 100.0);
+        if (value > 0)
+            m_lastVolumeBeforeMute = value / 100.0;
+        return;
+    }
     m_volumeDebounce->start();
 }
 
@@ -1496,20 +1643,17 @@ bool VCLiveMusic::loadXML(QXmlStreamReader &root)
     }
 
     resetPresets();
-    for (const VCLiveMusicPreset &preset : newPresets)
+    for (VCLiveMusicPreset &preset : newPresets)
+    {
+        preset.syncFixtures(m_doc);
         addPreset(preset);
+    }
 
     if (m_presets.isEmpty() && m_doc != NULL && m_doc->fixtures().isEmpty() == false)
     {
         VCLiveMusicPreset preset(presetInputBaseId);
         preset.m_name = tr("Full stage");
-        for (Fixture *fixture : m_doc->fixtures())
-        {
-            LiveMusic::FixtureConfig config;
-            config.fixtureId = fixture->id();
-            config.allChannels = true;
-            preset.m_fixtures.append(config);
-        }
+        preset.addShowFixtures(m_doc);
         addPreset(preset);
         if (currentPreset < 0)
             currentPreset = 0;
@@ -1604,11 +1748,15 @@ void VCLiveMusic::applyConceptPreset()
         ds.harmonic = cs.harmonic;
         ds.expertFlash = cs.expertFlash;
         ds.expertFlashHz = cs.expertFlashHz;
+        ds.riserFlashLimit = cs.riserFlashLimit;
         ds.atmosphereAvailable = cs.atmosphere;
         ds.fogEnabled = cs.fogEnabled && preset->m_settings.allowSmoke;
         ds.variety = cs.variety;
+        ds.allowStrobe = preset->m_settings.allowStrobe;
+        ds.maxStrobeSec = preset->m_settings.maxStrobeSeconds;
         ds.fullBlackout = cs.fullBlackout;
         ds.energyBias = cs.energyBias;
+        ds.headSpeed = cs.headSpeed;
         ds.paletteLock = cs.paletteLock;
         ds.excitement = qBound(0.0, preset->m_settings.energy / 100.0, 1.0);
         ds.grandMaster = qBound(0.0, preset->m_settings.intensityLimit / 100.0, 1.0);
@@ -1721,6 +1869,24 @@ void VCLiveMusic::updateLocalAudio()
     MusicDataServer::instance()->requestLocalAudio(m_doc, want);
 }
 
+bool VCLiveMusic::localAudioWanted() const
+{
+    // The playlist knows its songs exactly. The audio input would mix room
+    // noise into the show and keep it running after the music has stopped.
+    if (MusicPlaylistPlayer::instance()->count() == 0)
+        return true;
+    if (MusicPlaylistPlayer::instance()->state() != MusicPlaylistPlayer::Stopped)
+        return false;
+    const MusicMode::SourceRegistry &registry = MusicDataServer::instance()->registry();
+    for (const MusicMode::DeckRef &ref : registry.decks())
+    {
+        const MusicMode::DeckState *deck = registry.deckState(ref);
+        if (deck != NULL && deck->playing && ref.sourceId != MusicPlaylistPlayer::sourceId())
+            return true;
+    }
+    return false;
+}
+
 void VCLiveMusic::renderConcept(bool output)
 {
     MusicDataServer *hub = MusicDataServer::instance();
@@ -1732,10 +1898,22 @@ void VCLiveMusic::renderConcept(bool output)
     const QList<MusicMode::ControlCommand> controls = hub->takeControls(m_consumer);
     const VCLiveMusicPreset *preset = currentPreset();
     MusicMode::LiveFeatures local;
-    if (preset != NULL && preset->m_concept.localAudio)
+    if (preset != NULL && preset->m_concept.localAudio && localAudioWanted())
         local = hub->localFeatures();
 
-    const MusicMode::DmxFrame frame = m_concept->render(m_doc, hub->registry(), now, events, controls, local);
+    MusicMode::DmxFrame frame = m_concept->render(m_doc, hub->registry(), now, events, controls, local);
+    if (output && m_liveEnabled == false)
+    {
+        // only the heads under test, the other lights belong to somebody else
+        QSet<quint32> heads;
+        for (const MusicMode::RigFixture &rf : m_concept->rig().fixtures())
+        {
+            if (rf.isMover)
+                heads.insert(rf.id);
+        }
+        for (MusicMode::DmxFrame::iterator it = frame.begin(); it != frame.end();)
+            it = heads.contains(it.key().first) ? std::next(it) : frame.erase(it);
+    }
     if (controls.isEmpty() == false)
         updateOperatorBar();
 
@@ -1813,7 +1991,9 @@ void VCLiveMusic::updateConceptUI()
     QString song = title;
     if (song.isEmpty())
     {
-        if (hub->registry().hasSources() == false && m_concept->state().sourcesLost)
+        if (playlistControls())
+            song = tr("Playlist ready: %1 song(s)").arg(MusicPlaylistPlayer::instance()->count());
+        else if (hub->registry().hasSources() == false && m_concept->state().sourcesLost)
             song = hub->isListening() ? tr("Waiting for music data (port %1)...").arg(hub->port())
                                       : tr("Music Data API offline: %1").arg(hub->errorString());
         else if (s.silence)
@@ -1854,12 +2034,12 @@ void VCLiveMusic::updateConceptUI()
     m_timeLabel->setText(QString("%1 / %2")
             .arg(QTime(0, 0).addSecs(int(position)).toString("mm:ss"))
             .arg(duration > 0.0 ? QTime(0, 0).addSecs(int(duration)).toString("mm:ss") : "--:--"));
-    m_progressBar->setValue(duration > 0.0 ? int(qBound(0.0, position / duration, 1.0) * 1000.0) : 0);
+    if (m_seekFraction < 0.0)
+        m_progressBar->setValue(duration > 0.0 ? int(qBound(0.0, position / duration, 1.0) * 1000.0) : 0);
 
     m_enableSwitch->setChecked(m_liveEnabled);
     m_liveLabel->setStyleSheet(QString("color: %1;").arg(
             (m_liveEnabled ? theme->accent() : theme->color(Theme::TextDim)).name()));
-    m_playButton->setIcon(AppIcons::icon(m_playback.playing ? "pause" : "play", 17));
     updatePlaybackControls();
 
     for (QPushButton *button : m_presetButtons.keys())
@@ -1938,6 +2118,65 @@ void VCLiveMusic::buildOperatorBar()
     layout->addStretch(1);
     m_operatorBar->setVisible(false);
     m_operatorBar->setEnabled(false);
+
+    // how fast the moving heads may turn: found out with the test button
+    m_headBar = new QWidget(this);
+    m_headBar->setObjectName("headBar");
+    QHBoxLayout *headLayout = new QHBoxLayout(m_headBar);
+    headLayout->setContentsMargins(0, 0, 0, 0);
+    headLayout->setSpacing(4);
+    QLabel *headLabel = new QLabel(tr("HEAD SPEED"), m_headBar);
+    headLabel->setFont(f);
+    headLayout->addWidget(headLabel);
+    m_headSpeedSlider = new QSlider(Qt::Horizontal, m_headBar);
+    m_headSpeedSlider->setObjectName("headSpeedSlider");
+    m_headSpeedSlider->setRange(10, 300);
+    m_headSpeedSlider->setSingleStep(5);
+    m_headSpeedSlider->setPageStep(10);
+    m_headSpeedSlider->setValue(80);
+    m_headSpeedSlider->setFocusPolicy(Qt::TabFocus);
+    m_headSpeedSlider->setToolTip(tr("Fastest movement of the moving heads. The show slows its movements down until the "
+                                     "heads can follow. Press TEST and raise the speed until the heads no longer "
+                                     "reach both ends in time, then go back a little."));
+    headLayout->addWidget(m_headSpeedSlider, 1);
+    m_headSpeedLabel = new QLabel(m_headBar);
+    m_headSpeedLabel->setFont(f);
+    m_headSpeedLabel->setMinimumWidth(40);
+    m_headSpeedLabel->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+    headLayout->addWidget(m_headSpeedLabel);
+    QToolButton *test = new QToolButton(m_headBar);
+    test->setObjectName("headTestButton");
+    test->setText(tr("TEST"));
+    test->setToolTip(tr("All moving heads swing by 90 degrees at exactly this speed, also without music. The light "
+                        "blinks twice when a head should have arrived: if it is still moving then, the speed is too high."));
+    test->setFont(f);
+    test->setFixedHeight(20);
+    test->setMinimumWidth(36);
+    test->setCheckable(true);
+    test->setFocusPolicy(Qt::TabFocus);
+    headLayout->addWidget(test);
+    m_operatorButtons.insert(QStringLiteral("head_test"), test);
+    connect(test, &QToolButton::toggled, this, [this](bool on)
+    {
+        if (m_syncingControls == false)
+            conceptControl(QStringLiteral("head_test"), on);
+    });
+    connect(m_headSpeedSlider, &QSlider::valueChanged, this, [this](int value)
+    {
+        m_headSpeedLabel->setText(tr("%1 °/s").arg(value));
+        if (m_syncingControls)
+            return;
+        VCLiveMusicPreset *preset = currentPreset();
+        if (preset != NULL && qRound(preset->m_concept.headSpeed) != value)
+        {
+            preset->m_concept.headSpeed = value;
+            m_doc->setModified();
+        }
+        m_concept->control(QStringLiteral("head_speed"), value);
+    });
+    m_headSpeedLabel->setText(tr("%1 °/s").arg(m_headSpeedSlider->value()));
+    m_headBar->setVisible(false);
+    m_headBar->setEnabled(false);
 }
 
 void VCLiveMusic::updateOperatorBar()
@@ -1957,5 +2196,23 @@ void VCLiveMusic::updateOperatorBar()
     sync("hold_look", d.holdLook());
     sync("dj_spot", d.djSpot());
     sync("safe_mode", d.safeMode());
+    sync("head_test", d.headTest());
+    if (m_headBar != NULL)
+    {
+        const VCLiveMusicPreset *preset = currentPreset();
+        bool movers = false;
+        if (preset != NULL)
+        {
+            for (const LiveMusic::FixtureConfig &fc : preset->m_fixtures)
+            {
+                const Fixture *fxi = m_doc->fixture(fc.fixtureId);
+                for (quint32 ch = 0; movers == false && fxi != NULL && ch < fxi->channels(); ch++)
+                    movers = fxi->channel(ch) != NULL && fxi->channel(ch)->group() == QLCChannel::Pan;
+            }
+        }
+        m_headBar->setVisible(conceptMode() && movers);
+        if (preset != NULL)
+            m_headSpeedSlider->setValue(qRound(preset->m_concept.headSpeed));
+    }
     m_syncingControls = false;
 }

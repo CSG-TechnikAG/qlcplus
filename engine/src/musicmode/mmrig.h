@@ -23,6 +23,7 @@
 #include <QPair>
 #include <QSet>
 #include <QString>
+#include <cmath>
 
 #include "livemusicengine.h"
 #include "mmtypes.h"
@@ -124,7 +125,8 @@ struct Vec3
 struct Emitter
 {
     Emitter() : xn(0), yn(0.5), zn(0.5), azimuth(0), radiusDj(0), heightLayer(HeightMid),
-                side(0), order(0.5), checker(0) { }
+                side(0), order(0.5), checker(0), rank(0), count(1), u(0.5), field(-1),
+                cell(0), cells(1), line(0), lines(1), fx(0.5), fy(0.5) { }
     Vec3 pos;           //!< concept coordinates (m)
     double xn;          //!< -1..1 across the rig
     double yn;          //!< 0 back .. 1 front
@@ -135,6 +137,24 @@ struct Emitter
     int side;           //!< -1 left, 0 centre, +1 right
     double order;       //!< 0..1 order fallback (L0)
     int checker;        //!< 0/1 spatial checkerboard parity
+    int rank;           //!< position within the emitters of the same role, left to right
+    int count;          //!< number of emitters of the same role
+    double u;           //!< rank as 0..1, evenly spaced: effects never run through gaps
+    int field;          //!< LED row or matrix this light belongs to, -1 = none
+    int cell, cells;    //!< place in its line of the row / matrix, left to right
+    int line, lines;    //!< line of a matrix, bottom to top
+    double fx, fy;      //!< the same as 0..1
+};
+
+/** LED bars that hang next to each other (or above each other) work as one. */
+struct PixelField
+{
+    PixelField() : cells(0), lines(1), centerX(0), flip(false) { }
+    QList<int> bars;    //!< fixture indices, left to right
+    int cells;          //!< LEDs of the longest line
+    int lines;
+    double centerX;
+    bool flip;          //!< mirrors a twin on the other side of the stage
 };
 
 struct RigHead
@@ -208,8 +228,22 @@ struct RigFixture
     int cluster;
     bool calibrated;
     double panK, panT, tiltK, tiltT;
+    bool focusPick;         //!< lights the performer during vocals and solos
+    int moverIndex;         //!< place among all moving heads, left to right (-1: no head)
+    int lampIndex;          //!< place in the row of all other lamps (-1: none)
+    bool placed;            //!< has a real position
+    double width, height;   //!< size of the area with the lights in metres
+    int headColumns, headRows;
+    bool joined;            //!< part of a row or matrix of several bars
+    /** Real degrees per DMX step, from the calibration if there is one. */
+    double panDegrees() const { return calibrated ? qAbs(panK) * 180.0 / M_PI : qMax(90, panMax) / 255.0; }
+    double tiltDegrees() const { return calibrated ? qAbs(tiltK) * 180.0 / M_PI : qMax(90, tiltMax) / 255.0; }
 
     bool hasRole(int r) const { return (roles & roleBit(r)) != 0; }
+    /** Role the heads render: the segments of strobe hybrids are PIXEL, only
+     *  their white bar is the strobe. */
+    int headRole() const { return role == RoleStrobe && hasRole(RolePixel) && heads.size() > 1
+                ? int(RolePixel) : role; }
     int emitterCount() const { return heads.isEmpty() ? 1 : heads.size(); }
 };
 
@@ -228,7 +262,20 @@ public:
     bool hasRole(int role) const { return (m_roles & roleBit(role)) != 0; }
     RoleMask roles() const { return m_roles; }
     QList<int> fixturesWithRole(int role) const;
+    /** Roles that are really rendered by a fixture of this rig. */
+    RoleMask renderedRoles() const;
+    /** Number of lights (heads) that render a role. */
+    int emitterCount(int role) const;
+    /** True if a role has lights on the left and on the right. */
+    bool onBothSides(int role) const;
     int count() const { return m_fixtures.size(); }
+    int moverCount() const { return m_moverCount; }
+    int lampCount() const { return m_lampCount; }
+    /** Rows and matrices of LED bars, the largest first. */
+    const QList<PixelField> &pixelFields() const { return m_fields; }
+    /** Footprint of the stage in metres (0 = unknown); it lies behind y = 0. */
+    double stageWidth() const { return m_stageWidth; }
+    double stageDepth() const { return m_stageDepth; }
 
     /** Concept point <-> Stage Geometry world. */
     Vec3 toWorld(const Vec3 &conceptPoint) const;
@@ -256,6 +303,16 @@ public:
 private:
     void classifyChannels(RigFixture &rf);
     void applyModelPolicy(RigFixture &rf);
+    /** Spread the automatic roles over the fixtures that are really there. */
+    void balanceRoles(const QHash<quint32, int> &fixedRoles);
+    /** Choose the one or two moving heads for the performer. */
+    void pickFocus(const QHash<quint32, int> &fixedRoles);
+    /** Number the emitters of every role from left to right. */
+    void rankEmitters();
+    /** Number the heads from left to right and the lamps along the rig. */
+    void numberLamps();
+    /** Join LED bars that hang end to end or above each other. */
+    void joinBars();
     void buildSpatial(Doc *doc, const QList<LayoutInput> &layout, const RoomInput &room);
 
     QList<RigFixture> m_fixtures;
@@ -267,6 +324,9 @@ private:
     Vec3 m_roomMin, m_roomMax;
     double m_eyeLow, m_eyeHigh;
     double m_extent;
+    double m_stageWidth, m_stageDepth;
+    int m_moverCount, m_lampCount;
+    QList<PixelField> m_fields;
     QStringList m_warnings;
 };
 

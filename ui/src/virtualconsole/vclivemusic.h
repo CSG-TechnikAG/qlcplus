@@ -86,6 +86,9 @@ public:
     /** @reimp */
     void enableWidgetUI(bool enable) override;
 
+    /** Clicks on the progress bar jump within the playlist song. */
+    bool eventFilter(QObject *object, QEvent *event) override;
+
     /*********************************************************************
      * Presets
      *********************************************************************/
@@ -171,6 +174,8 @@ private slots:
     void slotPrevClicked();
     void slotPlayClicked();
     void slotNextClicked();
+    void slotStopClicked();
+    void slotFixturesChanged();
     void slotVolumeButtonClicked();
     void slotVolumeSliderChanged(int value);
     void slotVolumeDebounce();
@@ -183,6 +188,11 @@ private:
     void clearOutput();
     void refreshStageCalibration();
     void updatePlaybackControls();
+    /** True when the buttons drive the playlist instead of SongRequest. */
+    bool playlistControls() const;
+    void seekPlaylist(double fraction);
+    /** False when the audio input would only disturb the playlist show. */
+    bool localAudioWanted() const;
 
     // Music Mode concept engine
     void applyConceptPreset();
@@ -219,6 +229,11 @@ private:
     bool m_localAudio;
     bool m_conceptLayoutDirty;
 
+    /** The fixtures of the workspace the show was last set up for. */
+    QList<QPair<quint32, const void *> > fixtureStamp() const;
+    QList<QPair<quint32, const void *> > m_fixtureStamp;
+    double m_seekFraction;      //!< position being chosen on the progress bar, -1 = none
+
     /*********************************************************************
      * Widgets
      *********************************************************************/
@@ -228,6 +243,7 @@ private:
     ThumbnailWidget *m_thumbnail;
     QToolButton *m_prevButton;
     QToolButton *m_playButton;
+    QToolButton *m_stopButton;
     QToolButton *m_nextButton;
     QToolButton *m_volumeButton;
     QSlider *m_volumeSlider;
@@ -240,6 +256,9 @@ private:
     QWidget *m_presetContainer;
     FlowLayout *m_presetLayout;
     QWidget *m_operatorBar;
+    QWidget *m_headBar;             //!< speed of the moving heads and its test
+    QSlider *m_headSpeedSlider;
+    QLabel *m_headSpeedLabel;
     QToolButton *m_playlistButton;
     QHash<QString, QToolButton *> m_operatorButtons;
 

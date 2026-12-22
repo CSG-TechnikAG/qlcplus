@@ -12,15 +12,22 @@
 #include <algorithm>
 
 #include "vclivemusicpreset.h"
+#include "qlcfixturedef.h"
+#include "qlcfixturemode.h"
+#include "fixture.h"
+#include "doc.h"
 #include "qlcfile.h"
 #include "vcwidget.h"
 
 VCLiveMusicPreset::VCLiveMusicPreset(quint8 id)
     : m_id(id)
+    , m_synced(false)
 {
 }
 
 VCLiveMusicPreset::VCLiveMusicPreset(const VCLiveMusicPreset &preset)
+    : m_id(preset.m_id)
+    , m_synced(false)
 {
     *this = preset;
 }
@@ -36,6 +43,9 @@ VCLiveMusicPreset &VCLiveMusicPreset::operator=(const VCLiveMusicPreset &preset)
         m_id = preset.m_id;
         m_name = preset.m_name;
         m_fixtures = preset.m_fixtures;
+        m_models = preset.m_models;
+        m_excluded = preset.m_excluded;
+        m_synced = preset.m_synced;
         m_settings = preset.m_settings;
         m_concept = preset.m_concept;
         m_keySequence = preset.m_keySequence;
@@ -63,6 +73,117 @@ bool VCLiveMusicPreset::compare(const VCLiveMusicPreset *left,
                                 const VCLiveMusicPreset *right)
 {
     return *left < *right;
+}
+
+/*********************************************************************
+ * Fixtures of the workspace
+ *********************************************************************/
+
+QString VCLiveMusicPreset::fixtureSignature(const Fixture *fixture)
+{
+    if (fixture == NULL)
+        return QString();
+    const QLCFixtureDef *def = fixture->fixtureDef();
+    const QLCFixtureMode *mode = fixture->fixtureMode();
+    return QString("%1/%2/%3/%4")
+            .arg(def != NULL ? def->manufacturer() : QString(),
+                 def != NULL ? def->model() : QString(),
+                 mode != NULL ? mode->name() : QString())
+            .arg(fixture->channels());
+}
+
+bool VCLiveMusicPreset::isShowFixture(const Fixture *fixture)
+{
+    return fixture != NULL && fixture->fixtureDef() != NULL && fixture->fixtureMode() != NULL
+            && fixture->type() != QLCFixtureDef::Dimmer;
+}
+
+void VCLiveMusicPreset::addShowFixtures(const Doc *doc)
+{
+    if (doc == NULL)
+        return;
+    for (const Fixture *fixture : doc->fixtures())
+    {
+        if (isShowFixture(fixture) == false || fixtureConfig(fixture->id()) != NULL)
+            continue;
+        LiveMusic::FixtureConfig config;
+        config.fixtureId = fixture->id();
+        config.allChannels = true;
+        m_fixtures.append(config);
+        m_models.insert(fixture->id(), fixtureSignature(fixture));
+        m_excluded.remove(fixture->id());
+    }
+    m_synced = true;
+}
+
+bool VCLiveMusicPreset::syncFixtures(const Doc *doc)
+{
+    if (doc == NULL || doc->fixtures().isEmpty())
+        return false;
+
+    bool changed = false;
+
+    // presets of older versions: fixtures missing in the preset were left out
+    // on purpose, unless the show could not have used them anyway
+    if (m_synced == false)
+    {
+        for (const Fixture *fixture : doc->fixtures())
+        {
+            if (fixtureConfig(fixture->id()) != NULL)
+                m_models.insert(fixture->id(), fixtureSignature(fixture));
+            else if (isShowFixture(fixture))
+                m_excluded.insert(fixture->id(), fixtureSignature(fixture));
+        }
+        m_synced = true;
+    }
+
+    for (int i = m_fixtures.size() - 1; i >= 0; i--)
+    {
+        LiveMusic::FixtureConfig &config = m_fixtures[i];
+        const quint32 id = config.fixtureId;
+        const Fixture *fixture = doc->fixture(id);
+        const QString signature = fixtureSignature(fixture);
+        const bool repatched = fixture != NULL && m_models.value(id).isEmpty() == false
+                && m_models.value(id) != signature;
+        if (fixture != NULL && repatched == false)
+        {
+            m_models.insert(id, signature);
+            continue;
+        }
+        // the channels, role and direction belonged to another fixture
+        m_concept.roles.remove(id);
+        m_concept.classes.remove(id);
+        changed = true;
+        if (isShowFixture(fixture) == false)
+        {
+            m_models.remove(id);
+            m_fixtures.removeAt(i);
+            continue;
+        }
+        config = LiveMusic::FixtureConfig();
+        config.fixtureId = id;
+        config.allChannels = true;
+        m_models.insert(id, signature);
+    }
+
+    for (quint32 id : m_excluded.keys())
+    {
+        if (m_excluded.value(id) != fixtureSignature(doc->fixture(id)))
+            m_excluded.remove(id);
+    }
+    for (const Fixture *fixture : doc->fixtures())
+    {
+        const quint32 id = fixture->id();
+        if (isShowFixture(fixture) == false || fixtureConfig(id) != NULL || m_excluded.contains(id))
+            continue;
+        LiveMusic::FixtureConfig config;
+        config.fixtureId = id;
+        config.allChannels = true;
+        m_fixtures.append(config);
+        m_models.insert(id, fixtureSignature(fixture));
+        changed = true;
+    }
+    return changed;
 }
 
 LiveMusic::FixtureConfig *VCLiveMusicPreset::fixtureConfig(quint32 fixtureId)
@@ -99,9 +220,18 @@ bool VCLiveMusicPreset::loadXML(QXmlStreamReader &root)
     if (attrs.hasAttribute(KXMLQLCVCLiveMusicPresetName))
         m_name = attrs.value(KXMLQLCVCLiveMusicPresetName).toString();
 
+    bool conceptWithoutStrobe = false;
     while (root.readNextStartElement())
     {
-        if (root.name() == KXMLQLCVCLiveMusicFixture)
+        if (root.name() == KXMLQLCVCLiveMusicExcluded)
+        {
+            const QXmlStreamAttributes e = root.attributes();
+            m_excluded.insert(e.value(KXMLQLCVCLiveMusicFixtureID).toString().toUInt(),
+                              e.value(KXMLQLCVCLiveMusicModel).toString());
+            m_synced = true;
+            root.skipCurrentElement();
+        }
+        else if (root.name() == KXMLQLCVCLiveMusicFixture)
         {
             const QXmlStreamAttributes fAttrs = root.attributes();
             LiveMusic::FixtureConfig config;
@@ -113,6 +243,11 @@ bool VCLiveMusicPreset::loadXML(QXmlStreamReader &root)
                 config.movementRange = fAttrs.value(KXMLQLCVCLiveMusicMovementRange).toString().toInt();
             config.invertPan = fAttrs.value(KXMLQLCVCLiveMusicInvertPan).toString() == KXMLQLCTrue;
             config.invertTilt = fAttrs.value(KXMLQLCVCLiveMusicInvertTilt).toString() == KXMLQLCTrue;
+            if (fAttrs.hasAttribute(KXMLQLCVCLiveMusicModel))
+            {
+                m_models.insert(config.fixtureId, fAttrs.value(KXMLQLCVCLiveMusicModel).toString());
+                m_synced = true;
+            }
 
             while (root.readNextStartElement())
             {
@@ -175,8 +310,12 @@ bool VCLiveMusicPreset::loadXML(QXmlStreamReader &root)
             {
                 return c.hasAttribute(QLatin1String(name)) ? c.value(QLatin1String(name)).toString() == KXMLQLCTrue : def;
             };
+            // written since the Music Mode engine follows the strobe switch
+            conceptWithoutStrobe = cs.engine == LiveMusicConceptSettings::EngineConcept
+                    && c.hasAttribute("Strobe") == false;
             cs.harmonic = flag("Harmonic", cs.harmonic);
             cs.expertFlash = flag("ExpertFlash", cs.expertFlash);
+            cs.riserFlashLimit = flag("RiserFlashLimit", cs.riserFlashLimit);
             cs.atmosphere = flag("Atmosphere", cs.atmosphere);
             cs.fogEnabled = flag("Fog", cs.fogEnabled);
             cs.localAudio = flag("LocalAudio", cs.localAudio);
@@ -185,6 +324,8 @@ bool VCLiveMusicPreset::loadXML(QXmlStreamReader &root)
             cs.customDj = flag("CustomDJ", cs.customDj);
             if (c.hasAttribute("ExpertFlashHz"))
                 cs.expertFlashHz = qBound(3.0, c.value("ExpertFlashHz").toString().toDouble(), 10.0);
+            if (c.hasAttribute("HeadSpeed"))
+                cs.headSpeed = qBound(10.0, c.value("HeadSpeed").toString().toDouble(), 300.0);
             if (c.hasAttribute("EnergyBias"))
                 cs.energyBias = qBound(-2, c.value("EnergyBias").toString().toInt(), 2);
             cs.paletteLock = c.value("Palette").toString();
@@ -230,6 +371,11 @@ bool VCLiveMusicPreset::loadXML(QXmlStreamReader &root)
         }
     }
 
+    // the switch had no effect on the Music Mode engine before: start with the
+    // new default (strobe in builds and drops, 3 flashes per second at most)
+    if (conceptWithoutStrobe)
+        m_settings.allowStrobe = true;
+
     if (m_settings.changeBars < 1)
         m_settings.changeBars = 4;
     if (m_settings.changeBars > 16)
@@ -260,6 +406,8 @@ bool VCLiveMusicPreset::saveXML(QXmlStreamWriter *doc) const
                             config.invertPan ? KXMLQLCTrue : KXMLQLCFalse);
         doc->writeAttribute(KXMLQLCVCLiveMusicInvertTilt,
                             config.invertTilt ? KXMLQLCTrue : KXMLQLCFalse);
+        if (m_models.contains(config.fixtureId))
+            doc->writeAttribute(KXMLQLCVCLiveMusicModel, m_models.value(config.fixtureId));
         if (config.allChannels == false)
         {
             QList<quint32> channels = config.allowedChannels.values();
@@ -267,6 +415,16 @@ bool VCLiveMusicPreset::saveXML(QXmlStreamWriter *doc) const
             foreach (quint32 channel, channels)
                 doc->writeTextElement(KXMLQLCVCLiveMusicChannel, QString::number(channel));
         }
+        doc->writeEndElement();
+    }
+
+    QList<quint32> excluded = m_excluded.keys();
+    std::sort(excluded.begin(), excluded.end());
+    for (quint32 id : excluded)
+    {
+        doc->writeStartElement(KXMLQLCVCLiveMusicExcluded);
+        doc->writeAttribute(KXMLQLCVCLiveMusicFixtureID, QString::number(id));
+        doc->writeAttribute(KXMLQLCVCLiveMusicModel, m_excluded.value(id));
         doc->writeEndElement();
     }
 
@@ -300,15 +458,18 @@ bool VCLiveMusicPreset::saveXML(QXmlStreamWriter *doc) const
     doc->writeAttribute("Engine", cs.engine == LiveMusicConceptSettings::EngineClassic ? "Classic" : "Concept");
     doc->writeAttribute("Venue", MusicMode::venueName(cs.venue));
     doc->writeAttribute("Genre", cs.genreOverride < 0 ? QString("AUTO") : MusicMode::genreName(cs.genreOverride));
+    doc->writeAttribute("Strobe", m_settings.allowStrobe ? KXMLQLCTrue : KXMLQLCFalse);
     doc->writeAttribute("Harmonic", cs.harmonic ? KXMLQLCTrue : KXMLQLCFalse);
     doc->writeAttribute("ExpertFlash", cs.expertFlash ? KXMLQLCTrue : KXMLQLCFalse);
     doc->writeAttribute("ExpertFlashHz", QString::number(cs.expertFlashHz, 'f', 1));
+    doc->writeAttribute("RiserFlashLimit", cs.riserFlashLimit ? KXMLQLCTrue : KXMLQLCFalse);
     doc->writeAttribute("Atmosphere", cs.atmosphere ? KXMLQLCTrue : KXMLQLCFalse);
     doc->writeAttribute("Fog", cs.fogEnabled ? KXMLQLCTrue : KXMLQLCFalse);
     doc->writeAttribute("LocalAudio", cs.localAudio ? KXMLQLCTrue : KXMLQLCFalse);
     doc->writeAttribute("Variety", cs.variety ? KXMLQLCTrue : KXMLQLCFalse);
     doc->writeAttribute("FullBlackout", cs.fullBlackout ? KXMLQLCTrue : KXMLQLCFalse);
     doc->writeAttribute("EnergyBias", QString::number(cs.energyBias));
+    doc->writeAttribute("HeadSpeed", QString::number(cs.headSpeed, 'f', 0));
     if (cs.paletteLock.isEmpty() == false)
         doc->writeAttribute("Palette", cs.paletteLock);
     doc->writeAttribute("CustomDJ", cs.customDj ? KXMLQLCTrue : KXMLQLCFalse);

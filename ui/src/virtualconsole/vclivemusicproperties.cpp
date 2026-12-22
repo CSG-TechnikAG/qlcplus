@@ -36,6 +36,7 @@
 #include "fixture.h"
 #include "doc.h"
 #include "vclivemusic.h"
+#include "musicmodeengine.h"
 #include "musicdataserver.h"
 #include "musicplaylistplayer.h"
 #include "musicplaylistdialog.h"
@@ -194,6 +195,7 @@ void VCLiveMusicProperties::buildUi()
     QGroupBox *effectsGroup = new QGroupBox(tr("Stage effects"), showTab);
     QGridLayout *effectsLayout = new QGridLayout(effectsGroup);
     m_allowStrobe = new QCheckBox(tr("Strobe"), effectsGroup);
+    m_allowStrobe->setToolTip(tr("Strobe in builds and drops, 3 flashes per second at most"));
     m_allowGobo = new QCheckBox(tr("Gobos"), effectsGroup);
     m_allowPrism = new QCheckBox(tr("Prism"), effectsGroup);
     m_allowBeam = new QCheckBox(tr("Beam / zoom / focus"), effectsGroup);
@@ -416,13 +418,7 @@ VCLiveMusicPreset *VCLiveMusicProperties::defaultPreset()
 {
     VCLiveMusicPreset *preset = new VCLiveMusicPreset(nextPresetId());
     preset->m_name = tr("Preset %1").arg(m_presets.size() + 1);
-    for (Fixture *fixture : m_doc->fixtures())
-    {
-        LiveMusic::FixtureConfig config;
-        config.fixtureId = fixture->id();
-        config.allChannels = true;
-        preset->m_fixtures.append(config);
-    }
+    preset->addShowFixtures(m_doc);
     return preset;
 }
 
@@ -698,7 +694,21 @@ void VCLiveMusicProperties::fillFixtureTree()
         const LiveMusic::FixtureConfig *config = preset->fixtureConfig(fixture->id());
         fixtureItem->setCheckState(KColumnName,
                                    config != NULL ? Qt::Checked : Qt::Unchecked);
-        fixtureItem->setText(KColumnRole, tr("%1 channels").arg(fixture->channels()));
+        QString roleText = tr("%1 channels").arg(fixture->channels());
+        if (config != NULL)
+        {
+            int role = preset->m_concept.roles.value(fixture->id(), MusicMode::RoleAuto);
+            for (const MusicMode::RigFixture &rf : m_widget->conceptEngine()->rig().fixtures())
+            {
+                if (role < 0 && rf.id == fixture->id())
+                    role = rf.role;
+            }
+            if (role >= 0)
+                roleText = QString("%1 · %2").arg(MusicMode::roleName(role), roleText);
+        }
+        else if (VCLiveMusicPreset::isShowFixture(fixture) == false)
+            roleText = tr("%1 (dimmer or no definition: only by hand)").arg(roleText);
+        fixtureItem->setText(KColumnRole, roleText);
 
         const QList<LiveMusic::ChannelInfo> infos = engine.channelInfos(fixture->id());
         for (const LiveMusic::ChannelInfo &info : infos)
@@ -729,13 +739,23 @@ void VCLiveMusicProperties::saveFixtureTree()
         return;
 
     QList<LiveMusic::FixtureConfig> newConfigs;
+    preset->m_models.clear();
+    preset->m_excluded.clear();
+    preset->m_synced = true;
     for (int i = 0; i < m_fixtureTree->topLevelItemCount(); i++)
     {
         QTreeWidgetItem *fixtureItem = m_fixtureTree->topLevelItem(i);
-        if (fixtureItem->checkState(KColumnName) != Qt::Checked)
-            continue;
-
         const quint32 fixtureId = fixtureItem->data(KColumnName, Qt::UserRole).toUInt();
+        const Fixture *fixture = m_doc->fixture(fixtureId);
+        if (fixtureItem->checkState(KColumnName) != Qt::Checked)
+        {
+            // remember the choice, or the fixture would come back on its own
+            if (VCLiveMusicPreset::isShowFixture(fixture))
+                preset->m_excluded.insert(fixtureId, VCLiveMusicPreset::fixtureSignature(fixture));
+            continue;
+        }
+        preset->m_models.insert(fixtureId, VCLiveMusicPreset::fixtureSignature(fixture));
+
         LiveMusic::FixtureConfig config;
         const LiveMusic::FixtureConfig *old = preset->fixtureConfig(fixtureId);
         if (old != NULL)
@@ -995,6 +1015,8 @@ QWidget *VCLiveMusicProperties::buildConceptTab()
     m_paletteCombo->addItem(tr("Auto (mood, genre, key)"), QString());
     for (const MusicMode::Palette &pal : MusicMode::paletteLibrary())
         m_paletteCombo->addItem(pal.id, pal.id);
+    m_paletteCombo->setToolTip(tr("Auto: every part of a song (verse, build, drop, ...) gets its own colours, all of them "
+                                  "match the song. A fixed palette is used for the whole song."));
     form->addRow(tr("Palette"), m_paletteCombo);
 
     m_harmonicCheck = new QCheckBox(tr("Harmonic colours from the musical key"), showBox);
@@ -1027,6 +1049,12 @@ QWidget *VCLiveMusicProperties::buildConceptTab()
     flashRow->addWidget(m_expertFlashSpin);
     flashRow->addStretch(1);
     sform->addRow(tr("Flash cap"), flashRow);
+    m_riserLimitCheck = new QCheckBox(tr("Flash cap also for the riser strobe before a drop"), safetyBox);
+    m_riserLimitCheck->setObjectName("riserLimitCheck");
+    m_riserLimitCheck->setToolTip(tr("On: the strobe gets faster up to the flash cap. Off: it follows the kicks of the "
+                                     "riser, up to 10 flashes per second (club/stage only). More than 3 flashes per "
+                                     "second can trigger seizures in people with photosensitive epilepsy: warn the audience."));
+    sform->addRow(QString(), m_riserLimitCheck);
     QLabel *flashNote = new QLabel(tr("Large-area flashes are limited to 3 Hz (red always 3 Hz)."), safetyBox);
     flashNote->setWordWrap(true);
     sform->addRow(QString(), flashNote);
@@ -1122,7 +1150,7 @@ QWidget *VCLiveMusicProperties::buildConceptTab()
     for (QComboBox *c : { m_engineCombo, m_venueCombo, m_genreCombo, m_paletteCombo, m_audienceCombo })
         connect(c, QOverload<int>::of(&QComboBox::currentIndexChanged), this, &VCLiveMusicProperties::slotConceptChanged);
     for (QCheckBox *c : { m_harmonicCheck, m_atmosphereCheck, m_fogCheck, m_localAudioCheck, m_varietyCheck,
-                          m_fullBlackoutCheck, m_expertFlashCheck, m_customDjCheck })
+                          m_fullBlackoutCheck, m_expertFlashCheck, m_riserLimitCheck, m_customDjCheck })
         connect(c, &QCheckBox::toggled, this, &VCLiveMusicProperties::slotConceptChanged);
     for (QDoubleSpinBox *sp : { m_expertFlashSpin, m_djXSpin, m_djYSpin, m_eyeLowSpin, m_eyeHighSpin })
         connect(sp, QOverload<double>::of(&QDoubleSpinBox::valueChanged), this, &VCLiveMusicProperties::slotConceptChanged);
@@ -1147,6 +1175,7 @@ void VCLiveMusicProperties::loadConcept(const VCLiveMusicPreset *preset)
     m_fullBlackoutCheck->setChecked(cs.fullBlackout);
     m_expertFlashCheck->setChecked(cs.expertFlash);
     m_expertFlashSpin->setValue(cs.expertFlashHz);
+    m_riserLimitCheck->setChecked(cs.riserFlashLimit);
     m_customDjCheck->setChecked(cs.customDj);
     m_djXSpin->setValue(cs.djX);
     m_djYSpin->setValue(cs.djY);
@@ -1172,6 +1201,7 @@ void VCLiveMusicProperties::saveConcept(VCLiveMusicPreset *preset)
     cs.fullBlackout = m_fullBlackoutCheck->isChecked();
     cs.expertFlash = m_expertFlashCheck->isChecked();
     cs.expertFlashHz = m_expertFlashSpin->value();
+    cs.riserFlashLimit = m_riserLimitCheck->isChecked();
     cs.customDj = m_customDjCheck->isChecked();
     cs.djX = m_djXSpin->value();
     cs.djY = m_djYSpin->value();
@@ -1191,6 +1221,7 @@ void VCLiveMusicProperties::slotConceptChanged()
     const int venue = m_venueCombo->currentData().toInt();
     const bool expertAllowed = venue == MusicMode::VenueClub || venue == MusicMode::VenueStage;
     m_expertFlashCheck->setEnabled(conceptOn && expertAllowed);
+    m_riserLimitCheck->setEnabled(conceptOn && expertAllowed);
     m_expertFlashSpin->setEnabled(conceptOn && expertAllowed && m_expertFlashCheck->isChecked());
     m_djXSpin->setEnabled(conceptOn && m_customDjCheck->isChecked());
     m_djYSpin->setEnabled(conceptOn && m_customDjCheck->isChecked());

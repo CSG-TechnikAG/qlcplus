@@ -102,6 +102,8 @@ enum Look
     LookCake,
     LookCountdown,
     LookEntrance,
+    LookStopped,    //!< nothing plays: everything dark
+    LookPaused,     //!< song paused: calm static look
     LookCount
 };
 
@@ -161,6 +163,9 @@ enum DjFxType
 int djFxFromName(const QString &name);
 
 enum Tier { T0 = 0, T1, T2, T3, T4 };
+
+/** Playback state the lights follow. */
+enum Transport { TransportStopped = 0, TransportPaused, TransportPlaying };
 
 enum TransitionState { TransNone = 0, TransBlending, TransCutting };
 

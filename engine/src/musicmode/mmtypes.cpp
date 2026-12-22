@@ -93,7 +93,7 @@ static const char *const kLookNames[] = {
     "CHORUS", "GROOVE", "BREAKDOWN", "BRIDGE", "SOLO", "OUTRO", "TECHNO_TUNNEL",
     "STROBE_STORM", "LIGHTNING", "SINGALONG", "VOCAL_FOCUS", "RETRO_DISCO",
     "CELEBRATION", "PUNT", "HOUSE_LIGHTS", "CUT_BLACK", "SPEECH", "FIRST_DANCE",
-    "CAKE", "COUNTDOWN", "ENTRANCE"
+    "CAKE", "COUNTDOWN", "ENTRANCE", "STOPPED", "PAUSED"
 };
 
 QString lookName(int look)
@@ -440,10 +440,13 @@ double envelopeValue(int env, double beatsSince, double beatSeconds)
     }
     case EnvPulse:
     {
-        const double len = qBound(0.08, b / 4.0, 0.30) / b;
+        // long enough to be seen at 30 frames per second: a pulse has to cover
+        // 5 frames or more, otherwise a kick is just one bright frame
+        const double len = qBound(0.18, b * 0.6, 0.40) / b;
         if (beatsSince >= len)
             return 0.0;
-        return std::exp(-4.0 * beatsSince / len) * (1.0 - beatsSince / len * 0.15);
+        const double x = beatsSince / len;
+        return std::exp(-2.5 * x) * (1.0 - x * x);
     }
     case EnvPunch:
     {

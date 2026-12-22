@@ -14,6 +14,8 @@
 
 class Doc;
 
+class Fixture;
+
 class VCLiveMusic_Test final : public QObject
 {
     Q_OBJECT
@@ -37,8 +39,14 @@ private slots:
     void playlistFromEmptyWidget();
     void conceptPresetXml();
     void playlistPlayback();
+    void playlistTransport();
+    void fixtureSync();
+    void widgetBeforeFixtures();
+    void strobeMigration();
+    void headSpeedSlider();
 
 private:
+    Fixture *addFixture(const QString &model, int type, int channels);
     VCLiveMusicPreset makePreset(quint8 id, const QString &name);
 
     Doc *m_doc;

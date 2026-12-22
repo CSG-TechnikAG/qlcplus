@@ -111,7 +111,7 @@
   <Capability Min="0" Max="249">Nothing</Capability>
   <Capability Min="250" Max="255" Preset="ResetAll">Reset</Capability>
  </Channel>
- <Channel Name="Moving Speed" Preset="SpeedPanTiltSlowFast"/>
+ <Channel Name="Moving Speed" Preset="SpeedPanTiltFastSlow"/>
  <Channel Name="Focus" Preset="BeamFocusNearFar"/>
  <Mode Name="6 Channel">
   <Channel Number="0">Pan</Channel>

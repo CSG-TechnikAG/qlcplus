@@ -64,6 +64,7 @@ struct MusicalState
     double dt;                  //!< seconds since the previous update
 
     // --- general ---
+    int transport;              //!< Transport: playing, paused or stopped
     bool playing;
     bool silence;
     bool sourcesLost;           //!< no data at all for > 2 s (fail-safe)
@@ -126,6 +127,9 @@ struct MusicalState
     double density;
     double vocalPresence;
     double bassEnvelope;
+    double melody;              //!< melody / chords stem relative to the track (-1 unknown)
+    double riser;               //!< progress of a running riser (-1 none)
+    double downlifter;          //!< progress of a running downlifter (-1 none)
 
     // --- events (6.4), this frame ---
     QList<StateEvent> events;
@@ -240,6 +244,9 @@ private:
     void computeClock(const DeckCalc *master, const LiveFeatures &live, qint64 nowMs);
     void computeEnergy(const QList<DeckCalc> &decks, const DeckCalc *master,
                        const LiveFeatures &live, double liveNorm);
+    /** Energy of a deck relative to its own track: section type, loudness
+     *  within the track's range, drums and bass. */
+    double structuralEnergy(const DeckCalc &deck);
     void computeSectionPlanned(const DeckCalc &master);
     void computeSectionInferred();
     void computeEvents(const QList<DeckCalc> &decks, const DeckCalc *master,
@@ -273,6 +280,16 @@ private:
     double m_prevRawEnergy;
     double m_silentSinceMs;
     double m_slowEnergy;
+    struct EnergyRange
+    {
+        EnergyRange() : samples(-1), low(0), high(1) { }
+        int samples;
+        double low, high;
+    };
+    QHash<QString, EnergyRange> m_energyRange;  //!< loudness range per track
+    QHash<QString, EnergyRange> m_melodyRange;  //!< range of the melody stem per track
+    static void updateRange(EnergyRange &range, const Curve &curve);
+    qint64 m_liveSinceMs;                       //!< live signal while a deck is paused
     int m_onsetCount;
 
     // T0/T1 inference

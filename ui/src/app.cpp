@@ -65,6 +65,7 @@
 #include "mainshell.h"
 #include "appearancedialog.h"
 #include "musicdataserver.h"
+#include "musicplaylistplayer.h"
 #include "songrequestclient.h"
 #include "songrequestdialog.h"
 #include "audio.h"
@@ -687,6 +688,8 @@ void App::clearDocument()
 {
     m_doc->masterTimer()->stop();
     VirtualConsole::instance()->resetContents();
+    // the playlist is saved in the workspace: it closes with it
+    MusicPlaylistPlayer::instance()->clear();
     ShowManager::instance()->clearContents();
     m_doc->clearContents();
     if (Monitor::instance() != NULL)
