@@ -28,6 +28,8 @@
 #include <QList>
 #include <atomic>
 
+#include "qlcengineapi.h"
+
 class MasterTimerPrivate;
 class GenericFader;
 class FadeChannel;
@@ -40,7 +42,7 @@ class Doc;
  * @{
  */
 
-class MasterTimer : public QObject
+class QLC_ENGINE_API MasterTimer : public QObject
 {
     Q_OBJECT
     Q_DISABLE_COPY(MasterTimer)

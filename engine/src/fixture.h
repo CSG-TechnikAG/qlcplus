@@ -27,6 +27,7 @@
 #include <QIcon>
 #include <QMap>
 
+#include "qlcengineapi.h"
 #include "qlcchannel.h"
 #include "qlcfixturedef.h"
 
@@ -68,7 +69,7 @@ typedef struct
     QLCCapability *m_currCap; /** The current capability in use */
 } ChannelAlias;
 
-class Fixture final : public QObject
+class QLC_ENGINE_API Fixture final : public QObject
 {
     Q_OBJECT
     Q_DISABLE_COPY(Fixture)

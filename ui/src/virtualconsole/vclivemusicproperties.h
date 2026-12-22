@@ -63,6 +63,7 @@ private slots:
     void slotSelectShowChannels();
     void slotSelectAllChannels();
     void slotClearChannels();
+    void slotConceptChanged();
 
 private:
     void buildUi();
@@ -79,6 +80,9 @@ private:
     VCLiveMusicPreset *defaultPreset();
     static QString channelRole(const LiveMusic::ChannelInfo &info);
     void updateColorButtons();
+    QWidget *buildConceptTab();
+    void loadConcept(const VCLiveMusicPreset *preset);
+    void saveConcept(VCLiveMusicPreset *preset);
 
 private:
     VCLiveMusic *m_widget;
@@ -117,6 +121,34 @@ private:
     QCheckBox *m_invertTilt;
     QDoubleSpinBox *m_maxStrobeSpin;
     QDoubleSpinBox *m_maxFogSpin;
+
+    // Music Mode concept engine
+    QComboBox *m_engineCombo;
+    QComboBox *m_venueCombo;
+    QComboBox *m_genreCombo;
+    QComboBox *m_paletteCombo;
+    QCheckBox *m_harmonicCheck;
+    QCheckBox *m_atmosphereCheck;
+    QCheckBox *m_fogCheck;
+    QCheckBox *m_localAudioCheck;
+    QCheckBox *m_varietyCheck;
+    QCheckBox *m_fullBlackoutCheck;
+    QCheckBox *m_expertFlashCheck;
+    QDoubleSpinBox *m_expertFlashSpin;
+    QSpinBox *m_energyBiasSpin;
+    QCheckBox *m_customDjCheck;
+    QDoubleSpinBox *m_djXSpin;
+    QDoubleSpinBox *m_djYSpin;
+    QComboBox *m_audienceCombo;
+    QDoubleSpinBox *m_eyeLowSpin;
+    QDoubleSpinBox *m_eyeHighSpin;
+    QComboBox *m_fixtureRoleCombo;
+    QComboBox *m_fixtureClassCombo;
+    QCheckBox *m_serverEnabled;
+    QLineEdit *m_serverBind;
+    QSpinBox *m_serverPort;
+    QLineEdit *m_serverToken;
+    QLabel *m_serverStatus;
 
     InputSelectionWidget *m_enableInput;
     InputSelectionWidget *m_presetInput;

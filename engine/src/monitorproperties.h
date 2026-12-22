@@ -28,6 +28,8 @@
 #include <QSize>
 #include <QMap>
 
+#include "qlcengineapi.h"
+
 class Fixture;
 class QXmlStreamReader;
 class QXmlStreamWriter;
@@ -63,7 +65,7 @@ struct LightEmitter
     QVector3D m_position;       ///< Local offset from fixture root to beam origin
 };
 
-class MonitorProperties final : public QObject
+class QLC_ENGINE_API MonitorProperties final : public QObject
 {
     Q_OBJECT
 

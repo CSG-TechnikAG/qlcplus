@@ -25,6 +25,7 @@
 #include <QMutex>
 #include <QDir>
 
+#include "qlcengineapi.h"
 #include "qlcinputprofile.h"
 #include "grandmaster.h"
 #include "qlcioplugin.h"
@@ -53,7 +54,7 @@ class Doc;
 #define KXMLIONetworkName       QStringLiteral("Name")
 #define KXMLIONetworkPassword   QStringLiteral("Password")
 
-class InputOutputMap final : public QObject
+class QLC_ENGINE_API InputOutputMap final : public QObject
 {
     Q_OBJECT
     Q_DISABLE_COPY(InputOutputMap)

@@ -8,6 +8,8 @@
 #include <QApplication>
 #include <QDateTime>
 #include <QHBoxLayout>
+#include <QJsonObject>
+#include <QJsonValue>
 #include <QLabel>
 #include <QMouseEvent>
 #include <QPainter>
@@ -40,11 +42,18 @@
 #include "qlcchannel.h"
 #include "qlcfile.h"
 #include "stagegeometry/stagegeometry.h"
+#include "preview3d/preview3d.h"
+#include "preview3d/fixturescene.h"
+#include "musicdataserver.h"
+#include "musicplaylistplayer.h"
+#include "musicplaylistdialog.h"
+#include "musicmodeengine.h"
 #include "doc.h"
 
 const quint8 VCLiveMusic::enableInputSourceId = 0;
 const quint8 VCLiveMusic::presetInputBaseId = 1;
 int VCLiveMusic::s_widgetCount = 0;
+QList<VCLiveMusic *> VCLiveMusic::s_widgets;
 
 /*****************************************************************************
  * Thumbnail widget
@@ -272,6 +281,12 @@ VCLiveMusic::VCLiveMusic(QWidget *parent, Doc *doc)
     , m_syncingControls(false)
     , m_lastVolumeBeforeMute(1.0)
     , m_pendingVolume(100)
+    , m_concept(new MusicMode::MusicModeEngine())
+    , m_consumer(MusicDataServer::instance()->attachConsumer())
+    , m_localAudio(false)
+    , m_conceptLayoutDirty(true)
+    , m_operatorBar(NULL)
+    , m_playlistButton(NULL)
 {
     setObjectName(VCLiveMusic::staticMetaObject.className());
     setType(VCWidget::LiveMusicWidget);
@@ -402,10 +417,26 @@ VCLiveMusic::VCLiveMusic(QWidget *parent, Doc *doc)
     m_volumeSlider = new QSlider(Qt::Horizontal, this);
     m_volumeSlider->setRange(0, 100);
     m_volumeSlider->setValue(100);
-    m_volumeSlider->setFixedWidth(76);
+    m_volumeSlider->setMinimumWidth(24);
+    m_volumeSlider->setMaximumWidth(76);
     m_volumeSlider->setToolTip(tr("Player volume"));
     m_volumeSlider->setFocusPolicy(Qt::TabFocus);
     controlsLayout->addWidget(m_volumeSlider);
+    controlsLayout->addSpacing(4);
+
+    // always reachable: planned shows are prepared in Design mode, before
+    // any preset exists
+    m_playlistButton = new QToolButton(this);
+    m_playlistButton->setObjectName("playlistButton");
+    m_playlistButton->setText(tr("PLAYLIST"));
+    m_playlistButton->setToolTip(tr("Import analysed Stem Mixer songs (.smpkg) and play them as a planned light show"));
+    QFont playlistFont = font();
+    playlistFont.setPixelSize(9);
+    playlistFont.setBold(true);
+    m_playlistButton->setFont(playlistFont);
+    m_playlistButton->setFixedHeight(20);
+    m_playlistButton->setFocusPolicy(Qt::TabFocus);
+    controlsLayout->addWidget(m_playlistButton);
 
     controlsLayout->addStretch(1);
 
@@ -422,6 +453,15 @@ VCLiveMusic::VCLiveMusic(QWidget *parent, Doc *doc)
     m_presetContainer = new QWidget(this);
     m_presetContainer->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
     m_presetLayout = new FlowLayout(m_presetContainer, 2, 2, 2);
+    buildOperatorBar();
+    // a playlist started from its first song starts the show from scratch:
+    // same playlist, same show
+    connect(MusicPlaylistPlayer::instance(), &MusicPlaylistPlayer::restartedFromTop, this, [this]()
+    {
+        if (m_concept != NULL)
+            m_concept->reset();
+    });
+    mainLayout->addWidget(m_operatorBar);
     mainLayout->addWidget(m_presetContainer);
 
     mainLayout->addStretch(1);
@@ -434,6 +474,12 @@ VCLiveMusic::VCLiveMusic(QWidget *parent, Doc *doc)
             this, &VCLiveMusic::slotPlayClicked);
     connect(m_nextButton, &QToolButton::clicked,
             this, &VCLiveMusic::slotNextClicked);
+    connect(m_playlistButton, &QToolButton::clicked, this, [this]()
+    {
+        if (m_presets.isEmpty() && ensureDefaultPreset())
+            m_doc->setModified();
+        MusicPlaylistDialog::showPlaylist(this);
+    });
     connect(m_volumeButton, &QToolButton::clicked,
             this, &VCLiveMusic::slotVolumeButtonClicked);
     connect(m_volumeSlider, &QSlider::valueChanged,
@@ -480,29 +526,27 @@ VCLiveMusic::VCLiveMusic(QWidget *parent, Doc *doc)
     }
     refreshStageCalibration();
 
+    // Music Mode concept engine: positions from the 3D view
+    if (Preview3D *preview = Preview3D::instance())
+    {
+        if (preview->fixtureScene() != NULL)
+            connect(preview->fixtureScene(), &FixtureScene::changed, this, [this]()
+            {
+                m_conceptLayoutDirty = true;
+            });
+    }
+
     m_renderTimer->setInterval(33); // ~30 fps, smooth movement without flooding DMX
     connect(m_renderTimer, &QTimer::timeout, this, &VCLiveMusic::slotTick);
     m_positionClock.start();
     m_renderTimer->start();
 
     s_widgetCount++;
+    s_widgets.append(this);
 
     // A brand new widget starts with a useful "whole stage" preset so the
     // show is literally set-and-forget once the user turns it on.
-    if (m_doc != NULL && m_doc->fixtures().isEmpty() == false)
-    {
-        VCLiveMusicPreset preset(presetInputBaseId);
-        preset.m_name = tr("Full stage");
-        for (Fixture *fixture : m_doc->fixtures())
-        {
-            LiveMusic::FixtureConfig config;
-            config.fixtureId = fixture->id();
-            config.allChannels = true;
-            preset.m_fixtures.append(config);
-        }
-        addPreset(preset);
-        setCurrentPresetIndex(0);
-    }
+    ensureDefaultPreset();
 
     enableWidgetUI(false);
     updateUI(m_lastInfo);
@@ -518,9 +562,14 @@ VCLiveMusic::~VCLiveMusic()
     m_source->setOutputEnabled(false);
     delete m_source;
     delete m_engine;
+    if (m_localAudio)
+        MusicDataServer::instance()->requestLocalAudio(m_doc, false);
+    MusicDataServer::instance()->detachConsumer(m_consumer);
+    delete m_concept;
 
     resetPresets();
     s_widgetCount--;
+    s_widgets.removeAll(this);
     stopTrackingIfUnused();
 }
 
@@ -528,6 +577,8 @@ void VCLiveMusic::enableWidgetUI(bool enable)
 {
     m_enableSwitch->setEnabled(enable);
     m_presetContainer->setEnabled(enable);
+    if (m_operatorBar != NULL)
+        m_operatorBar->setEnabled(enable);
     updatePlaybackControls();
 }
 
@@ -572,6 +623,7 @@ void VCLiveMusic::setLiveEnabled(bool enabled)
         clearOutput();
     }
 
+    updateLocalAudio();
     updateFeedback();
     updateUI(m_lastInfo);
     update();
@@ -617,6 +669,67 @@ void VCLiveMusic::addPreset(const VCLiveMusicPreset &preset)
 
     if (m_currentPresetIndex < 0)
         setCurrentPresetIndex(0);
+}
+
+bool VCLiveMusic::ensureDefaultPreset()
+{
+    if (m_presets.isEmpty() == false)
+        return true;
+    if (m_doc == NULL || m_doc->fixtures().isEmpty())
+        return false;
+
+    VCLiveMusicPreset preset(presetInputBaseId);
+    preset.m_name = tr("Full stage");
+    for (Fixture *fixture : m_doc->fixtures())
+    {
+        LiveMusic::FixtureConfig config;
+        config.fixtureId = fixture->id();
+        config.allChannels = true;
+        preset.m_fixtures.append(config);
+    }
+    addPreset(preset);
+    return true;
+}
+
+VCLiveMusic *VCLiveMusic::showWidget()
+{
+    for (VCLiveMusic *widget : s_widgets)
+    {
+        if (widget->showIssue() == ShowReady)
+            return widget;
+    }
+    for (VCLiveMusic *widget : s_widgets)
+    {
+        if (widget->conceptMode())
+            return widget;
+    }
+    return s_widgets.isEmpty() ? NULL : s_widgets.first();
+}
+
+VCLiveMusic::ShowIssue VCLiveMusic::showIssue() const
+{
+    const VCLiveMusicPreset *preset = currentPreset();
+    if (preset == NULL)
+        return m_doc == NULL || m_doc->fixtures().isEmpty() ? NoFixtures : NotStarted;
+    if (conceptMode() == false)
+        return ClassicEngine;
+    bool found = false;
+    for (const LiveMusic::FixtureConfig &config : preset->m_fixtures)
+        found = found || (m_doc != NULL && m_doc->fixture(config.fixtureId) != NULL);
+    if (found == false)
+        return m_doc == NULL || m_doc->fixtures().isEmpty() ? NoFixtures : EmptyPreset;
+    if (m_doc->mode() != Doc::Operate || m_liveEnabled == false)
+        return NotStarted;
+    return ShowReady;
+}
+
+void VCLiveMusic::startShow()
+{
+    if (ensureDefaultPreset() == false)
+        return;
+    if (m_doc->mode() != Doc::Operate)
+        m_doc->setMode(Doc::Operate);
+    setLiveEnabled(true);
 }
 
 void VCLiveMusic::resetPresets()
@@ -691,6 +804,8 @@ void VCLiveMusic::applyCurrentPreset()
 {
     refreshStageCalibration();
 
+    applyConceptPreset();
+
     VCLiveMusicPreset *preset = currentPreset();
     if (preset == NULL)
     {
@@ -708,6 +823,8 @@ void VCLiveMusic::applyCurrentPreset()
 void VCLiveMusic::refreshStageCalibration()
 {
     LiveMusic::StageCalibration calibration;
+    if (conceptMode())
+        m_conceptLayoutDirty = true;
     StageGeometry *sg = StageGeometry::instance();
     if (sg != NULL)
     {
@@ -785,19 +902,7 @@ bool VCLiveMusic::copyFrom(const VCWidget *widget)
 
 void VCLiveMusic::editProperties()
 {
-    if (m_presets.isEmpty() && m_doc != NULL && m_doc->fixtures().isEmpty() == false)
-    {
-        VCLiveMusicPreset preset(presetInputBaseId);
-        preset.m_name = tr("Full stage");
-        for (Fixture *fixture : m_doc->fixtures())
-        {
-            LiveMusic::FixtureConfig config;
-            config.fixtureId = fixture->id();
-            config.allChannels = true;
-            preset.m_fixtures.append(config);
-        }
-        addPreset(preset);
-    }
+    ensureDefaultPreset();
 
     VCLiveMusicProperties properties(this, m_doc);
     if (properties.exec() == QDialog::Accepted)
@@ -841,6 +946,7 @@ void VCLiveMusic::slotModeChanged(Doc::Mode mode)
         clearOutput();
         enableWidgetUI(false);
     }
+    updateLocalAudio();
 
     VCWidget::slotModeChanged(mode);
 }
@@ -921,6 +1027,13 @@ void VCLiveMusic::slotThumbnailReady(const QString &songKey,
 
 void VCLiveMusic::slotTick()
 {
+    if (conceptMode())
+    {
+        const bool operate = m_doc->mode() == Doc::Operate && isDisabled() == false && isEnabled();
+        renderConcept(operate && m_liveEnabled);
+        return;
+    }
+
     if (m_doc->mode() != Doc::Operate || isDisabled() || isEnabled() == false)
     {
         if (m_outputActive)
@@ -1007,6 +1120,12 @@ void VCLiveMusic::clearOutput()
 
 void VCLiveMusic::updateUI(const LiveMusic::FrameInfo &info)
 {
+    if (conceptMode())
+    {
+        updateConceptUI();
+        return;
+    }
+
     if (m_beatIndicator != NULL)
     {
         const bool beatKnown = (m_song.bpm > 20.0
@@ -1339,6 +1458,10 @@ bool VCLiveMusic::loadXML(QXmlStreamReader &root)
             if (preset.loadXML(root))
                 newPresets.append(preset);
         }
+        else if (root.name() == KXMLQLCMusicPlaylist)
+        {
+            MusicPlaylistPlayer::instance()->loadXML(root);
+        }
         else
         {
             qWarning() << Q_FUNC_INFO << "Unknown Live Music tag:" << root.name().toString();
@@ -1427,6 +1550,9 @@ bool VCLiveMusic::saveXML(QXmlStreamWriter *doc)
     for (VCLiveMusicPreset *preset : m_presets)
         preset->saveXML(doc);
 
+    if (MusicPlaylistPlayer::instance()->count() > 0)
+        MusicPlaylistPlayer::instance()->saveXML(doc);
+
     doc->writeEndElement();
     return true;
 }
@@ -1438,4 +1564,398 @@ void VCLiveMusic::postLoad()
         setCurrentPresetIndex(0);
     else
         applyCurrentPreset();
+}
+
+/*********************************************************************
+ * Music Mode concept engine
+ *********************************************************************/
+
+bool VCLiveMusic::conceptMode() const
+{
+    const VCLiveMusicPreset *preset = currentPreset();
+    return preset != NULL && preset->m_concept.engine == LiveMusicConceptSettings::EngineConcept;
+}
+
+void VCLiveMusic::conceptControl(const QString &action, const QJsonValue &value)
+{
+    m_concept->control(action, value);
+    updateOperatorBar();
+}
+
+void VCLiveMusic::applyConceptPreset()
+{
+    QList<MusicMode::RigFixtureConfig> configs;
+    VCLiveMusicPreset *preset = currentPreset();
+    if (preset != NULL)
+    {
+        const LiveMusicConceptSettings &cs = preset->m_concept;
+        for (const LiveMusic::FixtureConfig &fc : preset->m_fixtures)
+        {
+            MusicMode::RigFixtureConfig rc;
+            rc.config = fc;
+            rc.role = cs.roles.value(fc.fixtureId, MusicMode::RoleAuto);
+            rc.fixtureClass = cs.classes.value(fc.fixtureId, -1);
+            configs << rc;
+        }
+
+        MusicMode::DirectorSettings ds = m_concept->settings();
+        ds.venue = cs.venue;
+        ds.genreOverride = cs.genreOverride;
+        ds.harmonic = cs.harmonic;
+        ds.expertFlash = cs.expertFlash;
+        ds.expertFlashHz = cs.expertFlashHz;
+        ds.atmosphereAvailable = cs.atmosphere;
+        ds.fogEnabled = cs.fogEnabled && preset->m_settings.allowSmoke;
+        ds.variety = cs.variety;
+        ds.fullBlackout = cs.fullBlackout;
+        ds.energyBias = cs.energyBias;
+        ds.paletteLock = cs.paletteLock;
+        ds.excitement = qBound(0.0, preset->m_settings.energy / 100.0, 1.0);
+        ds.grandMaster = qBound(0.0, preset->m_settings.intensityLimit / 100.0, 1.0);
+        ds.movementSize = preset->m_settings.allowMovement
+                ? qBound(0.0, preset->m_settings.movementRange / 100.0, 1.0) : 0.0;
+        m_concept->setSettings(ds);
+    }
+    m_concept->setFixtures(configs);
+    m_conceptLayoutDirty = true;
+    updateLocalAudio();
+    updateOperatorBar();
+}
+
+void VCLiveMusic::refreshConceptLayout()
+{
+    m_conceptLayoutDirty = false;
+
+    QList<MusicMode::LayoutInput> layout;
+    MusicMode::RoomInput room;
+    StageGeometry *sg = StageGeometry::instance();
+    if (sg != NULL)
+    {
+        const StageGeom::Stage st = sg->stage();
+        const StageGeom::Room rm = sg->room();
+        room.valid = true;
+        room.stageWidth = st.sx();
+        room.stageDepth = st.sy();
+        room.minX = rm.minX();
+        room.maxX = rm.maxX();
+        room.minY = rm.minY();
+        room.maxY = rm.maxY();
+        room.minZ = rm.minZ();
+        room.maxZ = rm.maxZ();
+    }
+    if (const VCLiveMusicPreset *preset = currentPreset())
+    {
+        const LiveMusicConceptSettings &cs = preset->m_concept;
+        if (cs.customDj)
+        {
+            room.djX = cs.djX;
+            room.djY = cs.djY;
+        }
+        room.audienceSign = cs.audienceSign;
+        room.eyeLow = cs.eyeLow;
+        room.eyeHigh = cs.eyeHigh;
+    }
+
+    // positions from the 3D view (same world as Stage Geometry)
+    QHash<quint32, int> index;
+    Preview3D *preview = Preview3D::instance();
+    if (preview != NULL && preview->fixtureScene() != NULL)
+    {
+        for (const FixtureInstance &fi : preview->fixtureScene()->fixtures())
+        {
+            MusicMode::LayoutInput li;
+            li.fixtureId = fi.id;
+            li.hasPosition = true;
+            li.hasHeight = true;
+            li.x = fi.pos.x();
+            li.y = fi.pos.y();
+            li.z = fi.pos.z();
+            li.yaw = fi.yaw;
+            li.pitch = fi.pitch;
+            li.beamDeg = fi.beamDeg;
+            index.insert(fi.id, layout.size());
+            layout << li;
+        }
+    }
+    // calibrated moving heads (3D path implementation / Stage Geometry)
+    if (sg != NULL)
+    {
+        for (quint32 id : sg->calibratedFixtureIds())
+        {
+            double x = 0, y = 0, z = 0;
+            double panK = 0, panT = 0, tiltK = 0, tiltT = 0;
+            int panCh = -1, tiltCh = -1, dimCh = -1;
+            if (sg->fixtureAimData(id, x, y, z, panK, panT, tiltK, tiltT, panCh, tiltCh, dimCh) == false)
+                continue;
+            if (index.contains(id) == false)
+            {
+                MusicMode::LayoutInput li;
+                li.fixtureId = id;
+                index.insert(id, layout.size());
+                layout << li;
+            }
+            MusicMode::LayoutInput &li = layout[index.value(id)];
+            li.hasPosition = true;
+            li.hasHeight = true;
+            li.x = x;
+            li.y = y;
+            li.z = z;
+            li.calibrated = true;
+            li.panK = panK;
+            li.panT = panT;
+            li.tiltK = tiltK;
+            li.tiltT = tiltT;
+        }
+    }
+    m_concept->setLayout(layout, room);
+}
+
+void VCLiveMusic::updateLocalAudio()
+{
+    const VCLiveMusicPreset *preset = currentPreset();
+    const bool want = preset != NULL && conceptMode() && preset->m_concept.localAudio
+            && m_liveEnabled && m_doc != NULL && m_doc->mode() == Doc::Operate;
+    if (want == m_localAudio)
+        return;
+    m_localAudio = want;
+    MusicDataServer::instance()->requestLocalAudio(m_doc, want);
+}
+
+void VCLiveMusic::renderConcept(bool output)
+{
+    MusicDataServer *hub = MusicDataServer::instance();
+    if (m_conceptLayoutDirty)
+        refreshConceptLayout();
+
+    const qint64 now = hub->nowMs();
+    const QList<MusicMode::LiveEvent> events = hub->takeEvents(m_consumer);
+    const QList<MusicMode::ControlCommand> controls = hub->takeControls(m_consumer);
+    const VCLiveMusicPreset *preset = currentPreset();
+    MusicMode::LiveFeatures local;
+    if (preset != NULL && preset->m_concept.localAudio)
+        local = hub->localFeatures();
+
+    const MusicMode::DmxFrame frame = m_concept->render(m_doc, hub->registry(), now, events, controls, local);
+    if (controls.isEmpty() == false)
+        updateOperatorBar();
+
+    if (output)
+    {
+        m_source->setOutputEnabled(true);
+        const QList<QPair<quint32, quint32> > frameKeys = frame.keys();
+        for (const QPair<quint32, quint32> &key : m_lastFrameKeys)
+        {
+            if (frame.contains(key) == false)
+                m_source->unset(key.first, key.second);
+        }
+        for (MusicMode::DmxFrame::const_iterator it = frame.constBegin(); it != frame.constEnd(); ++it)
+            m_source->set(it.key().first, it.key().second, it.value());
+        m_lastFrameKeys = frameKeys;
+        m_outputActive = frame.isEmpty() == false;
+    }
+    else if (m_outputActive)
+    {
+        clearOutput();
+    }
+
+    const MusicMode::MusicalState &s = m_concept->state();
+    QJsonObject musical;
+    musical.insert("trackId", s.trackId);
+    musical.insert("title", s.track.title);
+    musical.insert("artist", s.track.artist);
+    musical.insert("playing", s.playing);
+    musical.insert("tier", s.tier);
+    musical.insert("bpm", s.bpm);
+    musical.insert("feelBpm", s.feelBpm);
+    musical.insert("beat", s.beat);
+    musical.insert("beatInBar", s.beatInBar);
+    musical.insert("barInPhrase", s.barInPhrase);
+    musical.insert("section", MusicMode::sectionName(s.section));
+    musical.insert("sectionProgress", s.sectionProgress);
+    musical.insert("energy", s.energy);
+    musical.insert("energyBand", s.energyBand);
+    musical.insert("lowPresence", s.lowPresence);
+    musical.insert("vocalPresence", s.vocalPresence);
+    musical.insert("genre", MusicMode::genreName(s.genre));
+    musical.insert("output", output);
+    hub->publishShowState(m_concept->showStateJson(), musical);
+
+    updateConceptUI();
+}
+
+void VCLiveMusic::updateConceptUI()
+{
+    const MusicMode::MusicalState &s = m_concept->state();
+    const MusicMode::ShowPlan &plan = m_concept->plan();
+
+    if (m_beatIndicator != NULL)
+    {
+        static_cast<BeatIndicatorWidget *>(m_beatIndicator)->setBeat(
+                    s.playing, s.hasClock, s.bpm, s.beatPhase, s.beatIndex,
+                    s.clockConfidence >= 0.6, plan.look == MusicMode::LookDrop && s.isDownbeat);
+    }
+
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    if (now - m_lastUIUpdate < 90 && m_lastUIUpdate != 0)
+        return;
+    m_lastUIUpdate = now;
+
+    Theme *theme = Theme::instance();
+    MusicDataServer *hub = MusicDataServer::instance();
+
+    QString title = s.track.title;
+    QString artist = s.track.artist;
+    if (title.isEmpty() && s.trackId == m_playback.id)
+    {
+        title = m_playback.title;
+        artist = m_playback.artist;
+    }
+    QString song = title;
+    if (song.isEmpty())
+    {
+        if (hub->registry().hasSources() == false && m_concept->state().sourcesLost)
+            song = hub->isListening() ? tr("Waiting for music data (port %1)...").arg(hub->port())
+                                      : tr("Music Data API offline: %1").arg(hub->errorString());
+        else if (s.silence)
+            song = tr("Silence");
+        else
+            song = tr("Live input");
+    }
+    m_songLabel->setText(m_songLabel->fontMetrics().elidedText(
+                             song, Qt::ElideRight, qMax(40, m_songLabel->width() - 4)));
+    m_songLabel->setToolTip(artist.isEmpty() ? song : QString("%1 — %2").arg(title, artist));
+
+    QString info;
+    if (artist.isEmpty() == false)
+        info = artist + QString("  •  ");
+    info += tr("%1 BPM  •  %2  •  E%3  •  T%4")
+            .arg(s.bpm > 0 ? QString::number(s.bpm, 'f', 1) : QString("--"))
+            .arg(MusicMode::sectionName(s.section))
+            .arg(plan.energyBand)
+            .arg(s.tier);
+    m_infoLabel->setText(m_infoLabel->fontMetrics().elidedText(
+                             info, Qt::ElideRight, qMax(40, m_infoLabel->width() - 2)));
+    m_infoLabel->setToolTip(m_concept->rigSummary().join("\n"));
+
+    VCLiveMusicPreset *preset = currentPreset();
+    m_sceneLabel->setText(QString("%1  •  %2  •  %3")
+            .arg(preset != NULL ? preset->m_name : tr("no preset"))
+            .arg(plan.lookLabel)
+            .arg(plan.palette.id));
+    QStringList tip;
+    tip << tr("Look: %1 (L%2)").arg(plan.lookLabel).arg(plan.escalation);
+    tip << tr("Palette: %1").arg(plan.palette.id);
+    tip << tr("Sources: %1").arg(hub->registry().sources().size());
+    tip << m_concept->rigWarnings();
+    m_sceneLabel->setToolTip(tip.join("\n"));
+
+    const double duration = s.durationSec;
+    const double position = qMax(0.0, s.positionSec);
+    m_timeLabel->setText(QString("%1 / %2")
+            .arg(QTime(0, 0).addSecs(int(position)).toString("mm:ss"))
+            .arg(duration > 0.0 ? QTime(0, 0).addSecs(int(duration)).toString("mm:ss") : "--:--"));
+    m_progressBar->setValue(duration > 0.0 ? int(qBound(0.0, position / duration, 1.0) * 1000.0) : 0);
+
+    m_enableSwitch->setChecked(m_liveEnabled);
+    m_liveLabel->setStyleSheet(QString("color: %1;").arg(
+            (m_liveEnabled ? theme->accent() : theme->color(Theme::TextDim)).name()));
+    m_playButton->setIcon(AppIcons::icon(m_playback.playing ? "pause" : "play", 17));
+    updatePlaybackControls();
+
+    for (QPushButton *button : m_presetButtons.keys())
+        button->setChecked(m_presetButtons.value(button) == preset);
+}
+
+void VCLiveMusic::buildOperatorBar()
+{
+    m_operatorBar = new QWidget(this);
+    QHBoxLayout *layout = new QHBoxLayout(m_operatorBar);
+    layout->setContentsMargins(0, 0, 0, 0);
+    layout->setSpacing(2);
+
+    struct Def
+    {
+        const char *action;
+        const char *label;
+        const char *tip;
+        int kind; // 0 latch, 1 hold, 2 trigger
+    };
+    const Def defs[] = {
+        { "blackout", QT_TR_NOOP("BO"), QT_TR_NOOP("Blackout (ambient floor stays unless full blackout is set)"), 0 },
+        { "hold_look", QT_TR_NOOP("HOLD"), QT_TR_NOOP("Freeze the current look"), 0 },
+        { "force_build", QT_TR_NOOP("BUILD"), QT_TR_NOOP("Run an 8 bar build ending in a drop"), 2 },
+        { "arm_drop", QT_TR_NOOP("DROP"), QT_TR_NOOP("Fire a drop hit on the next downbeat"), 2 },
+        { "next_variation", QT_TR_NOOP("VAR"), QT_TR_NOOP("Next big variation"), 2 },
+        { "strobe", QT_TR_NOOP("STROBE"), QT_TR_NOOP("Strobe while held (max 4 s, flash cap applies)"), 1 },
+        { "blinder", QT_TR_NOOP("BLIND"), QT_TR_NOOP("Blinder while held (max 2 s)"), 1 },
+        { "fog", QT_TR_NOOP("FOG"), QT_TR_NOOP("Fog while held (max 3 s)"), 1 },
+        { "dj_spot", QT_TR_NOOP("SPOT"), QT_TR_NOOP("Focus light on the DJ"), 0 },
+        { "safe_mode", QT_TR_NOOP("SAFE"), QT_TR_NOOP("Safe mode: 3 Hz cap, no blinders, no fog, no narrow beams into the audience"), 0 },
+    };
+    QFont f = font();
+    f.setPixelSize(9);
+    f.setBold(true);
+    for (const Def &d : defs)
+    {
+        QToolButton *b = new QToolButton(m_operatorBar);
+        b->setText(tr(d.label));
+        b->setToolTip(tr(d.tip));
+        b->setFont(f);
+        b->setFixedHeight(20);
+        b->setMinimumWidth(30);
+        b->setFocusPolicy(Qt::TabFocus);
+        b->setAutoRaise(false);
+        const QString action = QString::fromLatin1(d.action);
+        if (d.kind == 0)
+        {
+            b->setCheckable(true);
+            connect(b, &QToolButton::toggled, this, [this, action](bool on)
+            {
+                if (m_syncingControls == false)
+                    conceptControl(action, on);
+            });
+        }
+        else if (d.kind == 1)
+        {
+            connect(b, &QToolButton::pressed, this, [this, action]() { conceptControl(action, true); });
+            connect(b, &QToolButton::released, this, [this, action]() { conceptControl(action, false); });
+        }
+        else
+        {
+            connect(b, &QToolButton::clicked, this, [this, action]()
+            {
+                if (action == "force_build")
+                    conceptControl(action, 8);
+                else if (action == "next_variation")
+                    conceptControl(action, QStringLiteral("big"));
+                else
+                    conceptControl(action, true);
+            });
+        }
+        layout->addWidget(b);
+        m_operatorButtons.insert(action, b);
+    }
+    layout->addStretch(1);
+    m_operatorBar->setVisible(false);
+    m_operatorBar->setEnabled(false);
+}
+
+void VCLiveMusic::updateOperatorBar()
+{
+    if (m_operatorBar == NULL)
+        return;
+    m_operatorBar->setVisible(conceptMode());
+    const MusicMode::ShowDirector &d = m_concept->director();
+    m_syncingControls = true;
+    auto sync = [this](const char *action, bool on)
+    {
+        QToolButton *b = m_operatorButtons.value(QString::fromLatin1(action));
+        if (b != NULL && b->isChecked() != on)
+            b->setChecked(on);
+    };
+    sync("blackout", d.blackout());
+    sync("hold_look", d.holdLook());
+    sync("dj_spot", d.djSpot());
+    sync("safe_mode", d.safeMode());
+    m_syncingControls = false;
 }

@@ -1,0 +1,59 @@
+/*
+  Q Light Controller Plus - Unit test
+  musicmode_test.h
+
+  Licensed under the Apache License, Version 2.0
+*/
+
+#ifndef MUSICMODE_TEST_H
+#define MUSICMODE_TEST_H
+
+#include <QObject>
+#include <QJsonObject>
+
+class Doc;
+class Fixture;
+
+namespace MusicMode
+{
+class MusicModeEngine;
+class SourceRegistry;
+}
+
+class MusicMode_Test final : public QObject
+{
+    Q_OBJECT
+
+private slots:
+    void initTestCase();
+    void cleanupTestCase();
+    void init();
+
+    void registryIngest();
+    void registryRejectsInvalid();
+    void legacyAdapter();
+    void rigRoles();
+    void silenceGivesIdle();
+    void plannedDropHit();
+    void strobeRespectsFlashCap();
+    void blackoutKeepsAmbientFloor();
+    void showStateJson();
+    void genreFallbackIgnoresBreakdowns();
+    void duplicateTrackUsesHigherPriority();
+    void inflateVectors();
+    void packageZipAndFolder();
+    void packageBasicFallback();
+    void packageRealFile();
+    void libraryMatching();
+    void packageDrivesEngine();
+
+private:
+    Fixture *addFixture(const QString &manufacturer, const QString &model,
+                        const QString &modeName, quint32 address);
+    void setupRig(MusicMode::MusicModeEngine &engine);
+    QJsonObject analysisMessage() const;
+
+    Doc *m_doc;
+};
+
+#endif

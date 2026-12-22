@@ -33,6 +33,10 @@ private slots:
     void analysisParsing();
     void legacyWhiteBarPresetMigration();
     void stageCalibrationWiring();
+    void engineSignalsReachUi();
+    void playlistFromEmptyWidget();
+    void conceptPresetXml();
+    void playlistPlayback();
 
 private:
     VCLiveMusicPreset makePreset(quint8 id, const QString &name);

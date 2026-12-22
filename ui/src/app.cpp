@@ -64,6 +64,7 @@
 #include "appicons.h"
 #include "mainshell.h"
 #include "appearancedialog.h"
+#include "musicdataserver.h"
 #include "songrequestclient.h"
 #include "songrequestdialog.h"
 #include "audio.h"
@@ -1505,6 +1506,10 @@ void App::initToolBar()
             this, &App::updateSongRequestStatus);
     songRequest->loadSettings();
     updateSongRequestStatus();
+
+    // Music data ingest API (DJ software, SongRequest push): listen from startup
+    // so sources can connect before a Live Music widget exists
+    MusicDataServer::instance();
 
     m_toolbar->addSeparator();
     m_toolbar->addAction(m_controlPanicAction);
