@@ -349,6 +349,31 @@ void Annotations::parseTokens(const QString &text)
  * TrackAnalysis
  *****************************************************************************/
 
+bool TrackAnalysis::hasPatterns() const
+{
+    for (int l = 0; l < PatLayerCount; l++)
+        if (patterns[l].isEmpty() == false)
+            return true;
+    return false;
+}
+
+const PatternSpan *TrackAnalysis::patternAt(int layer, double sec, int *index) const
+{
+    if (layer < 0 || layer >= PatLayerCount)
+        return NULL;
+    const QList<PatternSpan> &spans = patterns[layer];
+    for (int i = 0; i < spans.size(); i++)
+    {
+        if (sec >= spans.at(i).start && sec < spans.at(i).end)
+        {
+            if (index != NULL)
+                *index = i;
+            return &spans.at(i);
+        }
+    }
+    return NULL;
+}
+
 const SectionSpan *TrackAnalysis::sectionAt(double sec, int *index) const
 {
     for (int i = 0; i < sections.size(); i++)
@@ -804,6 +829,30 @@ TrackAnalysis SourceRegistry::parseAnalysis(const QJsonObject &o)
                 a.sections.removeAt(i);
         }
         a.sections.append(s);
+    }
+
+    const QJsonObject pats = o.value("patterns").toObject();
+    const char *layers[PatLayerCount] = { "overall", "drums", "bass", "vocals", "other" };
+    for (int l = 0; l < PatLayerCount && pats.isEmpty() == false; l++)
+    {
+        for (const QJsonValue &v : pats.value(QLatin1String(layers[l])).toArray())
+        {
+            const QJsonObject p = v.toObject();
+            PatternSpan span;
+            span.start = num2(p, "startSec", "start", 0.0);
+            span.end = num2(p, "endSec", "end", 0.0);
+            span.id = str(p, "id");
+            span.variant = qMax(0, int(num(p, "variant", 0)));
+            span.similarity = clamp01(num(p, "similarity", 1.0));
+            span.confidence = clamp01(num(p, "confidence", 0.8));
+            // a wrong repetition looks worse than none
+            if (span.id.isEmpty() == false && span.end > span.start && span.confidence >= 0.4)
+                a.patterns[l].append(span);
+        }
+        std::sort(a.patterns[l].begin(), a.patterns[l].end(), [](const PatternSpan &x, const PatternSpan &y)
+        {
+            return x.start < y.start;
+        });
     }
 
     for (const QJsonValue &v : o.value("cues").toArray())
@@ -1362,6 +1411,9 @@ void SourceRegistry::rebuildMerged(const QString &trackId)
         if (m.grid.valid == false && a.grid.valid) m.grid = a.grid;
         if (m.sections.isEmpty() && a.sections.isEmpty() == false) m.sections = a.sections;
         if (m.cues.isEmpty()) m.cues = a.cues;
+        if (m.hasPatterns() == false)
+            for (int l = 0; l < PatLayerCount; l++)
+                m.patterns[l] = a.patterns[l];
         if (m.key.isEmpty()) m.key = a.key;
         if (m.mode < 0) m.mode = a.mode;
         if (m.keyChanges.isEmpty()) m.keyChanges = a.keyChanges;

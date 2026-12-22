@@ -17,7 +17,7 @@ namespace MusicMode
 QString animName(int anim)
 {
     static const char *names[] = { "NONE", "EVEN_ODD", "PAIRS", "HALVES", "IN_OUT", "CHASE", "DOUBLE_CHASE",
-                                   "THEATRE", "BOUNCE", "FILL", "CENTER_OUT", "OUT_CENTER", "SNAKE", "RANDOM", "WAVE" };
+                                   "THEATRE", "BOUNCE", "FILL", "CENTER_OUT", "OUT_CENTER", "SNAKE", "RANDOM", "WAVE", "GAP", "BUILD_UP" };
     return anim >= 0 && anim < AnimCount ? QString::fromLatin1(names[anim]) : QString();
 }
 
@@ -63,6 +63,8 @@ static bool lampOn(int type, int i, int n, int k, quint32 seed)
             ring = rings - 1 - ring;
         return qAbs(2 * i - (n - 1)) / 2 == ring;
     }
+    case AnimGap: return n < 3 ? wrap(i + k, 2) == 0 : i != wrap(k, n);
+    case AnimBuildUp: return wrap(k, n + 1) < n && i <= wrap(k, n + 1);
     case AnimSnake: return wrap(i - k, n) < qMax(1, n / 3);
     case AnimRandom: return hashUnit(hashMix(hashMix(seed, quint32(k + 100000)), quint32(i))) < 0.4 || i == wrap(int(hashMix(seed, quint32(k + 100000)) & 0xffff), n);
     default: return true;
@@ -96,9 +98,23 @@ double animShare(int type, int count)
     switch (type)
     {
     case AnimNone: case AnimWave: return 0.0;
-    case AnimChase: case AnimBounce: case AnimFill: case AnimSnake: return 1.0 / count;
+    case AnimChase: case AnimBounce: case AnimFill: case AnimSnake: case AnimGap: case AnimBuildUp: return 1.0 / count;
     case AnimDoubleChase: case AnimCenterOut: case AnimOutCenter: return qMin(1.0, 2.0 / count);
     case AnimTheatre: return 1.0 / 3.0;
+    default: return 0.5;
+    }
+}
+
+double animLit(int type, int count)
+{
+    count = qMax(1, count);
+    switch (type)
+    {
+    case AnimNone: return 1.0;
+    case AnimChase: case AnimBounce: return 1.0 / count;
+    case AnimDoubleChase: case AnimCenterOut: case AnimOutCenter: return qMin(0.5, 2.0 / count);
+    case AnimTheatre: case AnimSnake: return 1.0 / 3.0;
+    case AnimGap: return 1.0 - 1.0 / count;
     default: return 0.5;
     }
 }

@@ -34,18 +34,22 @@ enum LampAnim
     AnimSnake,          //!< a third of the lamps in a row runs through the rig
     AnimRandom,         //!< another random picture on every step
     AnimWave,           //!< a soft wave
+    AnimGap,            //!< all but one lamp: the dark one runs through the rig
+    AnimBuildUp,        //!< the lamps come in one after the other, then all go out together
     AnimCount
 };
 QString animName(int anim);
 
 struct AnimCard
 {
-    AnimCard() : type(AnimNone), stepBeats(1), depth(0), mirror(false), duotone(false), slotOn(1), slotOff(0), seed(0) { }
+    AnimCard() : type(AnimNone), stepBeats(1), depth(0), mirror(false), duotone(false), off(false), cut(0.5), slotOn(1), slotOff(0), seed(0) { }
     int type;
     double stepBeats;   //!< length of one step
     double depth;       //!< 0 = no effect .. 1 = lamps that are off get dark
     bool mirror;        //!< both sides run the same picture
     bool duotone;       //!< lamps that are off show the second colour
+    bool off;           //!< those lamps are really dark
+    double cut;         //!< how much darker those lamps are at full depth
     int slotOn, slotOff;
     quint32 seed;
 };
@@ -53,12 +57,12 @@ struct AnimCard
 /** Level 0..1 of lamp \a index of \a count at \a steps (steps since the start). */
 double animLevel(const AnimCard &card, int index, int count, double steps, bool reverse);
 
-/** How much darker the resting lamps of a two-colour animation are at full depth. */
-const double kDuotoneCut = 0.5;
-
 /** Largest part of the lamps that lights up in one step: decides how fast an
  *  animation may run under the flash cap. */
 double animShare(int type, int count);
+
+/** Mean part of the lamps that is on. */
+double animLit(int type, int count);
 
 } // namespace MusicMode
 

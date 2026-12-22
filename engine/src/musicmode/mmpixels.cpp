@@ -180,7 +180,9 @@ PixelLight pixelShow(const PixelCard &card, const PixelPlace &place, const Pixel
         const double edge = smooth01(ph / 0.75) * (1.0 + 4.0 * soft) - 2.0 * soft;
         const int now = ((cycle % 3) + 3) % 3, old = (now + 2) % 3;
         const double lit = inside(edge - at, soft);
-        out.level = lerp(0.50, 0.92, lit);
+        // with real darkness every third colour is black: the light opens and closes
+        const double on = card.black > 0.15 && now == 2 ? 0.0 : 0.92, before = card.black > 0.15 && old == 2 ? 0.0 : 0.55;
+        out.level = lerp(before, on, lit);
         out.colour = lit > 0.5 ? now : old;
         const double tip = ph < 0.75 ? bump(edge - at, 2.0 * soft) : 0.0;
         out.level = qMax(out.level, tip);
@@ -234,7 +236,7 @@ PixelLight pixelShow(const PixelCard &card, const PixelPlace &place, const Pixel
     {
         const int blocks = cells >= 48 ? (card.density > 0.5 ? 12 : 8) : (cells >= 12 ? 4 : 2);
         const bool on = ((int(x * blocks) + cycle + row) & 1) == 0;
-        out.level = on ? 1.0 - 0.25 * ph : 0.42;
+        out.level = on ? 1.0 - 0.25 * ph : (card.black > 0.15 ? 0.0 : 0.42);
         out.colour = on ? 0.0 : 1.0;
         out.white = on ? 0.45 * std::exp(-8.0 * ph) : 0.0;
         break;
@@ -346,7 +348,7 @@ PixelLight pixelShow(const PixelCard &card, const PixelPlace &place, const Pixel
         const double width = -0.10 + 1.15 * ((cycle & 1) ? 1.0 - out01 : out01);
         const double at = odd ? 1.0 - middle : middle;
         const double lit = inside(width - at, pxm);
-        out.level = lerp(0.28, 0.95, lit);
+        out.level = lerp(card.black > 0.15 ? 0.0 : 0.28, 0.95, lit);
         out.colour = lit > 0.5 ? 0.0 : 1.0;
         const double tip = bump(width - at, 2.0 * pxm) * (1.0 - ph);
         out.level = qMax(out.level, tip);
@@ -495,6 +497,8 @@ PixelLight pixelShow(const PixelCard &card, const PixelPlace &place, const Pixel
         out.level = 1.0;
         break;
     }
+    if (card.black > 0.0)
+        out.level = (out.level - card.black * (1.0 - out.level)) ;
     out.level = clamp01(out.level);
     out.white = clamp01(out.white);
     return out;

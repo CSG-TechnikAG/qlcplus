@@ -157,6 +157,7 @@ produce for the light show mode, in order of importance for the show:
 | `character` | `arousal`, `valence`, `aggressiveness`, `danceability` 0..1, `halfTime`, `genreFamily` (QLC++ families), `genreConfidence`, `genres[]` `{name, confidence}`, `moods[]` | genre profile, palette, strobe budget |
 | `curves` | `hopSec` 1.0, `arousal[]`, `valence[]` over time | slow dramaturgy |
 | `cues[]` | `{sec, name, type}` memory/hot cues if known | operator orientation |
+| `patterns` | optional: which parts of the song repeat, overall and per stem (section 3.2.1) | the same light for the same music |
 
 Rules:
 
@@ -172,6 +173,50 @@ Rules:
   chorus of a pop song – use `CHORUS` and no `DROP_HIT` there).
 - `confidence` is the analyzer's honest estimate. QLC++ ignores events below
   0.5 and plans fewer risky effects for uncertain ones.
+
+#### 3.2.1 `patterns` - repeated parts (optional)
+
+A pattern is a stretch of music that comes back. Parts with the same `id`
+sound the same, so QLC++ lights them with the same effects and animations.
+
+```json
+"patterns": {
+  "overall": [
+    { "startSec": 61.05, "endSec": 76.41, "id": "A", "variant": 0, "similarity": 1.0, "confidence": 0.92 },
+    { "startSec": 76.41, "endSec": 91.77, "id": "B", "variant": 0, "similarity": 1.0, "confidence": 0.90 },
+    { "startSec": 91.77, "endSec": 107.13, "id": "A", "variant": 1, "similarity": 0.88, "confidence": 0.86 }
+  ],
+  "drums":  [ { "startSec": 61.05, "endSec": 91.77, "id": "d3", "variant": 0, "similarity": 1.0, "confidence": 0.95 } ],
+  "bass":   [],
+  "vocals": [],
+  "other":  []
+}
+```
+
+| Field | Meaning |
+|---|---|
+| layer | `overall` (everything together), `drums`, `bass`, `vocals`, `other` (instruments that are none of these). Every layer is optional |
+| `startSec`, `endSec` | on downbeats, `endSec` exclusive. Spans of one layer are sorted and never overlap; gaps are allowed (silence, or nothing recognisable) |
+| `id` | short text, unique within its layer. Same id = same music. Ids mean nothing across layers or songs |
+| `variant` | 0 = like the first time; 1, 2, ... = the same pattern with a clear change (another chord, an extra voice, a filter). The same number again = the same change again |
+| `similarity` | 0..1, how alike this span is to the first one with this id (the first one has 1.0) |
+| `confidence` | 0..1, how sure the analyzer is that the id is right. QLC++ ignores spans below 0.4 |
+
+How QLC++ uses it:
+
+- `overall` leads. The first time an id appears the show director chooses
+  effects as always and remembers them; whenever the id returns it plays the
+  same animations, movements, LED pictures and rests again, from the start
+  of the span.
+- `variant` keeps the effects and changes the order of the colours.
+- The stems decide what the first occurrence looks like: lamps follow
+  `drums`, moving heads `bass`, LED bars `other`. If only the drums of two
+  different parts are the same, their lamps do the same and the rest differs.
+  Without `overall` every group follows its own stem.
+- Section type and energy still decide how strong the light is, so the same
+  pattern may be brighter in a drop than in the intro.
+- Sliders set by the operator (pattern variance, darkness, speed, ...) win.
+- Without `patterns` the show works as before; QLC++ does not guess.
 
 ### 3.3 `annotations` – per-song overrides (tier 4)
 
@@ -194,7 +239,7 @@ audio > T3 > T2). Only write annotations a human set.
 ```json
 "quality": {
   "beatGrid": 0.97, "downbeats": 0.93, "sections": 0.84, "events": 0.8,
-  "key": 0.88, "genre": 0.71,
+  "key": 0.88, "genre": 0.71, "patterns": 0.87,
   "warnings": ["tempo drifts ±0.4 BPM (live recording)"]
 }
 ```

@@ -49,6 +49,13 @@ private slots:
     void heroSpotSpeedChannel();
     void animationsUseEveryLamp();
     void animationsFollowTheSong();
+    void liveControls_data();
+    void liveControls();
+    void patternsRepeatTheLight_data();
+    void patternsRepeatTheLight();
+    void patternParsing();
+    void fogSwitch();
+    void lockedChannelsStayFree();
     void ledBarsFormOneRow();
     void pixelShowsUseEveryLed();
     void ledRowPlaysTheSong();
@@ -66,6 +73,7 @@ private slots:
     void packageZipAndFolder();
     void packageBasicFallback();
     void packageRealFile();
+    void showReport();
     void libraryMatching();
     void packageDrivesEngine();
 

@@ -19,6 +19,7 @@
 #include "qlcinputsource.h"
 #include "livemusicengine.h"
 #include "mmtypes.h"
+#include "mmcontrols.h"
 
 class QXmlStreamReader;
 class QXmlStreamWriter;
@@ -72,7 +73,11 @@ struct LiveMusicConceptSettings
         , harmonic(false), expertFlash(false), expertFlashHz(3.0), atmosphere(true)
         , fogEnabled(false), localAudio(true), variety(false), fullBlackout(false)
         , energyBias(0), customDj(false), djX(0), djY(0)
-        , audienceSign(1.0), eyeLow(1.2), eyeHigh(2.0), riserFlashLimit(true), headSpeed(80) { }
+        , audienceSign(1.0), eyeLow(1.2), eyeHigh(2.0), riserFlashLimit(true), headSpeed(80), showControls(true)
+    {
+        for (double &c : controls)
+            c = -1.0;
+    }
 
     int engine;
     int venue;
@@ -93,6 +98,8 @@ struct LiveMusicConceptSettings
     double eyeLow, eyeHigh;
     bool riserFlashLimit;   //!< off: riser strobes follow the kicks, up to 10 Hz
     double headSpeed;       //!< fastest movement of the moving heads, degrees per second
+    double controls[MusicMode::CtlCount];   //!< live sliders set by hand, -1 = automatic
+    bool showControls;      //!< the widget shows the live sliders
     QHash<quint32, int> roles;      //!< fixture -> MusicMode::Role (absent = auto)
     QHash<quint32, int> classes;    //!< fixture -> MusicMode::FixtureClass (absent = auto)
 };

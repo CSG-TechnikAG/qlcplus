@@ -202,6 +202,13 @@ private:
     void updateLocalAudio();
     void buildOperatorBar();
     void updateOperatorBar();
+    /** One slider for every live control: it moves on its own until somebody takes it. */
+    void buildControlBank();
+    /** Show the sliders if they are wanted and fit. `grow`: make the widget taller for them
+     *  if there is room, `force`: also above the widgets below. */
+    void fitControlBank(bool grow, bool force = false);
+    void arrangeControlBank(int columns);
+    void updateControlBank();
 
     static int s_widgetCount;
     static QList<VCLiveMusic *> s_widgets;
@@ -259,6 +266,17 @@ private:
     QWidget *m_headBar;             //!< speed of the moving heads and its test
     QSlider *m_headSpeedSlider;
     QLabel *m_headSpeedLabel;
+    struct ControlRow
+    {
+        QLabel *label;
+        QSlider *slider;
+        QLabel *value;
+        QToolButton *autoButton;
+    };
+    QWidget *m_controlBank;
+    QToolButton *m_allAutoButton;
+    int m_controlColumns;
+    QList<ControlRow> m_controlRows;    //!< by MusicMode::LiveControl
     QToolButton *m_playlistButton;
     QHash<QString, QToolButton *> m_operatorButtons;
 
@@ -267,6 +285,7 @@ private:
      *********************************************************************/
 protected:
     void paintEvent(QPaintEvent *e) override;
+    void resizeEvent(QResizeEvent *e) override;
 
     /*********************************************************************
      * Load & Save
