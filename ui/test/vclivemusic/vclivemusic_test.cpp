@@ -18,6 +18,10 @@
 #include <QXmlStreamReader>
 #include <QXmlStreamWriter>
 #include <QTemporaryDir>
+#include <QTabWidget>
+#include <QAbstractSpinBox>
+#include <QCheckBox>
+#include <QComboBox>
 #include <QJsonDocument>
 #include <QJsonArray>
 #include <QJsonObject>
@@ -29,6 +33,13 @@
 #include "virtualconsole.h"
 #include "vclivemusic.h"
 #include "vclivemusicpreset.h"
+#include "vclivemusicproperties.h"
+#include "channelsgroup.h"
+#include "fixturegroup.h"
+#include "genericdmxsource.h"
+#include "genericfader.h"
+#include "fadechannel.h"
+#include "inputoutputmap.h"
 #include "songrequestclient.h"
 #include "components/appswitch.h"
 #include "flowlayout.h"
@@ -1211,6 +1222,350 @@ void VCLiveMusic_Test::headSpeedSlider()
     live.enableWidgetUI(false);
     QVERIFY(live.m_concept->director().headTest() == false);
     QVERIFY(test->isChecked() == false);
+}
+
+void VCLiveMusic_Test::liveSliders()
+{
+    addFixture("LED PAR", QLCFixtureDef::ColorChanger, 4);
+    QWidget parent;
+    VCLiveMusic live(&parent, m_doc);
+    live.resize(QSize(420, 300));
+    live.applyCurrentPreset();
+    live.enableWidgetUI(true);
+    parent.setAttribute(Qt::WA_DontShowOnScreen);
+    parent.resize(600, 500);
+    parent.show();
+    live.show();
+    QWidget *bank = live.findChild<QWidget *>("controlBank");
+    QVERIFY(bank != NULL && bank->isVisibleTo(&live));
+    const MusicMode::ShowDirector &d = live.m_concept->director();
+    QHash<int, QSlider *> sliders;
+    QHash<int, QToolButton *> autos;
+    for (int c = 0; c < MusicMode::CtlCount; c++)
+    {
+        const QString name = MusicMode::liveControlName(c);
+        sliders[c] = bank->findChild<QSlider *>(name);
+        autos[c] = bank->findChild<QToolButton *>(name + "Auto");
+        QVERIFY2(sliders[c] != NULL && autos[c] != NULL, qPrintable(name));
+        QVERIFY(autos[c]->isChecked());
+    }
+
+    const QString pictures = qEnvironmentVariable("LIVEMUSIC_PICTURES");
+    if (pictures.isEmpty() == false)
+    {
+        Theme::instance()->apply(Theme::Dark, QColor("#2D8CFF"), false, false);
+        sliders[MusicMode::CtlPulse]->setValue(80);
+        for (int width : { 420, 300 })
+        {
+            live.resize(QSize(width, 200));
+            live.fitControlBank(true, true);
+            QCoreApplication::processEvents();
+            live.grab().save(QString("%1/widget_%2.png").arg(pictures).arg(width));
+        }
+        live.resize(QSize(420, 300));
+        live.m_concept->control("controls_auto", true);
+        Theme::instance()->apply(Theme::Classic, QColor("#2D8CFF"), false, false);
+        live.updateControlBank();
+    }
+
+    // on its own a slider follows the software and changes nothing in the project
+    m_doc->resetModified();
+    for (int i = 0; i < 40; i++)
+        live.updateControlBank();
+    for (int c = 0; c < MusicMode::CtlCount; c++)
+    {
+        const double shown = sliders[c]->value() / (c == MusicMode::CtlFlashLimit ? 1.0 : 100.0);
+        QVERIFY2(qAbs(shown - d.control(c)) <= (c == MusicMode::CtlFlashLimit ? 0.5 : 0.011),
+                 qPrintable(MusicMode::liveControlName(c)));
+    }
+    QVERIFY(m_doc->isModified() == false);
+
+    // moved by hand: it stays, belongs to the preset and survives saving
+    sliders[MusicMode::CtlDarkness]->setValue(82);
+    QVERIFY(d.controlManual(MusicMode::CtlDarkness));
+    QCOMPARE(d.control(MusicMode::CtlDarkness), 0.82);
+    QCOMPARE(live.currentPreset()->m_concept.controls[MusicMode::CtlDarkness], 0.82);
+    QVERIFY(autos[MusicMode::CtlDarkness]->isChecked() == false);
+    QVERIFY(m_doc->isModified());
+    sliders[MusicMode::CtlFlashLimit]->setValue(1);
+    QCOMPARE(d.control(MusicMode::CtlFlashLimit), 1.0);
+    live.applyCurrentPreset();
+    QCOMPARE(d.control(MusicMode::CtlDarkness), 0.82);
+    live.m_concept->reset();    // another song or the playlist from its start
+    live.updateControlBank();
+    QCOMPARE(d.control(MusicMode::CtlDarkness), 0.82);
+    QCOMPARE(sliders[MusicMode::CtlDarkness]->value(), 82);
+
+    QBuffer buffer;
+    buffer.open(QIODevice::ReadWrite);
+    QXmlStreamWriter writer(&buffer);
+    live.currentPreset()->saveXML(&writer);
+    buffer.seek(0);
+    QXmlStreamReader reader(&buffer);
+    reader.readNextStartElement();
+    VCLiveMusicPreset copy;
+    QVERIFY(copy.loadXML(reader));
+    QCOMPARE(copy.m_concept.controls[MusicMode::CtlDarkness], 0.82);
+    QCOMPARE(copy.m_concept.controls[MusicMode::CtlFlashLimit], 1.0);
+    QCOMPARE(copy.m_concept.controls[MusicMode::CtlPulse], -1.0);
+
+    // set through the API: the slider shows it
+    live.m_concept->control("pulse", 0.25);
+    live.updateControlBank();
+    QCOMPARE(sliders[MusicMode::CtlPulse]->value(), 25);
+    QCOMPARE(live.currentPreset()->m_concept.controls[MusicMode::CtlPulse], 0.25);
+
+    // back to the software: one of them, then all
+    autos[MusicMode::CtlDarkness]->click();
+    QVERIFY(d.controlManual(MusicMode::CtlDarkness) == false);
+    QVERIFY(d.controlManual(MusicMode::CtlPulse));
+    // pressing AUTO again takes over the value it shows
+    autos[MusicMode::CtlDarkness]->click();
+    QVERIFY(d.controlManual(MusicMode::CtlDarkness));
+    live.findChild<QToolButton *>("allAutoButton")->click();
+    for (int c = 0; c < MusicMode::CtlCount; c++)
+    {
+        QVERIFY(d.controlManual(c) == false);
+        QVERIFY(autos[c]->isChecked());
+        QCOMPARE(live.currentPreset()->m_concept.controls[c], -1.0);
+    }
+
+    // too small for the sliders: hidden, and the button makes room
+    live.resize(QSize(420, 150));
+    QVERIFY(bank->isVisibleTo(&live) == false);
+    live.findChild<QToolButton *>("showControlsButton")->click();
+    QVERIFY(bank->isVisibleTo(&live));
+    QVERIFY(live.height() > 150);
+
+    // narrow: the sliders below each other, no text cut off
+    live.resize(QSize(290, 500));
+    QCoreApplication::processEvents();
+    QVERIFY(bank->isVisibleTo(&live));
+    QCOMPARE(sliders[0]->x(), sliders[MusicMode::CtlCount - 1]->x());
+    for (const QToolButton *b : live.m_operatorBar->findChildren<QToolButton *>())
+        QVERIFY2(b->width() >= b->minimumSizeHint().width() && live.m_operatorBar->rect().contains(b->geometry()), qPrintable(b->text()));
+
+    // hidden on request
+    live.findChild<QToolButton *>("showControlsButton")->click();
+    QVERIFY(bank->isVisibleTo(&live) == false);
+    QVERIFY(live.currentPreset()->m_concept.showControls == false);
+}
+
+void VCLiveMusic_Test::propertiesLayout()
+{
+    for (int i = 0; i < 6; i++)
+        addFixture("LED PAR", QLCFixtureDef::ColorChanger, 6);
+    QWidget parent;
+    VCLiveMusic live(&parent, m_doc);
+    live.applyCurrentPreset();
+    const QString pictures = qEnvironmentVariable("LIVEMUSIC_PICTURES");
+
+    for (int engine : { LiveMusicConceptSettings::EngineConcept, LiveMusicConceptSettings::EngineClassic })
+    {
+        live.currentPreset()->m_concept.engine = engine;
+        VCLiveMusicProperties dialog(&live, m_doc);
+        dialog.setAttribute(Qt::WA_DontShowOnScreen);
+        dialog.show();
+        QTabWidget *tabs = dialog.findChild<QTabWidget *>();
+        QVERIFY(tabs != NULL);
+        QStringList clipped;
+        for (int t = 0; t < tabs->count(); t++)
+        {
+            tabs->setCurrentIndex(t);
+            QCoreApplication::processEvents();
+            if (pictures.isEmpty() == false)
+                dialog.grab().save(QString("%1/%2_%3.png").arg(pictures).arg(engine).arg(t));
+            for (QWidget *w : tabs->currentWidget()->findChildren<QWidget *>())
+            {
+                if (w->isVisible() == false)
+                    continue;
+                const QLabel *label = qobject_cast<QLabel *>(w);
+                const bool checked = label != NULL || qobject_cast<QAbstractButton *>(w) != NULL
+                        || qobject_cast<QComboBox *>(w) != NULL || qobject_cast<QAbstractSpinBox *>(w) != NULL;
+                int need = w->minimumSizeHint().height();
+                if (label != NULL && label->wordWrap())
+                    need = label->heightForWidth(w->width());
+                if (checked && (w->height() < need || w->width() < w->minimumSizeHint().width()))
+                    clipped << QString("%1/%2: %3 %4x%5").arg(tabs->tabText(t), w->metaObject()->className(),
+                                    w->property("text").toString()).arg(w->width()).arg(w->height());
+            }
+        }
+        QVERIFY2(clipped.isEmpty(), qPrintable(clipped.join("\n")));
+        // it must fit on a small laptop
+        QVERIFY2(dialog.minimumSizeHint().height() <= 620 && dialog.height() <= 680 && dialog.width() <= 980,
+                 qPrintable(QString("%1x%2, at least %3").arg(dialog.width()).arg(dialog.height())
+                            .arg(dialog.minimumSizeHint().height())));
+    }
+}
+
+void VCLiveMusic_Test::lockedChannels()
+{
+    // lamp 1 whole, lamp 2 without blue, lamp 3 locked: also while the show runs
+    Fixture *lamps[3];
+    for (Fixture *&lamp : lamps)
+        lamp = addFixture("LED PAR", QLCFixtureDef::ColorChanger, 4);
+    for (int engine : { LiveMusicConceptSettings::EngineConcept, LiveMusicConceptSettings::EngineClassic })
+    {
+        QWidget parent;
+        VCLiveMusic live(&parent, m_doc);
+        VCLiveMusicPreset *preset = live.currentPreset();
+        QVERIFY(preset != NULL);
+        preset->m_concept.engine = engine;
+        live.m_playback.playing = true;
+        live.applyCurrentPreset();
+        const QList<Universe *> universes = m_doc->inputOutputMap()->universes();
+        auto frame = [&]()
+        {
+            if (engine == LiveMusicConceptSettings::EngineConcept)
+                live.renderConcept(true);
+            else
+            {
+                const QMap<QPair<quint32, quint32>, uchar> f = live.m_engine->render(1.0, NULL);
+                for (const QPair<quint32, quint32> &key : live.m_lastFrameKeys)
+                    if (f.contains(key) == false)
+                        live.m_source->unset(key.first, key.second);
+                for (auto it = f.constBegin(); it != f.constEnd(); ++it)
+                    live.m_source->set(it.key().first, it.key().second, it.value());
+                live.m_source->setOutputEnabled(true);
+                live.m_lastFrameKeys = f.keys();
+            }
+            live.m_source->writeDMX(NULL, universes);
+            QSet<QPair<quint32, quint32> > held;
+            for (const QSharedPointer<GenericFader> &fader : live.m_source->m_fadersMap)
+                for (const FadeChannel &fc : fader->channels())
+                    held.insert(qMakePair(fc.fixture(), fc.channel()));
+            return held;
+        };
+        live.m_liveEnabled = true;
+        QSet<QPair<quint32, quint32> > held = frame();
+        for (const Fixture *lamp : lamps)
+            QVERIFY(held.contains(qMakePair(lamp->id(), 2u)));
+
+        LiveMusic::FixtureConfig *config = preset->fixtureConfig(lamps[1]->id());
+        config->allChannels = false;
+        config->allowedChannels = QSet<quint32>{ 0, 1, 3 };
+        for (int i = preset->m_fixtures.size() - 1; i >= 0; i--)
+            if (preset->m_fixtures.at(i).fixtureId == lamps[2]->id())
+                preset->m_fixtures.removeAt(i);
+        preset->m_excluded.insert(lamps[2]->id(), VCLiveMusicPreset::fixtureSignature(lamps[2]));
+        live.applyCurrentPreset();
+        held = frame();
+        QVERIFY(held.contains(qMakePair(lamps[0]->id(), 2u)));
+        QVERIFY(held.contains(qMakePair(lamps[1]->id(), 0u)));
+        QVERIFY(held.contains(qMakePair(lamps[1]->id(), 2u)) == false);
+        for (quint32 ch = 0; ch < 4; ch++)
+            QVERIFY(held.contains(qMakePair(lamps[2]->id(), ch)) == false);
+    }
+}
+
+void VCLiveMusic_Test::lockedChannelsInDialog()
+{
+    Fixture *lamps[3];
+    for (int i = 0; i < 3; i++)
+    {
+        lamps[i] = addFixture("LED PAR", QLCFixtureDef::ColorChanger, 4);
+        lamps[i]->setName(QString("PAR %1").arg(i + 1));
+    }
+    // a head whose position and shutter are controlled by hand
+    QLCFixtureDef *def = new QLCFixtureDef();
+    def->setManufacturer("Test");
+    def->setModel("Spot");
+    def->setType(QLCFixtureDef::MovingHead);
+    QLCFixtureMode *mode = new QLCFixtureMode(def);
+    mode->setName("Mode");
+    const QPair<QString, QLCChannel::Preset> list[] = {
+        { "Pan", QLCChannel::PositionPan }, { "Tilt", QLCChannel::PositionTilt },
+        { "Dimmer", QLCChannel::IntensityDimmer }, { "Strobe", QLCChannel::ShutterStrobeSlowFast },
+        { "Colour wheel", QLCChannel::ColorWheel }, { "Gobo wheel", QLCChannel::GoboWheel },
+        { "Zoom", QLCChannel::BeamZoomSmallBig } };
+    for (const QPair<QString, QLCChannel::Preset> &entry : list)
+    {
+        QLCChannel *ch = new QLCChannel();
+        ch->setName(entry.first);
+        ch->setPreset(entry.second);
+        def->addChannel(ch);
+        mode->insertChannel(ch, quint32(mode->channels().size()));
+    }
+    def->addMode(mode);
+    m_doc->fixtureDefCache()->addFixtureDef(def);
+    Fixture *spot = new Fixture(m_doc);
+    spot->setName("Spot");
+    spot->setFixtureDefinition(def, mode);
+    spot->setAddress(200);
+    QVERIFY(m_doc->addFixture(spot));
+    ChannelsGroup *channels = new ChannelsGroup(m_doc);
+    channels->setName("My blues");
+    channels->addChannel(lamps[0]->id(), 2);
+    channels->addChannel(lamps[1]->id(), 2);
+    QVERIFY(m_doc->addChannelsGroup(channels));
+    FixtureGroup *fixtures = new FixtureGroup(m_doc);
+    fixtures->setName("Truss");
+    fixtures->setSize(QSize(4, 4));
+    fixtures->assignFixture(lamps[2]->id());
+    QVERIFY(m_doc->addFixtureGroup(fixtures));
+
+    QWidget parent;
+    VCLiveMusic live(&parent, m_doc);
+    live.applyCurrentPreset();
+    VCLiveMusicProperties dialog(&live, m_doc);
+    auto line = [&dialog](const QString &text)
+    {
+        const QList<QTreeWidgetItem *> found = dialog.m_groupTree->findItems(text, Qt::MatchExactly | Qt::MatchRecursive);
+        return found.isEmpty() ? NULL : found.first();
+    };
+    // functions show up once for the whole stage; locking one leaves the rest of the head alone
+    for (const char *name : { "Brightness", "Pan / tilt", "Shutter / strobe", "Gobo", "Zoom / focus" })
+        QVERIFY2(line(name) != NULL, name);
+    line("Pan / tilt")->setCheckState(0, Qt::Unchecked);
+    QCOMPARE(dialog.currentPreset()->fixtureConfig(spot->id())->allowedChannels, (QSet<quint32>{ 2, 3, 4, 5, 6 }));
+    line("Pan / tilt")->setCheckState(0, Qt::Checked);
+    QCOMPARE(dialog.currentPreset()->fixtureConfig(spot->id())->allChannels, true);
+    line("Pan / tilt")->setCheckState(0, Qt::Unchecked);
+    QVERIFY(line("My blues") != NULL && line("Truss") != NULL && line("Colour") != NULL);
+    for (const char *name : { "My blues", "Truss", "Colour" })
+        QCOMPARE(line(name)->checkState(0), Qt::Checked);
+
+    // a channel group
+    line("My blues")->setCheckState(0, Qt::Unchecked);
+    const VCLiveMusicPreset *preset = dialog.currentPreset();
+    QCOMPARE(preset->fixtureConfig(lamps[0]->id())->allChannels, false);
+    QCOMPARE(preset->fixtureConfig(lamps[0]->id())->allowedChannels, (QSet<quint32>{ 0, 1, 3 }));
+    QCOMPARE(preset->fixtureConfig(lamps[2]->id())->allChannels, true);
+    QCOMPARE(line("Colour")->checkState(0), Qt::PartiallyChecked);
+
+    // a fixture group: the lamp stays out, also after a sync with the project
+    line("Truss")->setCheckState(0, Qt::Unchecked);
+    QVERIFY(preset->fixtureConfig(lamps[2]->id()) == NULL);
+    QVERIFY(preset->m_excluded.contains(lamps[2]->id()));
+
+    // a function of the whole stage and back: the locked lamp is not brought back
+    line("Colour")->setCheckState(0, Qt::Unchecked);
+    QCOMPARE(preset->m_fixtures.size(), 1);
+    line("Colour")->setCheckState(0, Qt::Checked);
+    QCOMPARE(preset->m_fixtures.size(), 3);
+    QVERIFY(preset->fixtureConfig(lamps[2]->id()) == NULL);
+    QCOMPARE(preset->fixtureConfig(lamps[1]->id())->allowedChannels, (QSet<quint32>{ 0, 1, 3 }));
+
+    // one single channel by hand
+    dialog.channelItems(dialog.m_fixtureTree->topLevelItem(1)).first()->setCheckState(0, Qt::Unchecked);
+    QCoreApplication::processEvents();
+    QCOMPARE(preset->fixtureConfig(lamps[1]->id())->allowedChannels, (QSet<quint32>{ 1, 3 }));
+
+    const QString pictures = qEnvironmentVariable("LIVEMUSIC_PICTURES");
+    if (pictures.isEmpty() == false)
+    {
+        dialog.setAttribute(Qt::WA_DontShowOnScreen);
+        dialog.fillFixtureTree();
+        dialog.findChild<QTabWidget *>()->setCurrentIndex(2);
+        dialog.show();
+        QCoreApplication::processEvents();
+        dialog.grab().save(pictures + "/locks.png");
+    }
+
+    dialog.accept();
+    live.currentPreset()->syncFixtures(m_doc);
+    QCOMPARE(live.currentPreset()->fixtureConfig(lamps[1]->id())->allowedChannels, (QSet<quint32>{ 1, 3 }));
+    QVERIFY(live.currentPreset()->fixtureConfig(lamps[2]->id()) == NULL);
 }
 
 void VCLiveMusic_Test::strobeMigration()

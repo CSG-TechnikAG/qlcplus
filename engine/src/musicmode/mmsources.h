@@ -88,6 +88,21 @@ struct SectionSpan
     int rbKind;
 };
 
+/** What patterns are told apart in: the whole song and its stems. */
+enum PatternLayer { PatOverall = 0, PatDrums, PatBass, PatVocals, PatOther, PatLayerCount };
+
+/** A part of the song that comes back: the same id means the same music. */
+struct PatternSpan
+{
+    PatternSpan() : start(0), end(0), variant(0), similarity(1.0), confidence(0.8) { }
+    double start;
+    double end;
+    QString id;
+    int variant;        //!< 0 = like the first time, else the number of the variation
+    double similarity;  //!< to the first one with this id
+    double confidence;
+};
+
 struct TimedEvent
 {
     TimedEvent() : type(EvImpact), sec(0), endSec(-1), confidence(0.8), strength(1.0) { }
@@ -174,6 +189,7 @@ struct TrackAnalysis
     BeatGrid grid;
     QList<SectionSpan> sections;
     QList<TimedEvent> events;
+    QList<PatternSpan> patterns[PatLayerCount];
     QList<Cue> cues;
     QString key;                //!< Camelot code (e.g. 8A) when known
     int mode;                   //!< 0 minor, 1 major, -1 unknown
@@ -190,6 +206,9 @@ struct TrackAnalysis
     double durationSec;
     Annotations annotations;
 
+    bool hasPatterns() const;
+    /** Pattern of a layer at a track time, or NULL. */
+    const PatternSpan *patternAt(int layer, double sec, int *index = NULL) const;
     bool hasStructure() const { return sections.isEmpty() == false; }
     bool hasStems() const { return drums.isEmpty() == false || bass.isEmpty() == false; }
 

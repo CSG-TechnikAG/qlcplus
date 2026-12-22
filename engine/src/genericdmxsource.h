@@ -23,6 +23,7 @@
 #include <QMutex>
 #include <QPair>
 #include <QMap>
+#include <QSet>
 
 #include "scenevalue.h"
 #include "dmxsource.h"
@@ -49,7 +50,7 @@ public:
     /** Set the value of a fixture channel */
     void set(quint32 fxi, quint32 ch, uchar value);
 
-    /** Unset the value of a fixture channel */
+    /** Unset the value of a fixture channel and leave the channel to other sources */
     void unset(quint32 fxi, quint32 ch);
 
     /** Unset all the previously set channels/values */
@@ -74,6 +75,8 @@ private:
     Doc *m_doc;
     QMutex m_mutex;
     QMap <QPair<quint32,quint32>,uchar> m_values;
+    /** Channels given back since the last writeDMX */
+    QSet <QPair<quint32,quint32> > m_released;
     bool m_outputEnabled;
     bool m_clearRequest;
     bool m_changed;

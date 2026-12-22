@@ -56,6 +56,16 @@ struct DeckView
     QString title;
 };
 
+/** The pattern a layer of the song plays now (id empty: unknown). */
+struct PatternRef
+{
+    PatternRef() : variant(0), index(-1), startBeat(0) { }
+    QString id;
+    int variant;
+    int index;          //!< number of the span in the analysis
+    double startBeat;
+};
+
 struct MusicalState
 {
     MusicalState();
@@ -116,6 +126,7 @@ struct MusicalState
     int nextHitType;
     bool inCut;
     double fillStartBeat;       //!< -1 none: fill of the current phrase
+    PatternRef patterns[PatLayerCount];     //!< patterns that play now, by PatternLayer
 
     // --- energy (6.3) ---
     double energy;

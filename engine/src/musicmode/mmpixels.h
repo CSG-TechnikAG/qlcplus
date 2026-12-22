@@ -61,7 +61,7 @@ QString pixelShowName(int show);
 struct PixelCard
 {
     PixelCard() : type(ShowNone), beats(4), density(0.5), depth(1), mirror(false), reverse(false),
-                  slotA(0), slotB(1), slotC(2), origin(0), progress(0), seed(0) { }
+                  slotA(0), slotB(1), slotC(2), origin(0), progress(0), black(0), seed(0) { }
     int type;
     double beats;       //!< length of one run or cycle
     double density;     //!< 0..1: how many comets, sparks, blocks
@@ -71,6 +71,7 @@ struct PixelCard
     int slotA, slotB, slotC;
     double origin;      //!< beat of the downbeat the cycles start on
     double progress;    //!< of a build, 0..1
+    double black;       //!< 0..1: everything below this level goes out
     quint32 seed;
 };
 
