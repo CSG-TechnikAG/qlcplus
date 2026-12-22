@@ -14,6 +14,7 @@
 #include <QList>
 #include <QString>
 #include <QStringList>
+#include <QVector>
 
 #include "mmtypes.h"
 
@@ -50,6 +51,11 @@ QStringList bankPaletteHint(int bank);
  *  tracks (most recent first). Returns the library index. */
 int choosePalette(double valence, double arousal, int genre, double genreConfidence,
                   const QStringList &recent, quint32 seed, int rbBank);
+
+/** The colour schemes of a song, one for every Section. All of them belong
+ *  together: they come from the palette of the song, `song`. */
+QVector<Palette> sectionPalettes(const Palette &song, double valence, double arousal, int genre,
+                                 double genreConfidence, quint32 seed);
 
 struct GenreProfile
 {

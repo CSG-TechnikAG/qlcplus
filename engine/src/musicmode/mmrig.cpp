@@ -32,6 +32,8 @@ RigFixture::RigFixture()
     , noDimmerChannel(false), panMax(540), tiltMax(270), beamDeg(25), latencyMs(10)
     , moveSpeedDegPerSec(360), visualWeight(0.6), yaw(0), pitch(0), mounting(MountStanding)
     , mirrorPartner(0), cluster(0), calibrated(false), panK(0), panT(0), tiltK(0), tiltT(0)
+    , focusPick(false), moverIndex(-1), lampIndex(-1), placed(false), width(0), height(0)
+    , headColumns(1), headRows(1), joined(false)
 {
 }
 
@@ -56,6 +58,9 @@ void Rig::clear()
     m_eyeHigh = 2.0;
     m_extent = 6.0;
     m_warnings.clear();
+    m_stageWidth = m_stageDepth = 0.0;
+    m_moverCount = m_lampCount = 0;
+    m_fields.clear();
 }
 
 QList<int> Rig::fixturesWithRole(int role) const
@@ -67,6 +72,40 @@ QList<int> Rig::fixturesWithRole(int role) const
             out << i;
     }
     return out;
+}
+
+RoleMask Rig::renderedRoles() const
+{
+    RoleMask mask = 0;
+    for (const RigFixture &rf : m_fixtures)
+        mask |= roleBit(rf.headRole()) | (rf.role == RoleStrobe ? roleBit(RoleStrobe) : 0u);
+    return mask;
+}
+
+int Rig::emitterCount(int role) const
+{
+    int n = 0;
+    for (const RigFixture &rf : m_fixtures)
+    {
+        if (rf.headRole() == role)
+            n += rf.emitterCount();
+        else if (rf.role == role)
+            n++;
+    }
+    return n;
+}
+
+bool Rig::onBothSides(int role) const
+{
+    bool left = false, right = false;
+    for (const RigFixture &rf : m_fixtures)
+    {
+        if (rf.headRole() != role)
+            continue;
+        left = left || rf.emitter.side < 0;
+        right = right || rf.emitter.side > 0;
+    }
+    return left && right;
 }
 
 Vec3 Rig::toWorld(const Vec3 &c) const
@@ -191,7 +230,7 @@ RoleMask Rig::secondaryRoles(const RigFixture &rf)
     case ModelHeroSpot: m |= roleBit(RoleFocus); break;
     case ModelMH110: m |= roleBit(RoleAir); break;
     case ModelNerveStrobe: m |= roleBit(RoleBlinder) | roleBit(RolePixel); break;
-    case ModelTyphoon: m |= roleBit(RoleAmbient) | roleBit(RoleBlinder); break;
+    case ModelTyphoon: m |= roleBit(RoleBlinder); break;
     case ModelCameoPar64: m |= roleBit(RoleWarm); break;
     case ModelCLS9: m |= roleBit(RoleFocus); break;
     default: break;
@@ -227,7 +266,7 @@ int Rig::autoRole(const RigFixture &rf, int layoutLevel)
     case ModelShowBar: return RolePixel;
     case ModelCLS9: return RoleBack;
     case ModelCameoPar64: return rf.mounting == MountFloorUp ? RoleAmbient : RoleWash;
-    case ModelTyphoon: return RoleWarm;
+    case ModelTyphoon: return RoleWash; // RGBWA+UV: far too bright and colourful for warm white only
     case ModelLixada: return RoleAmbient;
     case ModelDerby: return RoleFx;
     case ModelAF150: return RoleAtmos;
@@ -771,7 +810,8 @@ void Rig::applyModelPolicy(RigFixture &rf)
     case ModelHeroSpot:
     {
         const int sp = byName("speed");
-        if (sp >= 0) setFixed(quint32(sp), 255); // 255 = fastest on the Hero Spot
+        // manual, 16 channel mode: "fast (0) to slow (255)"
+        if (sp >= 0) setFixed(quint32(sp), 0);
         rf.shutter.clear();
         const int sh = byName("shutter");
         if (sh >= 0)
@@ -867,8 +907,11 @@ void Rig::buildSpatial(Doc *doc, const QList<LayoutInput> &layout, const RoomInp
     if (room.valid)
     {
         m_djWorldX = room.djX > -1e8 ? room.djX : room.stageWidth / 2.0;
-        m_djWorldY = room.djY > -1e8 ? room.djY : room.stageDepth;
         m_sign = room.audienceSign >= 0 ? 1.0 : -1.0;
+        // the front edge of the stage is where the audience stands
+        m_djWorldY = room.djY > -1e8 ? room.djY : (m_sign > 0 ? room.stageDepth : 0.0);
+        m_stageWidth = room.stageWidth;
+        m_stageDepth = room.stageDepth;
         m_eyeLow = room.eyeLow;
         m_eyeHigh = room.eyeHigh;
     }
@@ -918,6 +961,7 @@ void Rig::buildSpatial(Doc *doc, const QList<LayoutInput> &layout, const RoomInp
             if (rf.calibrated)
                 calibratedMovers++;
         }
+        rf.placed = has;
         if (has)
         {
             withPos++;
@@ -1010,20 +1054,38 @@ void Rig::buildSpatial(Doc *doc, const QList<LayoutInput> &layout, const RoomInp
     for (RigFixture &rf : m_fixtures)
     {
         const int hc = rf.heads.size();
-        double width = 0.3;
+        // bars are about a metre long when their definition does not tell
+        double width = hc >= 8 ? 1.0 : 0.3, height = 0.0;
+        rf.headColumns = qMax(1, hc);
+        rf.headRows = 1;
         QLCFixtureMode *mode = rf.fixture != NULL ? rf.fixture->fixtureMode() : NULL;
         if (mode != NULL && mode->physical().width() > 0)
             width = mode->physical().width() / 1000.0;
+        if (mode != NULL)
+        {
+            // panels: the heads run line by line from the top left
+            const QSize cells = mode->physical().layoutSize();
+            if (cells.height() > 1 && cells.width() > 1 && cells.width() * cells.height() == hc)
+            {
+                rf.headColumns = cells.width();
+                rf.headRows = cells.height();
+                height = mode->physical().height() > 0 ? mode->physical().height() / 1000.0
+                                                       : width * cells.height() / cells.width();
+            }
+        }
+        rf.width = width;
+        rf.height = height;
         const double yawRad = qDegreesToRadians(rf.yaw);
         for (int h = 0; h < hc; h++)
         {
-            double lx = hc > 1 ? ((h + 0.5) / hc - 0.5) * width : 0.0;
+            double lx = hc > 1 ? ((h % rf.headColumns + 0.5) / rf.headColumns - 0.5) * width : 0.0;
+            const double lz = height * (0.5 - (h / rf.headColumns + 0.5) / rf.headRows);
             // segment order of fixtures mounted backwards follows the layout
             // (world direction), so rotate by the fixture yaw
             const double rx = lx * std::cos(yawRad);
             const double ry = lx * std::sin(yawRad) * m_sign;
             rf.heads[h].emitter.pos = Vec3(rf.emitter.pos.x + rx, rf.emitter.pos.y + ry,
-                                           rf.emitter.pos.z);
+                                           rf.emitter.pos.z + lz);
         }
     }
 
@@ -1119,6 +1181,364 @@ void Rig::buildSpatial(Doc *doc, const QList<LayoutInput> &layout, const RoomInp
 }
 
 /*****************************************************************************
+ * Roles for this rig
+ *****************************************************************************/
+
+void Rig::balanceRoles(const QHash<quint32, int> &fixedRoles)
+{
+    // no colour washes at all: the lights meant for the room glow take over
+    bool colour = false;
+    for (const RigFixture &rf : m_fixtures)
+        colour = colour || rf.role == RoleWash || rf.role == RoleBack;
+    for (RigFixture &rf : m_fixtures)
+    {
+        if (colour || rf.role != RoleAmbient || rf.isMover || rf.isSmartBulb || rf.hasColorMix == false
+                || fixedRoles.value(rf.id, RoleAuto) >= 0)
+            continue;
+        rf.roles = (rf.roles & ~roleBit(RoleAmbient)) | roleBit(RoleWash);
+        rf.role = RoleWash;
+    }
+
+    // Colour washes carry the show. When a rig has only one kind of them, all
+    // would do the same thing at the same time: split them into WASH and BACK,
+    // which play different colours and different parts of the rhythm.
+    QList<int> pool;
+    bool hasWash = false, hasBack = false;
+    for (int i = 0; i < m_fixtures.size(); i++)
+    {
+        const RigFixture &rf = m_fixtures.at(i);
+        const bool automatic = fixedRoles.value(rf.id, RoleAuto) < 0;
+        if (automatic && rf.isMover == false && rf.hasColorMix
+                && (rf.role == RoleWash || rf.role == RoleBack))
+            pool << i;
+        else
+        {
+            hasWash = hasWash || rf.role == RoleWash;
+            hasBack = hasBack || rf.role == RoleBack;
+        }
+    }
+    int wash = 0, back = 0;
+    for (int i : pool)
+        (m_fixtures.at(i).role == RoleWash ? wash : back)++;
+    hasWash = hasWash || wash > 0;
+    hasBack = hasBack || back > 0;
+    if (pool.size() < 4 || (hasWash && hasBack))
+        return;
+
+    // every second row from the back to the front, left and right separately,
+    // so the split stays mirror symmetric
+    auto depthOrder = [this](int a, int b)
+    {
+        const Vec3 &pa = m_fixtures.at(a).emitter.pos;
+        const Vec3 &pb = m_fixtures.at(b).emitter.pos;
+        if (qAbs(pa.y - pb.y) > 0.15)
+            return pa.y < pb.y;
+        return qAbs(pa.x) < qAbs(pb.x);
+    };
+    QList<int> sides[3];
+    for (int i : pool)
+        sides[m_fixtures.at(i).emitter.side + 1] << i;
+    int split[2] = { 0, 0 };
+    for (int s : { 0, 2, 1 })   // left, right, then the centre evens it out
+    {
+        QList<int> &side = sides[s];
+        std::stable_sort(side.begin(), side.end(), depthOrder);
+        for (int k = 0; k < side.size(); k++)
+        {
+            RigFixture &rf = m_fixtures[side.at(k)];
+            const int half = s == 1 ? (split[0] <= split[1] ? 0 : 1) : k % 2;
+            split[half]++;
+            rf.roles &= ~roleBit(rf.role);
+            rf.role = half == 0 ? RoleWash : RoleBack;
+            rf.roles |= roleBit(rf.role);
+        }
+    }
+}
+
+void Rig::pickFocus(const QHash<quint32, int> &fixedRoles)
+{
+    // fixtures set to FOCUS by the user do this job
+    QList<int> spots;
+    int movers = 0;
+    for (int i = 0; i < m_fixtures.size(); i++)
+    {
+        RigFixture &rf = m_fixtures[i];
+        rf.focusPick = rf.role == RoleFocus;
+        if (rf.focusPick)
+            return;
+        if (rf.isMover == false)
+            continue;
+        movers++;
+        if (rf.hasRole(RoleFocus) && fixedRoles.value(rf.id, RoleAuto) < 0)
+            spots << i;
+    }
+    // the others go on with the show: never take the only moving head
+    if (movers < 2 || spots.isEmpty())
+        return;
+    std::stable_sort(spots.begin(), spots.end(), [this](int a, int b)
+    {
+        return qAbs(m_fixtures.at(a).emitter.pos.x) < qAbs(m_fixtures.at(b).emitter.pos.x);
+    });
+    RigFixture &first = m_fixtures[spots.first()];
+    first.focusPick = true;
+    if (movers < 4 || spots.size() < 2)
+        return;
+    int second = spots.at(1);
+    for (int i : spots)
+    {
+        if (first.mirrorPartner != 0 && m_fixtures.at(i).id == first.mirrorPartner)
+            second = i;
+    }
+    m_fixtures[second].focusPick = true;
+}
+
+void Rig::joinBars()
+{
+    m_fields.clear();
+    QList<int> bars;
+    for (int i = 0; i < m_fixtures.size(); i++)
+    {
+        RigFixture &rf = m_fixtures[i];
+        rf.joined = false;
+        int colours = 0;
+        for (RigHead &h : rf.heads)
+        {
+            h.emitter.field = -1;
+            colours += h.hasColor() ? 1 : 0;
+        }
+        const int role = rf.headRole();
+        if (rf.isMover == false && colours >= 4 && colours == rf.heads.size()
+                && (role == RolePixel || role == RoleWash || role == RoleBack || role == RoleAmbient || role == RoleFx))
+            bars << i;
+    }
+
+    // which bars touch each other?
+    const double turn = 0.96;   // about 15 degrees
+    auto axis = [this](int i)
+    {
+        const double yaw = qDegreesToRadians(m_fixtures.at(i).yaw);
+        return Vec3(std::cos(yaw), std::sin(yaw) * m_sign, 0.0);
+    };
+    auto dot = [](const Vec3 &a, const Vec3 &b) { return a.x * b.x + a.y * b.y + a.z * b.z; };
+    auto touching = [&](int i, int j)
+    {
+        const RigFixture &a = m_fixtures.at(i), &b = m_fixtures.at(j);
+        if (a.placed == false || b.placed == false || qAbs(dot(axis(i), axis(j))) < turn)
+            return false;
+        const Vec3 way = b.emitter.pos - a.emitter.pos;
+        const double along = qAbs(dot(way, axis(i)));
+        const double off = (way - axis(i) * dot(way, axis(i))).length();
+        const double shorter = qMin(a.width, b.width);
+        // end to end: small gaps and roughly drawn positions are fine
+        const double gap = along - 0.5 * (a.width + b.width);
+        if (off <= 0.15 && gap >= -0.4 * shorter && gap <= qMax(0.12, 0.3 * shorter))
+            return true;
+        // one above the other
+        return along <= 0.3 * shorter && shorter >= 0.6 * qMax(a.width, b.width)
+                && off > 0.02 && off <= 0.5 * (a.height + b.height) + 0.5;
+    };
+    QMap<int, int> parent;
+    for (int i : bars)
+        parent.insert(i, i);
+    std::function<int(int)> root = [&](int i) { return parent.value(i) == i ? i : root(parent.value(i)); };
+    for (int a = 0; a < bars.size(); a++)
+        for (int b = a + 1; b < bars.size(); b++)
+            if (touching(bars.at(a), bars.at(b)))
+                parent[root(bars.at(b))] = root(bars.at(a));
+    QMap<int, QList<int> > groups;
+    for (int i : bars)
+        groups[root(i)] << i;
+
+    struct Cell { Emitter *e; double along; };
+    for (QList<int> group : groups)
+    {
+        PixelField field;
+        Vec3 dir = axis(group.first());
+        if (dir.x < -0.05 || (qAbs(dir.x) <= 0.05 && dir.y < 0.0))
+            dir = dir * -1.0;
+        auto across = [&](int i)
+        {
+            const Vec3 &p = m_fixtures.at(i).emitter.pos;
+            return Vec3(p.z, dir.x * p.y - dir.y * p.x, 0.0);   // height, then depth
+        };
+        // the bars in lines from the bottom to the top (from the back to the front)
+        std::stable_sort(group.begin(), group.end(), [&](int a, int b)
+        {
+            const Vec3 d = across(a) - across(b);
+            return qAbs(d.x) > 0.15 ? d.x < 0.0 : (qAbs(d.y) > 0.15 ? d.y < 0.0 : false);
+        });
+        QList<QVector<Cell> > lines;
+        int base = 0, rows = 0;
+        for (int k = 0; k < group.size(); k++)
+        {
+            RigFixture &rf = m_fixtures[group.at(k)];
+            if (k > 0)
+            {
+                const Vec3 d = across(group.at(k)) - across(group.at(k - 1));
+                if (qAbs(d.x) > 0.15 || qAbs(d.y) > 0.15)
+                {
+                    base += rows;
+                    rows = 0;
+                }
+            }
+            rows = qMax(rows, rf.headRows);
+            while (lines.size() < base + rows)
+                lines << QVector<Cell>();
+            for (int h = 0; h < rf.heads.size(); h++)
+            {
+                Emitter *e = &rf.heads[h].emitter;
+                lines[base + rf.headRows - 1 - h / rf.headColumns] << Cell{ e, dot(e->pos, dir) };
+            }
+        }
+        double from = 1e9, to = -1e9;
+        for (QVector<Cell> &line : lines)
+        {
+            std::stable_sort(line.begin(), line.end(), [](const Cell &a, const Cell &b) { return a.along < b.along; });
+            field.cells = qMax(field.cells, int(line.size()));
+            from = qMin(from, line.first().along);
+            to = qMax(to, line.last().along);
+        }
+        field.lines = lines.size();
+        if (field.cells < 6 && field.cells * field.lines < 12)
+            continue;
+        const double pitch = (to - from) / qMax(1, field.cells - 1);
+        for (int l = 0; l < lines.size(); l++)
+        {
+            const QVector<Cell> &line = lines.at(l);
+            // a line of full length is spaced evenly: effects never stop at a gap
+            const bool full = line.last().along - line.first().along > 0.9 * (to - from);
+            for (int c = 0; c < line.size(); c++)
+            {
+                Emitter &e = *line.at(c).e;
+                e.field = m_fields.size();
+                e.cell = c;
+                e.cells = line.size();
+                e.line = l;
+                e.lines = lines.size();
+                e.fx = full ? (c + 0.5) / line.size()
+                            : (line.at(c).along - from + 0.5 * pitch) / (to - from + pitch);
+                e.fy = (l + 0.5) / lines.size();
+            }
+        }
+        std::stable_sort(group.begin(), group.end(), [&](int a, int b)
+        {
+            return dot(m_fixtures.at(a).emitter.pos, dir) < dot(m_fixtures.at(b).emitter.pos, dir) - 0.02;
+        });
+        for (int i : group)
+        {
+            m_fixtures[i].joined = group.size() > 1;
+            field.centerX += m_fixtures.at(i).emitter.pos.x / group.size();
+        }
+        field.bars = group;
+        m_fields << field;
+    }
+
+    // twins left and right of the stage mirror each other
+    for (int a = 0; a < m_fields.size(); a++)
+        for (int b = 0; b < m_fields.size() && m_layoutLevel > LayoutL0; b++)
+            if (m_fields.at(a).centerX > 0.3 && qAbs(m_fields.at(a).centerX + m_fields.at(b).centerX) < 0.5
+                    && m_fields.at(a).cells == m_fields.at(b).cells)
+                m_fields[a].flip = true;
+    for (RigFixture &rf : m_fixtures)
+        for (RigHead &h : rf.heads)
+            if (h.emitter.field >= 0 && m_fields.at(h.emitter.field).flip)
+                h.emitter.fx = 1.0 - h.emitter.fx;
+}
+
+void Rig::numberLamps()
+{
+    QList<int> heads, lamps;
+    for (int i = 0; i < m_fixtures.size(); i++)
+    {
+        RigFixture &rf = m_fixtures[i];
+        rf.moverIndex = rf.lampIndex = -1;
+        if (rf.isMover)
+            heads << i;
+        else if (rf.joined)
+            continue;           // these bars show one picture of their own
+        else if (rf.role != RoleAtmos && rf.role != RoleWarm && rf.role != RoleBlinder && rf.role != RoleFx
+                 && rf.role != RoleFocus && (rf.role != RoleStrobe || rf.headRole() == RolePixel))
+            lamps << i;
+    }
+    auto pos = [this](int i) { return m_fixtures.at(i).emitter.pos; };
+    std::stable_sort(heads.begin(), heads.end(), [&](int a, int b)
+    {
+        return qAbs(pos(a).x - pos(b).x) > 0.02 ? pos(a).x < pos(b).x : pos(a).y < pos(b).y;
+    });
+    for (int i = 0; i < heads.size(); i++)
+        m_fixtures[heads.at(i)].moverIndex = i;
+    m_moverCount = heads.size();
+    m_lampCount = lamps.size();
+    if (lamps.isEmpty())
+        return;
+
+    double minX = 1e9, maxX = -1e9, minY = 1e9, maxY = -1e9;
+    for (int i : lamps)
+    {
+        minX = qMin(minX, pos(i).x); maxX = qMax(maxX, pos(i).x);
+        minY = qMin(minY, pos(i).y); maxY = qMax(maxY, pos(i).y);
+    }
+    const double spanX = maxX - minX, spanY = maxY - minY;
+    if (qMin(spanX, spanY) < 0.3 * qMax(spanX, spanY) || lamps.size() < 4)
+    {
+        // a row
+        const bool across = spanX >= spanY;
+        std::stable_sort(lamps.begin(), lamps.end(), [&](int a, int b)
+        {
+            return across ? pos(a).x < pos(b).x : pos(a).y < pos(b).y;
+        });
+    }
+    else
+    {
+        // round the stage: front left, along the left side, the back and the right side to the front
+        const double cx = (minX + maxX) / 2.0, cy = (minY + maxY) / 2.0;
+        auto angle = [&](int i)
+        {
+            const double a = std::atan2(-(pos(i).x - cx) / spanX, (pos(i).y - cy) / spanY);
+            return a < 0.0 ? a + 2.0 * M_PI : a;
+        };
+        std::stable_sort(lamps.begin(), lamps.end(), [&](int a, int b) { return angle(a) < angle(b); });
+    }
+    for (int i = 0; i < lamps.size(); i++)
+        m_fixtures[lamps.at(i)].lampIndex = i;
+}
+
+void Rig::rankEmitters()
+{
+    for (int role = 0; role < RoleCount; role++)
+    {
+        QList<Emitter *> list;
+        for (RigFixture &rf : m_fixtures)
+        {
+            if (rf.headRole() != role)
+                continue;
+            for (RigHead &h : rf.heads)
+                list << &h.emitter;
+        }
+        std::stable_sort(list.begin(), list.end(), [](const Emitter *a, const Emitter *b)
+        {
+            if (qAbs(a->pos.x - b->pos.x) > 0.02)
+                return a->pos.x < b->pos.x;
+            return a->pos.y < b->pos.y;
+        });
+        for (int i = 0; i < list.size(); i++)
+        {
+            list[i]->rank = i;
+            list[i]->count = list.size();
+            list[i]->u = (i + 0.5) / list.size();
+        }
+    }
+    for (RigFixture &rf : m_fixtures)
+    {
+        if (rf.heads.isEmpty())
+            continue;
+        rf.emitter.rank = rf.heads.at(rf.heads.size() / 2).emitter.rank;
+        rf.emitter.count = rf.heads.at(rf.heads.size() / 2).emitter.count;
+        rf.emitter.u = rf.heads.at(rf.heads.size() / 2).emitter.u;
+    }
+}
+
+/*****************************************************************************
  * Build
  *****************************************************************************/
 
@@ -1209,6 +1629,10 @@ void Rig::build(Doc *doc, const QList<RigFixtureConfig> &configs,
         const int fixedRole = fixedRoles.value(rf.id, RoleAuto);
         rf.role = fixedRole >= 0 ? fixedRole : autoRole(rf, m_layoutLevel);
         rf.roles = roleBit(rf.role) | (fixedRole >= 0 ? RoleMask(0) : secondaryRoles(rf));
+    }
+    balanceRoles(fixedRoles);
+    for (RigFixture &rf : m_fixtures)
+    {
         m_roles |= rf.roles;
         if (rf.role == RoleWarm && rf.isTungsten == false)
             rf.latencyMs = qMax(rf.latencyMs, 120.0); // tungsten emulation (24.4)
@@ -1217,6 +1641,10 @@ void Rig::build(Doc *doc, const QList<RigFixtureConfig> &configs,
     // heights for L0/L1 depend on the role; refresh derived attributes
     if (m_layoutLevel <= LayoutL1)
         buildSpatial(doc, layout, room);
+    rankEmitters();
+    joinBars();
+    numberLamps();
+    pickFocus(fixedRoles);
 
     // warnings for the operator (8.3.4: tell what is unavailable)
     if (m_layoutLevel == LayoutL0)
@@ -1236,6 +1664,18 @@ QStringList Rig::summary() const
 {
     QStringList out;
     out << QStringLiteral("Layout level: L%1").arg(m_layoutLevel);
+    for (const PixelField &field : m_fields)
+    {
+        if (field.bars.size() < 2)
+            continue;
+        QStringList names;
+        for (int i : field.bars)
+            names << m_fixtures.at(i).name;
+        out << (field.lines > 1 ? QStringLiteral("LED matrix: %1 bars = %2 x %3 LEDs (%4)")
+                                  .arg(field.bars.size()).arg(field.cells).arg(field.lines).arg(names.join(", "))
+                                : QStringLiteral("LED row: %1 bars = %2 LEDs (%3)")
+                                  .arg(field.bars.size()).arg(field.cells).arg(names.join(", ")));
+    }
     QMap<int, QStringList> byRole;
     for (const RigFixture &rf : m_fixtures)
         byRole[rf.role] << rf.name;

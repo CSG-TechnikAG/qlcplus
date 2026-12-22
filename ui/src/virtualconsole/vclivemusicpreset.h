@@ -57,6 +57,8 @@ class QXmlStreamWriter;
 #define KXMLQLCVCLiveMusicSecondaryColor  QStringLiteral("SecondaryColor")
 #define KXMLQLCVCLiveMusicMaxStrobe       QStringLiteral("MaxStrobeSeconds")
 #define KXMLQLCVCLiveMusicMaxFog          QStringLiteral("MaxFogSeconds")
+#define KXMLQLCVCLiveMusicModel           QStringLiteral("Model")
+#define KXMLQLCVCLiveMusicExcluded        QStringLiteral("Excluded")
 #define KXMLQLCVCLiveMusicConcept         QStringLiteral("Concept")
 #define KXMLQLCVCLiveMusicConceptRole     QStringLiteral("Role")
 
@@ -70,7 +72,7 @@ struct LiveMusicConceptSettings
         , harmonic(false), expertFlash(false), expertFlashHz(3.0), atmosphere(true)
         , fogEnabled(false), localAudio(true), variety(false), fullBlackout(false)
         , energyBias(0), customDj(false), djX(0), djY(0)
-        , audienceSign(1.0), eyeLow(1.2), eyeHigh(2.0) { }
+        , audienceSign(1.0), eyeLow(1.2), eyeHigh(2.0), riserFlashLimit(true), headSpeed(80) { }
 
     int engine;
     int venue;
@@ -89,9 +91,14 @@ struct LiveMusicConceptSettings
     double djX, djY;        //!< world metres (Stage Geometry)
     double audienceSign;    //!< +1 audience at +y, -1 at -y
     double eyeLow, eyeHigh;
+    bool riserFlashLimit;   //!< off: riser strobes follow the kicks, up to 10 Hz
+    double headSpeed;       //!< fastest movement of the moving heads, degrees per second
     QHash<quint32, int> roles;      //!< fixture -> MusicMode::Role (absent = auto)
     QHash<quint32, int> classes;    //!< fixture -> MusicMode::FixtureClass (absent = auto)
 };
+
+class Doc;
+class Fixture;
 
 class VCLiveMusicPreset final
 {
@@ -107,6 +114,18 @@ public:
     bool loadXML(QXmlStreamReader &root);
     bool saveXML(QXmlStreamWriter *doc) const;
 
+    /** Manufacturer, model and mode: tells whether a fixture was patched anew. */
+    static QString fixtureSignature(const Fixture *fixture);
+    /** True for fixtures the show may take over on its own. Dimmers and
+     *  fixtures without a definition are only used when ticked by hand. */
+    static bool isShowFixture(const Fixture *fixture);
+    /** Add all fixtures of the workspace the show may take over. */
+    void addShowFixtures(const Doc *doc);
+    /** Follow the workspace: drop fixtures that are gone, take in new ones,
+     *  start over with fixtures patched to another model. Fixtures unticked
+     *  by the user stay out. Returns true if anything changed. */
+    bool syncFixtures(const Doc *doc);
+
     LiveMusic::FixtureConfig *fixtureConfig(quint32 fixtureId);
     const LiveMusic::FixtureConfig *fixtureConfig(quint32 fixtureId) const;
 
@@ -114,6 +133,9 @@ public:
     quint8 m_id;
     QString m_name;
     QList<LiveMusic::FixtureConfig> m_fixtures;
+    QHash<quint32, QString> m_models;       //!< used fixtures: signature when they were set up
+    QHash<quint32, QString> m_excluded;     //!< show fixtures the user does not want
+    bool m_synced;                          //!< the two lists above are known
     LiveMusic::ShowSettings m_settings;
     LiveMusicConceptSettings m_concept;
     QSharedPointer<QLCInputSource> m_inputSource;

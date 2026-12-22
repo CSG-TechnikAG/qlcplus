@@ -135,6 +135,7 @@ private:
     QCheckBox *m_fullBlackoutCheck;
     QCheckBox *m_expertFlashCheck;
     QDoubleSpinBox *m_expertFlashSpin;
+    QCheckBox *m_riserLimitCheck;
     QSpinBox *m_energyBiasSpin;
     QCheckBox *m_customDjCheck;
     QDoubleSpinBox *m_djXSpin;

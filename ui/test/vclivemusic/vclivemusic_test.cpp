@@ -8,6 +8,7 @@
 #include <QtTest>
 #include <QBuffer>
 #include <QLabel>
+#include <QProgressBar>
 #include <QPushButton>
 #include <QSignalSpy>
 #include <QTreeWidget>
@@ -65,6 +66,38 @@ void VCLiveMusic_Test::cleanup()
 {
     delete VirtualConsole::instance();
     delete m_doc;
+}
+
+Fixture *VCLiveMusic_Test::addFixture(const QString &model, int type, int channels)
+{
+    QLCFixtureDef *def = m_doc->fixtureDefCache()->fixtureDef("Test", model);
+    if (def == NULL)
+    {
+        def = new QLCFixtureDef();
+        def->setManufacturer("Test");
+        def->setModel(model);
+        def->setType(QLCFixtureDef::FixtureType(type));
+        QLCFixtureMode *mode = new QLCFixtureMode(def);
+        mode->setName("Mode");
+        const QLCChannel::Preset presets[] = { QLCChannel::IntensityRed, QLCChannel::IntensityGreen,
+                                               QLCChannel::IntensityBlue, QLCChannel::IntensityWhite };
+        for (int i = 0; i < channels; i++)
+        {
+            QLCChannel *ch = new QLCChannel();
+            ch->setName(QString("Channel %1").arg(i));
+            ch->setGroup(QLCChannel::Intensity);
+            ch->setPreset(type == QLCFixtureDef::Dimmer ? QLCChannel::IntensityDimmer : presets[i % 4]);
+            def->addChannel(ch);
+            mode->insertChannel(ch, i);
+        }
+        def->addMode(mode);
+        m_doc->fixtureDefCache()->addFixtureDef(def);
+    }
+    Fixture *fixture = new Fixture(m_doc);
+    fixture->setFixtureDefinition(def, def->modes().first());
+    fixture->setAddress(quint32(m_doc->fixtures().size() * 20));
+    m_doc->addFixture(fixture);
+    return fixture;
 }
 
 VCLiveMusicPreset VCLiveMusic_Test::makePreset(quint8 id, const QString &name)
@@ -624,6 +657,7 @@ void VCLiveMusic_Test::conceptPresetXml()
         QCOMPARE(preset.m_concept.engine, int(LiveMusicConceptSettings::EngineConcept));
         QCOMPARE(preset.m_concept.venue, int(MusicMode::VenueClub));
         QCOMPARE(preset.m_concept.genreOverride, -1);
+        QCOMPARE(preset.m_concept.riserFlashLimit, true);
     }
 
     VCLiveMusicPreset preset(2);
@@ -643,6 +677,8 @@ void VCLiveMusic_Test::conceptPresetXml()
     preset.m_concept.djX = 2.5;
     preset.m_concept.djY = 1.25;
     preset.m_concept.audienceSign = -1.0;
+    preset.m_concept.headSpeed = 45.0;
+    preset.m_concept.riserFlashLimit = false;
     preset.m_concept.roles.insert(5, MusicMode::RoleWarm);
     preset.m_concept.classes.insert(5, MusicMode::ClassTungsten);
 
@@ -661,6 +697,8 @@ void VCLiveMusic_Test::conceptPresetXml()
     QCOMPARE(cs.genreOverride, int(MusicMode::GenrePop));
     QCOMPARE(cs.harmonic, true);
     QCOMPARE(cs.atmosphere, false);
+    QCOMPARE(cs.headSpeed, 45.0);
+    QCOMPARE(cs.riserFlashLimit, false);
     QCOMPARE(cs.localAudio, false);
     QCOMPARE(cs.energyBias, -1);
     QCOMPARE(cs.paletteLock, QString("GOLDEN_HOUR"));
@@ -759,10 +797,7 @@ void VCLiveMusic_Test::playlistFromEmptyWidget()
     live.startShow();
     QCOMPARE(m_doc->mode(), Doc::Design);
 
-    Fixture *fixture = new Fixture(m_doc);
-    fixture->setChannels(4);
-    QVERIFY(m_doc->addFixture(fixture));
-    const quint32 id = fixture->id();
+    const quint32 id = addFixture("LED PAR", QLCFixtureDef::ColorChanger, 4)->id();
     button->click();
     QCOMPARE(live.presets().size(), 1);
     QCOMPARE(live.conceptMode(), true);
@@ -946,6 +981,266 @@ void VCLiveMusic_Test::playlistPlayback()
     QVERIFY(QTest::qWaitFor([&]() { return player->state() == MusicPlaylistPlayer::Stopped; }, 6000));
     QVERIFY(hub->registry().source(MusicPlaylistPlayer::sourceId()) == NULL);
     player->clear();
+}
+
+void VCLiveMusic_Test::playlistTransport()
+{
+    MusicPlaylistPlayer *player = MusicPlaylistPlayer::instance();
+    player->clear();
+    QWidget parent;
+    VCLiveMusic live(&parent, m_doc);
+    live.addPreset(makePreset(1, "Show"));
+    QCOMPARE(m_doc->mode(), Doc::Design);
+
+    // no playlist: the buttons belong to SongRequest, off in Design mode
+    QVERIFY(live.playlistControls() == false);
+    QVERIFY(live.localAudioWanted());
+    QVERIFY(live.m_stopButton->isVisibleTo(&live) == false);
+    QVERIFY(live.m_playButton->isEnabledTo(&live) == false);
+
+    // with songs they drive the playlist, also in Design mode
+    MusicMode::SongPackage song;
+    song.path = "/nowhere/song.smpkg";
+    song.durationSec = 100.0;
+    player->m_items << song << song;
+    emit player->itemsChanged();
+    QVERIFY(live.playlistControls());
+    QVERIFY(live.localAudioWanted() == false);
+    QVERIFY(live.m_stopButton->isVisibleTo(&live));
+    QVERIFY(live.m_stopButton->isEnabledTo(&live) == false);
+    QVERIFY(live.m_playButton->isEnabledTo(&live));
+    QVERIFY(live.m_volumeSlider->isEnabledTo(&live));
+    live.m_volumeSlider->setValue(40);
+    QCOMPARE(player->volume(), 0.4);
+
+    // a player that is running keeps the buttons while the playlist is stopped
+    live.m_playback.playing = true;
+    QVERIFY(live.playlistControls() == false);
+    live.m_playback.playing = false;
+
+    // running playlist: play turns into pause, stop and seek become available
+    player->m_decks[0].index = 0;
+    player->m_decks[0].heldPos = 1000;
+    player->m_cur = 0;
+    player->m_state = MusicPlaylistPlayer::Playing;
+    emit player->stateChanged();
+    QVERIFY(live.m_stopButton->isEnabledTo(&live));
+    QVERIFY(live.m_nextButton->isEnabledTo(&live));
+    QCOMPARE(live.m_playButton->toolTip(), VCLiveMusic::tr("Pause"));
+    live.m_progressBar->resize(200, 8);
+    QTest::mousePress(live.m_progressBar, Qt::LeftButton, Qt::NoModifier, QPoint(100, 4));
+    QVERIFY(live.m_seekFraction > 0.45 && live.m_seekFraction < 0.55);
+    QTest::mouseRelease(live.m_progressBar, Qt::LeftButton, Qt::NoModifier, QPoint(100, 4));
+    QCOMPARE(live.m_seekFraction, -1.0);
+    QCOMPARE(player->m_decks[0].heldPos, qint64(-1));   // the player was moved
+
+    live.m_stopButton->click();
+    QCOMPARE(player->state(), MusicPlaylistPlayer::Stopped);
+    QVERIFY(live.m_stopButton->isEnabledTo(&live) == false);
+    player->clear();
+    player->setVolume(1.0);
+}
+
+void VCLiveMusic_Test::fixtureSync()
+{
+    const quint32 par = addFixture("LED PAR", QLCFixtureDef::ColorChanger, 4)->id();
+    const quint32 bar = addFixture("LED Bar", QLCFixtureDef::LEDBarPixels, 4)->id();
+    const quint32 dimmer = addFixture("Dimmer Box", QLCFixtureDef::Dimmer, 6)->id();
+
+    QWidget parent;
+    VCLiveMusic live(&parent, m_doc);
+    QCOMPARE(live.presets().size(), 1);
+    VCLiveMusicPreset *preset = live.currentPreset();
+    QVERIFY(preset->fixtureConfig(par) != NULL);
+    QVERIFY(preset->fixtureConfig(bar) != NULL);
+    QVERIFY(preset->fixtureConfig(dimmer) == NULL);     // never on its own
+
+    // new fixtures join, dimmers do not
+    const quint32 par2 = addFixture("LED PAR", QLCFixtureDef::ColorChanger, 4)->id();
+    const quint32 dimmer2 = addFixture("Dimmer Box", QLCFixtureDef::Dimmer, 6)->id();
+    QVERIFY(preset->fixtureConfig(par2) != NULL);
+    QVERIFY(preset->fixtureConfig(dimmer2) == NULL);
+
+    // removed fixtures leave the preset and the rig
+    live.renderConcept(false);
+    QCOMPARE(live.conceptEngine()->rig().count(), 3);
+    preset->m_concept.roles.insert(par2, MusicMode::RoleWarm);
+    QVERIFY(m_doc->deleteFixture(par2));
+    QVERIFY(preset->fixtureConfig(par2) == NULL);
+    QVERIFY(preset->m_concept.roles.contains(par2) == false);
+    live.renderConcept(false);
+    QCOMPARE(live.conceptEngine()->rig().count(), 2);
+
+    // a fixture unticked by the user stays out, also after save and load
+    {
+        VCLiveMusicPreset edited(*preset);
+        edited.m_fixtures.removeAt(edited.m_fixtures.at(0).fixtureId == bar ? 0 : 1);
+        edited.m_models.remove(bar);
+        edited.m_excluded.insert(bar, VCLiveMusicPreset::fixtureSignature(m_doc->fixture(bar)));
+        QCOMPARE(edited.syncFixtures(m_doc), false);
+        QByteArray data;
+        QXmlStreamWriter writer(&data);
+        QVERIFY(edited.saveXML(&writer));
+        QXmlStreamReader reader(data);
+        QVERIFY(reader.readNextStartElement());
+        VCLiveMusicPreset loaded;
+        QVERIFY(loaded.loadXML(reader));
+        loaded.syncFixtures(m_doc);
+        QVERIFY(loaded.fixtureConfig(bar) == NULL);
+        QVERIFY(loaded.fixtureConfig(par) != NULL);
+    }
+
+    // a preset of an older version: what it left out stays out
+    VCLiveMusicPreset old(1);
+    LiveMusic::FixtureConfig config;
+    config.fixtureId = par;
+    config.allChannels = false;
+    config.allowedChannels << 0 << 1;
+    old.m_fixtures << config;
+    old.syncFixtures(m_doc);
+    QCOMPARE(old.m_fixtures.size(), 1);
+    QCOMPARE(old.fixtureConfig(par)->allowedChannels.size(), 2);
+
+    // patched to another model: the old channel list is void
+    QLCFixtureDef *other = m_doc->fixtureDefCache()->fixtureDef("Test", "LED Bar");
+    m_doc->fixture(par)->setFixtureDefinition(other, other->modes().first());
+    QVERIFY(old.syncFixtures(m_doc));
+    QCOMPARE(old.fixtureConfig(par)->allChannels, true);
+
+    // a dimmer patched to a real light joins the show
+    m_doc->fixture(dimmer)->setFixtureDefinition(other, other->modes().first());
+    QVERIFY(preset->fixtureConfig(dimmer) != NULL);
+    QVERIFY(preset->fixtureConfig(dimmer2) == NULL);
+}
+
+void VCLiveMusic_Test::widgetBeforeFixtures()
+{
+    // a new workspace: first the widget, then the lights
+    QWidget parent;
+    VCLiveMusic live(&parent, m_doc);
+    QVERIFY(live.presets().isEmpty());
+    const quint32 par = addFixture("LED PAR", QLCFixtureDef::ColorChanger, 4)->id();
+    QCOMPARE(live.presets().size(), 1);
+    QVERIFY(live.conceptMode());
+    QVERIFY(live.currentPreset()->fixtureConfig(par) != NULL);
+    live.slotTick();
+    QCOMPARE(live.conceptEngine()->rig().count(), 1);
+
+    // remapping replaces every fixture without a signal
+    Fixture *other = new Fixture(NULL);
+    other->setID(par + 7);
+    other->setName("other");
+    QLCFixtureDef *def = m_doc->fixture(par)->fixtureDef();
+    other->setFixtureDefinition(def, def->modes().first());
+    m_doc->replaceFixtures(QList<Fixture *>() << other);
+    delete other;
+    live.slotTick();
+    QVERIFY(live.currentPreset()->fixtureConfig(par) == NULL);
+    QVERIFY(live.currentPreset()->fixtureConfig(par + 7) != NULL);
+    QCOMPARE(live.conceptEngine()->rig().count(), 1);
+    QCOMPARE(live.conceptEngine()->rig().fixtures().first().fixture, m_doc->fixture(par + 7));
+
+    // no lights, no show
+    QVERIFY(m_doc->deleteFixture(par + 7));
+    live.slotTick();
+    QCOMPARE(live.conceptEngine()->rig().count(), 0);
+}
+
+void VCLiveMusic_Test::headSpeedSlider()
+{
+    addFixture("LED PAR", QLCFixtureDef::ColorChanger, 4);
+    QWidget parent;
+    VCLiveMusic live(&parent, m_doc);
+    live.resize(QSize(420, 300));
+    QSlider *slider = live.findChild<QSlider *>("headSpeedSlider");
+    QToolButton *test = live.findChild<QToolButton *>("headTestButton");
+    QWidget *bar = live.findChild<QWidget *>("headBar");
+    QVERIFY(slider != NULL && test != NULL && bar != NULL);
+
+    // lamps only: nothing to move
+    QVERIFY(live.currentPreset() != NULL);
+    live.applyCurrentPreset();
+    const bool before = bar->isVisibleTo(&live);
+
+    // a moving head comes into the project
+    QLCFixtureDef *def = new QLCFixtureDef();
+    def->setManufacturer("Test");
+    def->setModel("Head");
+    def->setType(QLCFixtureDef::MovingHead);
+    QLCFixtureMode *mode = new QLCFixtureMode(def);
+    mode->setName("3ch");
+    int n = 0;
+    for (QLCChannel::Preset p : { QLCChannel::PositionPan, QLCChannel::PositionTilt, QLCChannel::IntensityMasterDimmer })
+    {
+        QLCChannel *ch = new QLCChannel();
+        ch->setName(QString("c%1").arg(n));
+        ch->setPreset(p);
+        def->addChannel(ch);
+        mode->insertChannel(ch, quint32(n++));
+    }
+    def->addMode(mode);
+    Fixture *head = new Fixture(m_doc);
+    head->setName("Head");
+    head->setFixtureDefinition(def, mode);
+    head->setUniverse(0);
+    head->setAddress(400);
+    QVERIFY(m_doc->addFixture(head));
+    QTRY_VERIFY(bar->isVisibleTo(&live));
+    QVERIFY(before == false);
+
+    // the slider belongs to the preset and reaches the running show at once
+    m_doc->resetModified();
+    slider->setValue(45);
+    QCOMPARE(live.currentPreset()->m_concept.headSpeed, 45.0);
+    QVERIFY(m_doc->isModified());
+    QCOMPARE(live.m_concept->settings().headSpeed, 45.0);
+    live.applyCurrentPreset();
+    QCOMPARE(slider->value(), 45);
+    QCOMPARE(live.m_concept->settings().headSpeed, 45.0);
+
+    live.enableWidgetUI(true);
+    test->click();
+    QVERIFY(live.m_concept->director().headTest());
+    // with the show switched off only the head gets values
+    QVERIFY(live.liveEnabled() == false);
+    live.renderConcept(true);
+    QVERIFY(live.m_lastFrameKeys.isEmpty() == false);
+    for (const QPair<quint32, quint32> &key : live.m_lastFrameKeys)
+        QCOMPARE(key.first, head->id());
+    // leaving the operate mode ends the test
+    live.enableWidgetUI(false);
+    QVERIFY(live.m_concept->director().headTest() == false);
+    QVERIFY(test->isChecked() == false);
+}
+
+void VCLiveMusic_Test::strobeMigration()
+{
+    auto load = [](const QByteArray &strobe, const QByteArray &allow)
+    {
+        QXmlStreamReader reader("<Preset ID=\"1\" Name=\"A\"><Settings Energy=\"50\" AllowStrobe=\"" + allow
+                                + "\"/><Concept Engine=\"Concept\"" + strobe + "/></Preset>");
+        reader.readNextStartElement();
+        VCLiveMusicPreset preset;
+        preset.loadXML(reader);
+        return preset;
+    };
+    // saved before the switch had a meaning for this engine: new default
+    VCLiveMusicPreset preset = load("", "False");
+    QCOMPARE(preset.m_settings.allowStrobe, true);
+    // chosen by the user since then
+    QCOMPARE(load(" Strobe=\"False\"", "False").m_settings.allowStrobe, false);
+    QCOMPARE(load(" Strobe=\"True\"", "True").m_settings.allowStrobe, true);
+
+    QWidget parent;
+    VCLiveMusic live(&parent, m_doc);
+    preset.m_settings.allowStrobe = false;
+    live.addPreset(preset);
+    QCOMPARE(live.conceptEngine()->settings().allowStrobe, false);
+
+    QByteArray data;
+    QXmlStreamWriter writer(&data);
+    QVERIFY(preset.saveXML(&writer));
+    QVERIFY(data.contains("Strobe=\"False\""));
 }
 
 QTEST_MAIN(VCLiveMusic_Test)

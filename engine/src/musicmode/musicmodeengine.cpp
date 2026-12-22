@@ -6,6 +6,7 @@
 */
 
 #include "musicmodeengine.h"
+#include "doc.h"
 
 namespace MusicMode
 {
@@ -51,6 +52,13 @@ DmxFrame MusicModeEngine::render(Doc *doc, const SourceRegistry &registry, qint6
                                  const QList<LiveEvent> &events, const QList<ControlCommand> &controls,
                                  const LiveFeatures &localFeatures)
 {
+    // the rig points to the fixtures of the document: some operations replace
+    // them all without telling anybody
+    for (const RigFixture &rf : m_rig.fixtures())
+    {
+        if (doc == NULL || doc->fixture(rf.id) != rf.fixture)
+            m_rigDirty = true;
+    }
     if (m_rigDirty)
     {
         m_rig.build(doc, m_configs, m_layout, m_room);

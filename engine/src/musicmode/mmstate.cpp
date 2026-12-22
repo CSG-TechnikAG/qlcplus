@@ -22,7 +22,7 @@ static const double kSectionMinBeats = 16.0; // section_min_bars 4 x 4 beats
 
 MusicalState::MusicalState()
     : nowMs(0), dt(0.033)
-    , playing(false), silence(true), sourcesLost(true), tier(T0), trackChanged(false)
+    , transport(TransportStopped), playing(false), silence(true), sourcesLost(true), tier(T0), trackChanged(false)
     , positionSec(0), durationSec(0)
     , hasClock(false), clockConfidence(0), bpm(120), feelBpm(120), beatSec(0.5)
     , beat(0), beatIndex(0), beatPhase(0), beatsPerBar(4), beatInBar(1), barIndex(0)
@@ -35,6 +35,7 @@ MusicalState::MusicalState()
     , inCut(false), fillStartBeat(-1)
     , energy(0), energyFast(0), energyTrend(0), energyBand(0), lowPresence(0)
     , brightness(0.5), density(0), vocalPresence(0), bassEnvelope(0)
+    , melody(-1), riser(-1), downlifter(-1)
     , arousal(0.5), valence(0.5), aggressiveness(0.3), mode(-1), genre(GenreUniversal)
     , genreConfidence(0), metal(false), halfTime(false), rbBank(-1)
     , transitionState(TransNone), transitionProgress(-1), masterSwitched(false)
@@ -216,6 +217,9 @@ void StateBuilder::reset()
     m_forceBuildStartBeat = 0;
     m_forceBuildEndBeat = 0;
     m_slowEnergy = 0.5;
+    m_energyRange.clear();
+    m_melodyRange.clear();
+    m_liveSinceMs = -1;
     m_onsetCount = 0;
     m_genreChangeMs = 0;
 }
@@ -282,7 +286,13 @@ const MusicalState &StateBuilder::update(const SourceRegistry &registry, qint64 
         if (d.ref.key() == m_rhythmKey)
             rhythm = &d;
     }
-    if (master != NULL && (master->state == NULL || master->weight < 0.02))
+    bool audible = false;
+    for (const DeckCalc &d : decks)
+        audible = audible || d.weight >= 0.02;
+    // a paused song stays the current song: clock and section just stop
+    bool paused = master != NULL && master->state != NULL && audible == false
+            && master->state->playing == false && master->state->trackId.isEmpty() == false;
+    if (master != NULL && paused == false && (master->state == NULL || master->weight < 0.02))
         master = NULL;
     if (rhythm == NULL)
         rhythm = master;
@@ -297,6 +307,22 @@ const MusicalState &StateBuilder::update(const SourceRegistry &registry, qint64 
             live = df;
     }
     const double liveNorm = live.valid ? liveNormalise(live.rms) : -1.0;
+
+    // other music that keeps playing next to a paused deck takes over
+    if (paused && liveNorm > 0.12 && live.rms > 1e-4)
+    {
+        if (m_liveSinceMs < 0)
+            m_liveSinceMs = nowMs;
+        if (nowMs - m_liveSinceMs >= 4000)
+        {
+            paused = false;
+            master = NULL;
+            rhythm = NULL;
+        }
+    }
+    else
+        m_liveSinceMs = -1;
+    s.transport = paused ? TransportPaused : TransportPlaying;
 
     if (registry.hasSources() || live.valid)
         m_lastDataMs = nowMs;
@@ -342,6 +368,9 @@ const MusicalState &StateBuilder::update(const SourceRegistry &registry, qint64 
     if (s.trackChanged)
         m_trackStartBeat = s.beat;
     computeEnergy(decks, master, live, liveNorm);
+    // live input may be quiet for a moment (s.silence), a removed deck may not
+    if (paused == false && s.playing == false && (live.valid == false || s.silence))
+        s.transport = TransportStopped;
 
     if (master != NULL && master->hasAnalysis && master->analysis.hasStructure())
         computeSectionPlanned(*master);
@@ -367,7 +396,7 @@ const MusicalState &StateBuilder::update(const SourceRegistry &registry, qint64 
             s.barsToBoundary = double(s.phraseLen - s.barInPhrase) + (1.0 - s.barPhase);
     }
 
-    if (s.silence || s.sourcesLost)
+    if ((s.silence && paused == false) || s.sourcesLost)
     {
         s.section = SecSilence;
         s.planned = false;
@@ -477,12 +506,83 @@ void StateBuilder::computeDecks(const SourceRegistry &registry, qint64 nowMs,
 
         double e = -1.0;
         if (d.analysis.energy.isEmpty() == false)
-            e = d.analysis.energy.at(d.position);
+            e = structuralEnergy(d);
         if (df.valid)
             e = e < 0 ? clamp01(df.rms * 2.0) : 0.6 * e + 0.4 * clamp01(df.rms * 2.0);
         d.energy = e;
         decks.append(d);
     }
+}
+
+/** Typical energy of a section type: the part of the energy that is known from
+ *  the structure, however loud the master is. */
+static double sectionEnergy(int section, double progress)
+{
+    switch (section)
+    {
+    case SecSilence: return 0.0;
+    case SecIntro: return 0.40;
+    case SecVerse: return 0.52;
+    case SecPreChorus: return lerp(0.56, 0.68, progress);
+    case SecBuild: return lerp(0.55, 0.92, progress);
+    case SecDrop: return 0.97;
+    case SecChorus: return 0.88;
+    case SecGroove: return 0.74;
+    case SecBreakdown: return 0.28;
+    case SecBridge: return 0.48;
+    case SecSolo: return 0.78;
+    case SecOutro: return 0.38;
+    default: return 0.60;
+    }
+}
+
+void StateBuilder::updateRange(EnergyRange &range, const Curve &curve)
+{
+    if (range.samples == curve.values.size())
+        return;
+    QVector<float> v;
+    for (float x : curve.values)
+        if (x > 0.05f)
+            v << x;
+    std::sort(v.begin(), v.end());
+    range = EnergyRange();
+    range.samples = curve.values.size();
+    if (v.isEmpty() == false)
+    {
+        range.low = v.at(int((v.size() - 1) * 0.10));
+        range.high = v.at(int((v.size() - 1) * 0.95));
+    }
+}
+
+double StateBuilder::structuralEnergy(const DeckCalc &deck)
+{
+    const TrackAnalysis &a = deck.analysis;
+    const double pos = deck.position;
+    if (a.hasStructure() == false)
+        return a.energy.at(pos);
+
+    // modern masters are loud all the time (0.7 .. 0.9 in every section), so
+    // the loudness only counts relative to the range of the track itself
+    EnergyRange &range = m_energyRange[deck.state->trackId];
+    updateRange(range, a.energy);
+    const double span = range.high - range.low;
+    const double loudness = a.energy.mean(pos - 0.4, pos + 0.4);
+    const double relative = span > 0.05 ? clamp01((loudness - range.low) / span) : 0.5;
+
+    const SectionSpan *sec = a.sectionAt(pos);
+    double sum = 0.55 * (sec != NULL ? sectionEnergy(sec->type, clamp01((pos - sec->start)
+                                                 / qMax(0.05, sec->end - sec->start)))
+                                     : 0.35);
+    double weight = 0.55;
+    sum += 0.25 * relative;
+    weight += 0.25;
+    if (a.drums.isEmpty() == false && a.bass.isEmpty() == false)
+    {
+        sum += 0.20 * clamp01(0.6 * a.drums.mean(pos - 0.4, pos + 0.4)
+                              + 0.4 * a.bass.mean(pos - 0.4, pos + 0.4));
+        weight += 0.20;
+    }
+    return clamp01(sum / weight);
 }
 
 void StateBuilder::chooseMasters(QList<DeckCalc> &decks, qint64 nowMs)
@@ -736,6 +836,10 @@ void StateBuilder::computeEnergy(const QList<DeckCalc> &decks, const DeckCalc *m
     else if (liveNorm >= 0.0)
         raw = liveNorm;
 
+    // a pause keeps the energy, so the show goes on at the same level
+    if (s.transport == TransportPaused)
+        raw = s.energy;
+
     // DJ FX on the master (reality check)
     s.hpf = s.lpf = 0.0;
     s.echo = s.loopRoll = s.brake = s.eqLowKill = s.reverb = false;
@@ -835,6 +939,22 @@ void StateBuilder::computeEnergy(const QList<DeckCalc> &decks, const DeckCalc *m
     if (master != NULL && master->analysis.bass.isEmpty() == false)
         bass = clamp01(master->analysis.bass.at(master->position));
     s.bassEnvelope += (bass - s.bassEnvelope) * (1.0 - std::exp(-s.dt / qMax(0.02, beatSec / 16.0)));
+
+    // melody and chords: up with the note, slowly down after it
+    if (master != NULL && master->analysis.other.isEmpty() == false && master->state != NULL)
+    {
+        EnergyRange &range = m_melodyRange[master->state->trackId];
+        updateRange(range, master->analysis.other);
+        // a voice alone carries the melody as well
+        const double m = qMax(clamp01((master->analysis.other.at(master->position) - range.low)
+                                      / qMax(0.1, range.high - range.low)),
+                              0.9 * clamp01(master->analysis.vocals.at(master->position)));
+        if (s.melody < 0.0)
+            s.melody = m;
+        s.melody += (m - s.melody) * (1.0 - std::exp(-s.dt / (m > s.melody ? 0.08 : 0.40)));
+    }
+    else
+        s.melody = -1.0;
 
     // history per beat and trend over 8 beats
     if (s.isBeat)
@@ -1350,8 +1470,12 @@ void StateBuilder::computeEvents(const QList<DeckCalc> &decks, const DeckCalc *m
         m_cutSinceMs = -1;
     }
     bool timelineCut = false;
+    s.riser = s.downlifter = -1.0;
     for (const TimedEvent &te : s.analysis.events)
     {
+        if ((te.type == EvRiser || te.type == EvDownlifter) && te.endSec > te.sec + 0.25
+                && te.sec <= s.positionSec && te.endSec > s.positionSec)
+            (te.type == EvRiser ? s.riser : s.downlifter) = (s.positionSec - te.sec) / (te.endSec - te.sec);
         if (te.type == EvCut && te.sec <= s.positionSec && te.endSec > s.positionSec)
             timelineCut = true;
     }

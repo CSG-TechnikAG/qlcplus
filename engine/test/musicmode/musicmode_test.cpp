@@ -433,7 +433,22 @@ void MusicMode_Test::rigRoles()
     QCOMPARE(warm, 2);
 }
 
-void MusicMode_Test::silenceGivesIdle()
+/** Brightest output of all lights (fog and haze are no lights). */
+static double brightest(const MusicModeEngine &engine)
+{
+    double level = 0;
+    for (const FixtureOutput &fo : engine.renderer().outputs())
+    {
+        for (const RigFixture &rf : engine.rig().fixtures())
+        {
+            if (rf.id == fo.fixtureId && rf.role != RoleAtmos)
+                level = qMax(level, qMax(fo.intensity, fo.whiteBar));
+        }
+    }
+    return level;
+}
+
+void MusicMode_Test::silenceIsDark()
 {
     MusicModeEngine engine;
     setupRig(engine);
@@ -443,23 +458,1074 @@ void MusicMode_Test::silenceGivesIdle()
         frame = step(engine, reg, m_doc, t, QString(), 0.0);
 
     QVERIFY(engine.state().sourcesLost || engine.state().silence);
-    QCOMPARE(engine.plan().look, int(LookIdle));
-    QVERIFY(frame.isEmpty() == false);
+    QCOMPARE(engine.plan().look, int(LookStopped));
+    QVERIFY(frame.isEmpty() == false); // the channels stay under control
+    QCOMPARE(brightest(engine), 0.0);
+}
 
-    double maxLight = 0;
-    for (const FixtureOutput &fo : engine.renderer().outputs())
+void MusicMode_Test::stopFadesToBlack()
+{
+    MusicModeEngine engine;
+    setupRig(engine);
+    SourceRegistry reg;
+    QString error;
+    QVERIFY(reg.ingest(hello("dj"), QString(), 0, &error));
+    QVERIFY2(reg.ingest(analysisMessage(), "dj", 0, &error), qPrintable(error));
+
+    qint64 now = 10;
+    double pos = kBuildEnd + 4.0;
+    for (; pos < kBuildEnd + 10.0; pos += 0.033, now += 33)
+        step(engine, reg, m_doc, now, "sha1:test", pos);
+    QCOMPARE(engine.state().transport, int(TransportPlaying));
+    QVERIFY(brightest(engine) > 0.5);
+
+    // stop: the player takes its source away
+    reg.removeSource("dj");
+    const qint64 stopMs = now;
+    double level = 1.0, halfway = 0;
+    qint64 blackMs = -1;
+    for (; now < stopMs + 6000; now += 33)
     {
-        const RigFixture *rf = NULL;
-        for (const RigFixture &r : engine.rig().fixtures())
-            if (r.id == fo.fixtureId)
-                rf = &r;
-        QVERIFY(rf != NULL);
-        if (rf->role == RoleStrobe)
-            QCOMPARE(fo.whiteBar, 0.0); // no strobe in IDLE
-        if (rf->role != RoleAtmos)
-            maxLight = qMax(maxLight, fo.intensity);
+        step(engine, reg, m_doc, now, QString(), 0.0);
+        const double b = brightest(engine);
+        QVERIFY2(b <= level + 0.02, "the fade must not flash up again");
+        level = b;
+        if (now - stopMs < 750)
+            halfway = b;
+        if (b <= 0.0 && blackMs < 0)
+            blackMs = now - stopMs;
     }
-    QVERIFY(maxLight > 0.05); // ambient look, never fully dark
+    QCOMPARE(engine.state().transport, int(TransportStopped));
+    QVERIFY(halfway > 0.1);
+    QVERIFY2(blackMs > 1000 && blackMs < 2000, qPrintable(QString("black after %1 ms").arg(blackMs)));
+    QCOMPARE(brightest(engine), 0.0);
+}
+
+void MusicMode_Test::pauseKeepsCalmLook()
+{
+    MusicModeEngine engine;
+    setupRig(engine);
+    SourceRegistry reg;
+    QString error;
+    QVERIFY(reg.ingest(hello("dj"), QString(), 0, &error));
+    QVERIFY2(reg.ingest(analysisMessage(), "dj", 0, &error), qPrintable(error));
+
+    qint64 now = 10;
+    double pos = kBuildEnd + 4.0;
+    for (; pos < kBuildEnd + 10.0; pos += 0.033, now += 33)
+        step(engine, reg, m_doc, now, "sha1:test", pos);
+
+    const qint64 pauseMs = now;
+    DmxFrame held;
+    double level = -1;
+    for (; now < pauseMs + 10000; now += 33)
+    {
+        const DmxFrame frame = step(engine, reg, m_doc, now, "sha1:test", pos, false);
+        QVERIFY(engine.plan().accents.isEmpty());
+        if (now - pauseMs < 2500)
+            continue;
+        if (level < 0)
+        {
+            level = brightest(engine);
+            held = frame;
+        }
+        QCOMPARE(brightest(engine), level);
+        QVERIFY2(frame == held, "a paused show stands still");
+    }
+    QCOMPARE(engine.plan().look, int(LookPaused));
+    QCOMPARE(engine.state().section, int(SecDrop));
+    QVERIFY(level > 0.1 && level < 0.5);
+
+    // and on it goes
+    for (; pos < kBuildEnd + 13.0; pos += 0.033, now += 33)
+        step(engine, reg, m_doc, now, "sha1:test", pos);
+    QCOMPARE(engine.plan().look, int(LookDrop));
+    QVERIFY(brightest(engine) > 0.5);
+}
+
+void MusicMode_Test::wholeRigFollowsSections()
+{
+    MusicModeEngine engine;
+    setupRig(engine);
+    SourceRegistry reg;
+    QString error;
+    QVERIFY(reg.ingest(hello("dj"), QString(), 0, &error));
+    QVERIFY2(reg.ingest(analysisMessage(), "dj", 0, &error), qPrintable(error));
+
+    struct Sum { double light = 0; double energy = 0; int frames = 0; QHash<quint32, double> peak; };
+    QHash<int, Sum> sums;
+    qint64 now = 10;
+    for (double pos = 0.0; pos < kDropEnd; pos += 0.033, now += 33)
+    {
+        step(engine, reg, m_doc, now, "sha1:test", pos);
+        Sum &sum = sums[engine.state().section];
+        sum.frames++;
+        sum.energy += engine.state().energy;
+        for (const FixtureOutput &fo : engine.renderer().outputs())
+        {
+            sum.light += fo.intensity;
+            sum.peak[fo.fixtureId] = qMax(sum.peak.value(fo.fixtureId), qMax(fo.intensity, fo.whiteBar));
+        }
+    }
+    for (int section : { int(SecIntro), int(SecBuild), int(SecDrop) })
+    {
+        const Sum &sum = sums[section];
+        QVERIFY(sum.frames > 0);
+        for (const RigFixture &rf : engine.rig().fixtures())
+        {
+            if (rf.role != RoleAtmos)
+                QVERIFY2(sum.peak.value(rf.id) > 0.15, qPrintable(QString("%1 dark in %2")
+                                                    .arg(rf.modelName, sectionName(section))));
+        }
+    }
+    auto light = [&sums](int section) { return sums[section].light / sums[section].frames; };
+    auto energy = [&sums](int section) { return sums[section].energy / sums[section].frames; };
+    QVERIFY(light(SecIntro) < light(SecBuild));
+    QVERIFY(light(SecBuild) < light(SecDrop));
+    QVERIFY(energy(SecIntro) < 0.5);
+    QVERIFY(energy(SecDrop) > 0.85);
+}
+
+void MusicMode_Test::strobeSwitch()
+{
+    for (bool allowed : { true, false })
+    {
+        MusicModeEngine engine;
+        m_doc->clearContents();
+        setupRig(engine);
+        DirectorSettings ds = engine.settings();
+        ds.allowStrobe = allowed;
+        engine.setSettings(ds);
+        SourceRegistry reg;
+        QString error;
+        QVERIFY(reg.ingest(hello("dj"), QString(), 0, &error));
+        QVERIFY2(reg.ingest(analysisMessage(), "dj", 0, &error), qPrintable(error));
+
+        bool strobe = false, on = false;
+        QList<qint64> flashes;
+        int perSecond = 0;
+        qint64 now = 10;
+        for (double pos = kIntroEnd; pos < kDropEnd; pos += 0.033, now += 33)
+        {
+            step(engine, reg, m_doc, now, "sha1:test", pos);
+            const ShowPlan &p = engine.plan();
+            strobe = strobe || p.roles[RoleStrobe].intensity > 0;
+            for (int r = 0; r < RoleCount; r++)
+                strobe = strobe || p.roles[r].strobeHz > 0;
+            for (const Accent &a : p.accents)
+                strobe = strobe || a.kind == AccStrobe;
+            for (const FixtureOutput &fo : engine.renderer().outputs())
+            {
+                const RigFixture *rf = NULL;
+                for (const RigFixture &r : engine.rig().fixtures())
+                    if (r.id == fo.fixtureId)
+                        rf = &r;
+                if (rf == NULL || rf->role != RoleStrobe)
+                    continue;
+                if (on == false && fo.whiteBar >= 0.5)
+                    flashes << now;
+                on = fo.whiteBar >= 0.2;
+            }
+            while (flashes.isEmpty() == false && now - flashes.first() >= 1000)
+                flashes.removeFirst();
+            perSecond = qMax(perSecond, int(flashes.size()));
+        }
+        QCOMPARE(strobe, allowed);
+        QVERIFY2(perSecond <= 3, qPrintable(QString("%1 flashes per second").arg(perSecond)));
+    }
+}
+
+void MusicMode_Test::sameWashesAreSplit()
+{
+    QList<RigFixtureConfig> configs;
+    for (int i = 0; i < 8; i++)
+    {
+        Fixture *f = addFixture("Showtec", "Compact Par 18 MKII", "6 Channel", quint32(i * 10));
+        QVERIFY(f != NULL);
+        RigFixtureConfig c;
+        c.config.fixtureId = f->id();
+        c.config.allChannels = true;
+        configs << c;
+    }
+    MusicModeEngine engine;
+    engine.setFixtures(configs);
+    SourceRegistry reg;
+    step(engine, reg, m_doc, 0, QString(), 0.0);
+    QCOMPARE(engine.rig().fixturesWithRole(RoleWash).size(), 4);
+    QCOMPARE(engine.rig().fixturesWithRole(RoleBack).size(), 4);
+
+    // roles chosen by the user are left alone
+    for (RigFixtureConfig &c : configs)
+        c.role = RoleWash;
+    engine.setFixtures(configs);
+    step(engine, reg, m_doc, 40, QString(), 0.0);
+    QCOMPARE(engine.rig().fixturesWithRole(RoleWash).size(), 8);
+}
+
+void MusicMode_Test::everyRigPlaysTheSong_data()
+{
+    QTest::addColumn<QString>("manufacturer");
+    QTest::addColumn<QString>("model");
+    QTest::addColumn<QString>("mode");
+    QTest::addColumn<int>("count");
+
+    QTest::newRow("one par") << "Showtec" << "Compact Par 18 MKII" << "6 Channel" << 1;
+    QTest::newRow("two pars") << "Showtec" << "Compact Par 18 MKII" << "6 Channel" << 2;
+    QTest::newRow("eight pars") << "Showtec" << "Compact Par 18 MKII" << "6 Channel" << 8;
+    QTest::newRow("one head") << "Lixada" << "Mini Gobo Moving Head" << "11 Channel" << 1;
+    QTest::newRow("four heads") << "Lixada" << "Mini Gobo Moving Head" << "11 Channel" << 4;
+    QTest::newRow("strobes") << "Varytec" << "Colors NerveStrobe HP" << "68 Channel" << 2;
+}
+
+void MusicMode_Test::everyRigPlaysTheSong()
+{
+    QFETCH(QString, manufacturer);
+    QFETCH(QString, model);
+    QFETCH(QString, mode);
+    QFETCH(int, count);
+
+    QList<RigFixtureConfig> configs;
+    for (int i = 0; i < count; i++)
+    {
+        Fixture *f = addFixture(manufacturer, model, mode, quint32(i * 70));
+        QVERIFY(f != NULL);
+        RigFixtureConfig c;
+        c.config.fixtureId = f->id();
+        c.config.allChannels = true;
+        configs << c;
+    }
+    MusicModeEngine engine;
+    engine.setFixtures(configs);
+    SourceRegistry reg;
+    QString error;
+    QVERIFY(reg.ingest(hello("dj"), QString(), 0, &error));
+    QVERIFY2(reg.ingest(analysisMessage(), "dj", 0, &error), qPrintable(error));
+
+    QHash<int, double> light, frames;
+    QHash<quint32, QPair<double, double> > range;
+    int bar = -1, bars = 0, moving = 0;
+    qint64 now = 10;
+    for (double pos = 0.0; pos < kDropEnd; pos += 0.033, now += 33)
+    {
+        step(engine, reg, m_doc, now, "sha1:test", pos);
+        const int section = engine.state().section;
+        if (engine.state().barIndex != bar)
+        {
+            // in the drop every light plays with the beat, in every bar
+            for (const QPair<double, double> &r : range)
+            {
+                bars++;
+                if (r.second - r.first >= 0.2)
+                    moving++;
+            }
+            range.clear();
+            bar = engine.state().barIndex;
+        }
+        frames[section]++;
+        for (const FixtureOutput &fo : engine.renderer().outputs())
+        {
+            const double level = qMax(fo.intensity, fo.whiteBar);
+            light[section] += level / count;
+            if (section != SecDrop)
+                continue;
+            QPair<double, double> &r = range[fo.fixtureId];
+            if (r == QPair<double, double>())
+                r = qMakePair(level, level);
+            r = qMakePair(qMin(r.first, level), qMax(r.second, level));
+        }
+        QVERIFY(engine.renderer().flashesLastSecond(now) <= 3);
+    }
+    auto level = [&](int section) { return light[section] / qMax(1.0, frames[section]); };
+    const QString levels = QString("intro %1 build %2 drop %3").arg(level(SecIntro)).arg(level(SecBuild)).arg(level(SecDrop));
+    QVERIFY2(level(SecIntro) > 0.1 && level(SecIntro) < level(SecDrop) - 0.1, qPrintable(levels));
+    QVERIFY2(level(SecDrop) > 0.45, qPrintable(levels));
+    QVERIFY(bars > 0);
+    QVERIFY2(moving >= bars * 0.8, qPrintable(QString("%1 of %2 bars").arg(moving).arg(bars)));
+}
+
+void MusicMode_Test::focusTakesOneOrTwoHeads()
+{
+    auto picked = [this](int heads, int focusRole)
+    {
+        m_doc->clearContents();
+        QList<RigFixtureConfig> configs;
+        for (int i = 0; i < heads; i++)
+        {
+            Fixture *f = addFixture("Varytec", "Hero Spot 90", "16 Channel", quint32(i * 20));
+            if (f == NULL)
+                return -1;
+            RigFixtureConfig c;
+            c.config.fixtureId = f->id();
+            c.config.allChannels = true;
+            if (i < focusRole)
+                c.role = RoleFocus;
+            configs << c;
+        }
+        MusicModeEngine engine;
+        engine.setFixtures(configs);
+        SourceRegistry reg;
+        step(engine, reg, m_doc, 0, QString(), 0.0);
+        int n = 0;
+        for (const RigFixture &rf : engine.rig().fixtures())
+            n += rf.focusPick ? 1 : 0;
+        return n;
+    };
+    if (m_doc->fixtureDefCache()->fixtureDef("Varytec", "Hero Spot 90") == NULL)
+        QSKIP("no Hero Spot 90 definition");
+    QCOMPARE(picked(1, 0), 0);  // the only head stays in the show
+    QCOMPARE(picked(2, 0), 1);
+    QCOMPARE(picked(4, 0), 2);
+    QCOMPARE(picked(8, 0), 2);
+    QCOMPARE(picked(4, 1), 1);  // the choice of the user counts
+}
+
+void MusicMode_Test::buildMovesSteadily()
+{
+    MusicModeEngine engine;
+    setupRig(engine);
+    SourceRegistry reg;
+    step(engine, reg, m_doc, 0, QString(), 0.0);
+    const RigFixture *head = NULL;
+    for (const RigFixture &rf : engine.rig().fixtures())
+        if (rf.isMover)
+            head = &rf;
+    QVERIFY(head != NULL);
+
+    // 32 beats in the middle of a song, while the cycles change their length
+    auto travel = [&](double cycleFrom, double cycleTo)
+    {
+        Renderer renderer;
+        MusicalState s;
+        ShowPlan plan;
+        plan.look = LookBuild;
+        plan.move.shape = ShapeCircle;
+        plan.move.preset = PosCrowdCenter;
+        plan.move.size = 0.3;
+        plan.move.ramp = true;
+        plan.headSpeed = 300.0;
+        s.hasClock = true;
+        s.playing = true;
+        double path = 0, lastPan = -1, lastTilt = -1;
+        for (int i = 0; i < 480; i++)
+        {
+            s.nowMs = 1000 + i * 33;
+            s.beat = 500.0 + i / 15.0;
+            plan.move.cycleBeats = cycleFrom + (cycleTo - cycleFrom) * i / 480.0;
+            renderer.render(plan, s, engine.rig());
+            for (const FixtureOutput &fo : renderer.outputs())
+            {
+                if (fo.fixtureId != head->id)
+                    continue;
+                if (lastPan >= 0)
+                    path += qMax(qAbs(fo.pan - lastPan) / 255.0 * head->panMax,
+                                 qAbs(fo.tilt - lastTilt) / 255.0 * head->tiltMax);
+                lastPan = fo.pan;
+                lastTilt = fo.tilt;
+            }
+        }
+        return path;
+    };
+    const double slow = travel(8.0, 8.0), fast = travel(4.0, 4.0), faster = travel(8.0, 4.0);
+    QVERIFY(slow > 0.0 && fast > slow);
+    QVERIFY2(faster > slow && faster < fast, qPrintable(QString("%1 / %2 / %3 degrees").arg(slow).arg(faster).arg(fast)));
+
+    // and no head is ever asked for more than it can do
+    Renderer renderer;
+    MusicalState s;
+    ShowPlan plan;
+    plan.look = LookDrop;
+    double lastPan = -1, lastTilt = -1;
+    for (int i = 0; i < 200; i++)
+    {
+        s.nowMs = 1000 + i * 33;
+        plan.move.preset = (i / 40) % 2 ? PosCrowdLeft : PosCrowdRight;
+        renderer.render(plan, s, engine.rig());
+        for (const FixtureOutput &fo : renderer.outputs())
+        {
+            if (fo.fixtureId != head->id)
+                continue;
+            if (lastPan >= 0)
+            {
+                const double speed = qMax(qAbs(fo.pan - lastPan) / 255.0 * head->panMax,
+                                          qAbs(fo.tilt - lastTilt) / 255.0 * head->tiltMax) / 0.033;
+                QVERIFY2(speed <= head->moveSpeedDegPerSec * 1.01, qPrintable(QString("%1 deg/s").arg(speed)));
+            }
+            lastPan = fo.pan;
+            lastTilt = fo.tilt;
+        }
+    }
+}
+
+void MusicMode_Test::headSpeedLimit_data()
+{
+    QTest::addColumn<int>("path");
+    QTest::addColumn<int>("zone");
+    QTest::addColumn<double>("limit");
+    for (int path = PathNone; path < PathCount; path++)
+        for (int zone : { int(ZoneStage), int(ZoneAudience) })
+            for (double limit : { 20.0, 80.0 })
+                QTest::newRow(qPrintable(QString("%1/%2/%3").arg(pathName(path)).arg(zone).arg(limit)))
+                        << path << zone << limit;
+}
+
+void MusicMode_Test::headSpeedLimit()
+{
+    QFETCH(int, path);
+    QFETCH(int, zone);
+    QFETCH(double, limit);
+    MusicModeEngine engine;
+    setupRig(engine);
+    SourceRegistry reg;
+    step(engine, reg, m_doc, 0, QString(), 0.0);
+    QVERIFY(engine.rig().moverCount() == 1 && engine.rig().stageWidth() > 0.0);
+    const RigFixture *head = NULL;
+    for (const RigFixture &rf : engine.rig().fixtures())
+        if (rf.isMover)
+            head = &rf;
+
+    // a movement written for much faster heads
+    Renderer renderer;
+    MusicalState s;
+    s.hasClock = true;
+    s.playing = true;
+    ShowPlan plan;
+    plan.look = LookDrop;
+    plan.headSpeed = limit;
+    plan.move.path = path;
+    plan.move.zone = zone;
+    plan.move.shape = ShapeCircle;
+    plan.move.size = 1.0;
+    plan.move.cycleBeats = 1.0;
+    plan.move.stepBeats = 1.0;
+    double lastPan = -1, lastTilt = -1, minPan = 1e9, maxPan = -1e9, minTilt = 1e9, maxTilt = -1e9;
+    int atLimit = 0, frames = 0;
+    for (int i = 0; i < 4000; i++)
+    {
+        s.nowMs = 1000 + i * 25;
+        s.beat = i * 0.025 / s.beatSec;
+        renderer.render(plan, s, engine.rig());
+        for (const FixtureOutput &fo : renderer.outputs())
+        {
+            if (fo.fixtureId != head->id)
+                continue;
+            if (lastPan >= 0)
+            {
+                const double speed = qMax(qAbs(fo.pan - lastPan) * head->panDegrees(),
+                                          qAbs(fo.tilt - lastTilt) * head->tiltDegrees()) / 0.025;
+                QVERIFY2(speed <= limit * 1.01, qPrintable(QString("%1 deg/s").arg(speed)));
+                atLimit += speed > limit * 0.98 ? 1 : 0;
+                frames++;
+            }
+            lastPan = fo.pan;
+            lastTilt = fo.tilt;
+            minPan = qMin(minPan, fo.pan); maxPan = qMax(maxPan, fo.pan);
+            minTilt = qMin(minTilt, fo.tilt); maxTilt = qMax(maxTilt, fo.tilt);
+        }
+    }
+    // it still moves, and does not run after its target all the time
+    QVERIFY(frames > 0);
+    QVERIFY(qMax((maxPan - minPan) * head->panDegrees(), (maxTilt - minTilt) * head->tiltDegrees()) > 8.0);
+    QVERIFY2(atLimit < frames * 0.6, qPrintable(QString("%1 of %2 frames at the limit").arg(atLimit).arg(frames)));
+}
+
+void MusicMode_Test::headTest()
+{
+    MusicModeEngine engine;
+    setupRig(engine);
+    SourceRegistry reg;
+    step(engine, reg, m_doc, 0, QString(), 0.0);
+    const RigFixture *head = NULL;
+    for (const RigFixture &rf : engine.rig().fixtures())
+        if (rf.isMover)
+            head = &rf;
+    QVERIFY(head != NULL);
+    // no music at all
+    QVERIFY(engine.control("head_speed", 45.0));
+    QVERIFY(engine.control("head_test", true));
+    double lastPan = -1, minPan = 1e9, maxPan = -1e9, fastest = 0;
+    int lit = 0, dark = 0;
+    for (int i = 1; i < 600; i++)
+    {
+        step(engine, reg, m_doc, i * 25, QString(), 0.0);
+        for (const FixtureOutput &fo : engine.renderer().outputs())
+        {
+            if (fo.fixtureId != head->id)
+                continue;
+            if (lastPan >= 0)
+                fastest = qMax(fastest, qAbs(fo.pan - lastPan) * head->panDegrees() / 0.025);
+            lastPan = fo.pan;
+            if (i > 200)
+            {
+                minPan = qMin(minPan, fo.pan);
+                maxPan = qMax(maxPan, fo.pan);
+                (fo.intensity > 0.5 ? lit : dark)++;
+            }
+        }
+    }
+    QVERIFY2(fastest <= 45.5 && fastest > 43.0, qPrintable(QString::number(fastest)));
+    QVERIFY2(qAbs((maxPan - minPan) * head->panDegrees() - 90.0) < 2.0,
+             qPrintable(QString::number((maxPan - minPan) * head->panDegrees())));
+    QVERIFY2(lit > dark * 4 && dark > 5, qPrintable(QString("%1 / %2").arg(lit).arg(dark)));
+    QVERIFY(engine.control("head_test", false));
+    for (int i = 600; i < 700; i++)
+        step(engine, reg, m_doc, i * 25, QString(), 0.0);
+    for (const FixtureOutput &fo : engine.renderer().outputs())
+        QVERIFY(fo.fixtureId != head->id || fo.intensity < 0.05);
+}
+
+void MusicMode_Test::heroSpotSpeedChannel()
+{
+    // manual of the fixture: 0 = fast .. 255 = slow
+    Fixture *spot = addFixture("Varytec", "Hero Spot 90", "16 Channel", 300);
+    QVERIFY(spot != NULL);
+    int speedChannel = -1;
+    for (quint32 ch = 0; ch < spot->channels(); ch++)
+        if (spot->channel(ch)->name() == "Moving Speed")
+            speedChannel = int(ch);
+    QCOMPARE(speedChannel, 4);
+    QCOMPARE(spot->channel(4)->preset(), QLCChannel::SpeedPanTiltFastSlow);
+    MusicModeEngine engine;
+    RigFixtureConfig c;
+    c.config.fixtureId = spot->id();
+    c.config.allChannels = true;
+    engine.setFixtures(QList<RigFixtureConfig>() << c);
+    SourceRegistry reg;
+    const DmxFrame frame = engine.render(m_doc, reg, 1000, QList<LiveEvent>(), QList<ControlCommand>(), LiveFeatures());
+    QCOMPARE(int(frame.value(qMakePair(spot->id(), quint32(4)), 99)), 0);
+}
+
+void MusicMode_Test::animationsUseEveryLamp()
+{
+    for (int type = AnimEvenOdd; type < AnimCount; type++)
+    {
+        for (int count : { 1, 2, 3, 4, 7, 8, 15 })
+        {
+            for (bool mirror : { false, true })
+            {
+                AnimCard card;
+                card.type = type;
+                card.mirror = mirror;
+                card.seed = 7;
+                QVector<double> high(count, 0.0), low(count, 1.0);
+                for (double steps = 0.0; steps < 64.0; steps += 0.1)
+                {
+                    for (int i = 0; i < count; i++)
+                    {
+                        const double v = animLevel(card, i, count, steps, steps > 32.0);
+                        QVERIFY(v >= 0.0 && v <= 1.0);
+                        high[i] = qMax(high[i], v);
+                        low[i] = qMin(low[i], v);
+                    }
+                }
+                for (int i = 0; i < count; i++)
+                {
+                    const QString what = QString("%1: lamp %2 of %3").arg(animName(type)).arg(i).arg(count);
+                    QVERIFY2(high.at(i) > 0.9, qPrintable(what));
+                    // a single lamp has nobody to play with
+                    QVERIFY2(count == 1 ? low.at(i) > 0.99 : low.at(i) < 0.3, qPrintable(what));
+                }
+            }
+        }
+    }
+}
+
+void MusicMode_Test::animationsFollowTheSong()
+{
+    // eight lamps: drops use several fast animations, silence uses none
+    MusicModeEngine engine;
+    QList<RigFixtureConfig> configs;
+    for (int i = 0; i < 8; i++)
+    {
+        RigFixtureConfig c;
+        c.config.fixtureId = addFixture("Showtec", "Compact Par 18 MKII", "6 Channel", quint32(i * 10))->id();
+        c.config.allChannels = true;
+        configs << c;
+    }
+    engine.setFixtures(configs);
+    SourceRegistry reg;
+    QString error;
+    QVERIFY(reg.ingest(hello("dj"), QString(), 0, &error));
+    QVERIFY2(reg.ingest(analysisMessage(), "dj", 0, &error), qPrintable(error));
+    QMap<int, QSet<int> > used;
+    QMap<int, double> shortest;
+    int different = 0, frames = 0;
+    for (double pos = 0.5; pos < kDropEnd; pos += 0.033)
+    {
+        step(engine, reg, m_doc, qint64(pos * 1000.0), "sha1:test", pos);
+        const int section = engine.state().section;
+        const AnimCard &card = engine.plan().lampAnim;
+        used[section].insert(card.type);
+        if (card.type != AnimNone)
+            shortest[section] = qMin(shortest.value(section, 99.0), card.stepBeats);
+        if (section == SecDrop && card.type != AnimNone)
+        {
+            double low = 1.0, high = 0.0;
+            for (const FixtureOutput &fo : engine.renderer().outputs())
+            {
+                const double level = fo.intensity * fo.color.lightnessF();
+                low = qMin(low, level);
+                high = qMax(high, level);
+            }
+            frames++;
+            different += high - low > 0.1 ? 1 : 0;
+        }
+    }
+    QCOMPARE(engine.rig().lampCount(), 8);
+    QVERIFY(used.value(SecDrop).size() >= 3);
+    QVERIFY(shortest.value(SecDrop, 99.0) <= 1.0);
+    QVERIFY(used.value(SecBuild).size() >= 2);
+    QVERIFY(shortest.value(SecBuild, 99.0) <= 1.0);
+    QVERIFY2(frames > 0 && different > frames * 0.7, qPrintable(QString("%1 of %2").arg(different).arg(frames)));
+}
+
+/** Four LED bars like on a real stage: 1.078 m wide, hung 1.09 m apart. */
+static QList<LayoutInput> barLayout(const QList<quint32> &ids)
+{
+    QList<LayoutInput> layout;
+    for (int i = 0; i < ids.size(); i++)
+    {
+        LayoutInput li;
+        li.fixtureId = ids.at(i);
+        li.hasPosition = li.hasHeight = true;
+        li.x = 0.47 + 1.09 * i;
+        li.y = 4.2;
+        li.z = 2.45;
+        li.pitch = -90.0;
+        layout << li;
+    }
+    return layout;
+}
+
+void MusicMode_Test::ledBarsFormOneRow()
+{
+    QList<RigFixtureConfig> configs;
+    QList<quint32> ids;
+    for (int i = 0; i < 4; i++)
+    {
+        Fixture *bar = addFixture("Stairville", "Show Bar Tri 18x3W RGB", "54-channel", quint32(i * 54));
+        QVERIFY(bar != NULL);
+        RigFixtureConfig c;
+        c.config.fixtureId = bar->id();
+        c.config.allChannels = true;
+        configs << c;
+        ids << bar->id();
+    }
+    RoomInput room;
+    room.valid = true;
+    room.stageWidth = room.stageDepth = 4.0;
+
+    // LEDs of the first row must run from left to right without a jump
+    auto runsAcross = [](const Rig &rig, int cells)
+    {
+        QMap<double, double> places;
+        for (int i : rig.pixelFields().first().bars)
+            for (const RigHead &h : rig.fixtures().at(i).heads)
+                places.insert(h.emitter.fx, h.emitter.pos.x);
+        if (places.size() != cells)
+            return false;
+        double before = -1e9;
+        for (double x : places)
+        {
+            if (x <= before || (before > -1e8 && x - before > 0.12))
+                return false;
+            before = x;
+        }
+        return true;
+    };
+    Rig rig;
+    QList<LayoutInput> layout = barLayout(ids);
+    rig.build(m_doc, configs, layout, room);
+    QCOMPARE(rig.pixelFields().size(), 1);
+    QCOMPARE(rig.pixelFields().first().cells, 72);
+    QCOMPARE(rig.pixelFields().first().lines, 1);
+    QVERIFY(runsAcross(rig, 72));
+    QCOMPARE(rig.lampCount(), 0);   // the row is no part of the lamp animations
+    QVERIFY(rig.summary().join("\n").contains("4 bars = 72 LEDs"));
+
+    // a bar that hangs the other way round is still played from left to right
+    layout[2].yaw = 180.0;
+    rig.build(m_doc, configs, layout, room);
+    QCOMPARE(rig.pixelFields().size(), 1);
+    QVERIFY(runsAcross(rig, 72));
+
+    // a real gap splits the row, small inaccuracies do not
+    layout = barLayout(ids);
+    layout[1].x += 0.15;
+    layout[2].z += 0.05;
+    rig.build(m_doc, configs, layout, room);
+    QCOMPARE(rig.pixelFields().size(), 1);
+    layout[3].x += 1.0;
+    rig.build(m_doc, configs, layout, room);
+    QCOMPARE(rig.pixelFields().size(), 2);
+    QCOMPARE(rig.lampCount(), 1);
+
+    // two bars above two bars: a matrix
+    layout = barLayout(ids);
+    for (int i = 2; i < 4; i++)
+    {
+        layout[i].x -= 2.18;
+        layout[i].z -= 0.3;
+    }
+    rig.build(m_doc, configs, layout, room);
+    QCOMPARE(rig.pixelFields().size(), 1);
+    QCOMPARE(rig.pixelFields().first().cells, 36);
+    QCOMPARE(rig.pixelFields().first().lines, 2);
+    QCOMPARE(rig.fixtures().at(0).heads.first().emitter.line, 1);
+
+    // nobody knows where they hang: every bar for itself
+    rig.build(m_doc, configs, QList<LayoutInput>(), RoomInput());
+    QCOMPARE(rig.pixelFields().size(), 4);
+    QCOMPARE(rig.lampCount(), 4);
+}
+
+void MusicMode_Test::pixelShowsUseEveryLed()
+{
+    for (int type = ShowNone + 1; type < ShowCount; type++)
+    {
+        QVERIFY(pixelShowName(type).isEmpty() == false);
+        for (int cells : { 8, 18, 72 })
+        {
+            for (int mode = 0; mode < 4; mode++)
+            {
+                PixelCard card;
+                card.type = type;
+                card.beats = type == ShowTheatre ? 0.25 : 2.0;
+                card.density = 0.3 + 0.2 * mode;
+                card.mirror = (mode & 1) != 0;
+                card.reverse = (mode & 2) != 0;
+                card.seed = 11;
+                QVector<double> high(cells, 0.0), low(cells, 1.0);
+                for (double beat = 0.0; beat < 96.0; beat += 0.07)
+                {
+                    PixelMusic music;
+                    music.beat = beat;
+                    music.energy = music.level = 0.8;
+                    music.bass = music.melody = 0.5 + 0.5 * std::sin(beat);
+                    music.kick = beat - std::floor(beat);
+                    music.snare = music.hat = std::fmod(beat + 1.0, 2.0);
+                    for (int k = 0; k < 4 && beat >= k; k++)
+                        music.kicks << std::floor(beat) - k;
+                    music.snares << beat - music.snare;
+                    card.progress = beat / 96.0;
+                    for (int i = 0; i < cells; i++)
+                    {
+                        const PixelLight light = pixelShow(card, PixelPlace((i + 0.5) / cells, cells), music);
+                        QVERIFY(light.level >= 0.0 && light.level <= 1.0);
+                        QVERIFY(light.white >= 0.0 && light.white <= 1.0);
+                        QVERIFY2(light.colour >= -0.001 && light.colour <= 2.401, qPrintable(pixelShowName(type)));
+                        high[i] = qMax(high[i], light.level);
+                        low[i] = qMin(low[i], light.level);
+                    }
+                }
+                for (int i = 0; i < cells; i++)
+                {
+                    const QString what = QString("%1: LED %2 of %3, mode %4, %5..%6").arg(pixelShowName(type)).arg(i)
+                            .arg(cells).arg(mode).arg(low.at(i)).arg(high.at(i));
+                    QVERIFY2(high.at(i) > 0.5, qPrintable(what));
+                    QVERIFY2(high.at(i) - low.at(i) > 0.25, qPrintable(what));
+                }
+            }
+        }
+    }
+}
+
+void MusicMode_Test::ledRowPlaysTheSong()
+{
+    MusicModeEngine engine;
+    QList<RigFixtureConfig> configs;
+    QList<quint32> ids;
+    for (int i = 0; i < 4; i++)
+    {
+        RigFixtureConfig c;
+        c.config.fixtureId = addFixture("Stairville", "Show Bar Tri 18x3W RGB", "54-channel", quint32(i * 54))->id();
+        c.config.allChannels = true;
+        configs << c;
+        ids << c.config.fixtureId;
+    }
+    RoomInput room;
+    room.valid = true;
+    room.stageWidth = room.stageDepth = 4.0;
+    engine.setFixtures(configs);
+    engine.setLayout(barLayout(ids), room);
+    SourceRegistry reg;
+    QString error;
+    QVERIFY(reg.ingest(hello("dj"), QString(), 0, &error));
+    QVERIFY2(reg.ingest(analysisMessage(), "dj", 0, &error), qPrintable(error));
+
+    QMap<int, QSet<int> > shows;
+    QMap<int, double> light, frames;
+    int before = ShowNone, repeated = 0, flashes = 0;
+    int across = 0, dropFrames = 0;
+    for (double pos = 0.5; pos < kDropEnd; pos += 0.033)
+    {
+        const DmxFrame frame = step(engine, reg, m_doc, qint64(pos * 1000.0), "sha1:test", pos);
+        const int section = engine.state().section;
+        const PixelCard &card = engine.plan().pixelShow;
+        flashes = qMax(flashes, engine.renderer().flashesLastSecond(qint64(pos * 1000.0)));
+        if (card.type == ShowNone)
+            continue;
+        shows[section].insert(card.type);
+        if (card.type != before)
+            repeated = 0;
+        repeated++;
+        before = card.type;
+        if (section != SecBuild)
+            QVERIFY2(repeated * 0.033 < 8.5 * kBarSec, qPrintable(pixelShowName(card.type)));
+        // does every bar show something else, or the same as its neighbour?
+        QVector<QVector<int> > bars;
+        double sum = 0;
+        for (quint32 id : ids)
+        {
+            QVector<int> values;
+            for (quint32 ch = 0; ch < 54; ch++)
+            {
+                values << frame.value(qMakePair(id, ch));
+                sum += values.last();
+            }
+            bars << values;
+        }
+        light[section] += sum;
+        frames[section] += 1.0;
+        if (section == SecDrop)
+        {
+            dropFrames++;
+            across += bars.at(0) != bars.at(1) ? 1 : 0;
+        }
+    }
+    QVERIFY2(shows.value(SecDrop).size() >= 6, qPrintable(QString::number(shows.value(SecDrop).size())));
+    QVERIFY(shows.value(SecBuild).size() >= 2);
+    QVERIFY(shows.value(SecIntro).size() >= 1);
+    QVERIFY(dropFrames > 0);
+    QVERIFY2(across > 0.8 * dropFrames, qPrintable(QString("%1 of %2").arg(across).arg(dropFrames)));
+    QVERIFY(light.value(SecIntro) / frames.value(SecIntro) < 0.8 * light.value(SecDrop) / frames.value(SecDrop));
+    QVERIFY(flashes <= 3);
+}
+
+void MusicMode_Test::sectionColours()
+{
+    auto distance = [](const LightColor &a, const LightColor &b)
+    {
+        return a.isWhite() || b.isWhite() ? 0.0 : qAbs(hueDelta(a.hue, b.hue));
+    };
+    auto related = [&](const Palette &a, const Palette &b)
+    {
+        double best = 360.0;
+        for (const LightColor &x : { a.p1, a.p2, a.p3 })
+            for (const LightColor &y : { b.p1, b.p2, b.p3 })
+                best = qMin(best, distance(x, y));
+        return best;
+    };
+    QList<Palette> songs = paletteLibrary();
+    for (const char *key : { "1A", "4B", "7A", "8B", "11A", "12B" })
+        songs << harmonicPalette(key, 0.5, 0.7);
+    for (const Palette &song : songs)
+    {
+        for (int genre : { int(GenreUniversal), int(GenreHouse), int(GenreTechno), int(GenreRock) })
+        {
+            const QVector<Palette> all = sectionPalettes(song, 0.5, 0.7, genre, 0.8, 5);
+            const QVector<Palette> again = sectionPalettes(song, 0.5, 0.7, genre, 0.8, 5);
+            QCOMPARE(int(all.size()), int(SecCount));
+            QSet<QString> looks;
+            for (int section = 0; section < SecCount; section++)
+            {
+                const Palette &p = all.at(section);
+                const QString what = QString("%1 %2 -> %3").arg(song.id, sectionName(section), p.id);
+                QVERIFY2(p.isValid(), qPrintable(what));
+                QCOMPARE(p.p1.hue, again.at(section).p1.hue);
+                QVERIFY2(related(p, song) <= 40.0, qPrintable(what));
+                looks << p.p1.toRgb().name() + p.p2.toRgb().name() + p.p3.toRgb().name();
+            }
+            // the song keeps its own colours where it is itself
+            QCOMPARE(all.at(SecVerse).p1.hue, song.p1.hue);
+            QCOMPARE(all.at(SecGroove).p2.hue, song.p2.hue);
+            QVERIFY2(looks.size() >= (song.rainbow ? 3 : 5), qPrintable(song.id));
+        }
+    }
+
+    // the show uses them, a locked palette stays the same
+    for (bool locked : { false, true })
+    {
+        MusicModeEngine engine;
+        setupRig(engine);
+        DirectorSettings ds = engine.settings();
+        if (locked)
+            ds.paletteLock = "SUNSET";
+        engine.setSettings(ds);
+        SourceRegistry reg;
+        QString error;
+        QVERIFY(reg.ingest(hello("dj"), QString(), 0, &error));
+        QVERIFY2(reg.ingest(analysisMessage(), "dj", 0, &error), qPrintable(error));
+        QMap<int, QString> colours;
+        for (double pos = 0.5; pos < kDropEnd; pos += 0.05)
+        {
+            step(engine, reg, m_doc, qint64(pos * 1000.0), "sha1:test", pos);
+            const Palette &p = engine.plan().palette;
+            const QString now = p.p1.toRgb().name() + p.p2.toRgb().name() + p.p3.toRgb().name();
+            const int section = engine.state().section;
+            if (colours.contains(section))
+                QCOMPARE(now, colours.value(section));
+            colours.insert(section, now);
+        }
+        QVERIFY(colours.contains(SecIntro) && colours.contains(SecBuild) && colours.contains(SecDrop));
+        QCOMPARE(colours.value(SecIntro) == colours.value(SecDrop), locked);
+        QCOMPARE(colours.value(SecBuild) == colours.value(SecDrop), locked);
+        m_doc->clearContents();
+    }
+}
+
+void MusicMode_Test::audienceBehindTheOrigin()
+{
+    // the stage lies between its front edge and the back wall, wherever the
+    // audience stands
+    for (double sign : { 1.0, -1.0 })
+    {
+        RoomInput room;
+        room.valid = true;
+        room.stageWidth = 4.0;
+        room.stageDepth = 3.0;
+        room.audienceSign = sign;
+        RigFixtureConfig c;
+        c.config.fixtureId = addFixture("Showtec", "Compact Par 18 MKII", "6 Channel", 0)->id();
+        c.config.allChannels = true;
+        Rig rig;
+        rig.build(m_doc, QList<RigFixtureConfig>() << c, QList<LayoutInput>(), room);
+        const double front = sign > 0 ? 3.0 : 0.0;
+        QCOMPARE(rig.toConcept(Vec3(2.0, front, 0.0)).y, 0.0);
+        QCOMPARE(rig.toConcept(Vec3(2.0, 1.5, 0.0)).y, -1.5);
+        QCOMPARE(rig.toConcept(Vec3(2.0, front + sign, 0.0)).y, 1.0);
+        m_doc->clearContents();
+    }
+}
+
+void MusicMode_Test::riserStrobe_data()
+{
+    QTest::addColumn<QString>("kicks");
+    QTest::addColumn<bool>("strobe");
+    QTest::addColumn<bool>("limit");
+    QTest::addColumn<int>("venue");
+    QTest::newRow("double, limit") << "double" << true << true << int(VenueClub);
+    QTest::newRow("double, no limit") << "double" << true << false << int(VenueClub);
+    QTest::newRow("roll, no limit") << "roll" << true << false << int(VenueClub);
+    QTest::newRow("roll, limit") << "roll" << true << true << int(VenueClub);
+    QTest::newRow("no kicks, limit") << "none" << true << true << int(VenueClub);
+    QTest::newRow("no kicks, no limit") << "none" << true << false << int(VenueClub);
+    QTest::newRow("break before the drop") << "break" << true << false << int(VenueClub);
+    QTest::newRow("no limit, but not in a club") << "double" << true << false << int(VenueEvent);
+    QTest::newRow("strobe switched off") << "double" << false << false << int(VenueClub);
+}
+
+void MusicMode_Test::riserStrobe()
+{
+    QFETCH(QString, kicks);
+    QFETCH(bool, strobe);
+    QFETCH(bool, limit);
+    QFETCH(int, venue);
+    MusicModeEngine engine;
+    setupRig(engine);
+    DirectorSettings ds = engine.settings();
+    ds.venue = venue;
+    ds.allowStrobe = strobe;
+    ds.riserFlashLimit = limit;
+    ds.maxStrobeSec = 3.5;
+    engine.setSettings(ds);
+
+    // kicks of the riser: quarters, eighths in the last eight beats, with
+    // "roll" sixteenths in the last four
+    QJsonArray array;
+    QVector<double> times;
+    const double stop = kicks == "break" ? kBuildEnd - 2.4 * kBeatSec : kBuildEnd - 0.01;
+    for (double left = std::round((kBuildEnd - kIntroEnd) / kBeatSec); kicks != "none" && kBuildEnd - left * kBeatSec < stop;)
+    {
+        times << kBuildEnd - left * kBeatSec;
+        left -= left > 8.01 ? 1.0 : (kicks == "roll" && left < 4.01 ? 0.25 : 0.5);
+    }
+    for (double t : times)
+        array << t;
+    QJsonObject message = analysisMessage();
+    message.insert("onsets", QJsonObject{ { "kick", array } });
+
+    SourceRegistry reg;
+    QString error;
+    QVERIFY(reg.ingest(hello("dj"), QString(), 0, &error));
+    QVERIFY2(reg.ingest(message, "dj", 0, &error), qPrintable(error));
+    QVector<double> hits;
+    double middle = 0, before = 0, dropPeak = 0;
+    int nMiddle = 0, nBefore = 0, animated = 0;
+    const double frame = 0.02;
+    for (double pos = kIntroEnd - 2.0; pos < kBuildEnd + 0.4; pos += frame)
+    {
+        step(engine, reg, m_doc, qint64(pos * 1000.0), "sha1:test", pos);
+        for (const Accent &a : engine.plan().accents)
+            if (a.name == "RISER_KICK")
+                hits << pos;
+        if (pos > kBuildEnd)
+            dropPeak = qMax(dropPeak, brightest(engine));
+        if (engine.state().section != SecBuild || engine.plan().look != LookBuild)
+            continue;
+        QVERIFY(engine.plan().roles[RoleStrobe].strobeHz <= 0.0);   // no strobe apart from the kicks
+        const double level = engine.plan().roles[RoleWash].intensity;
+        const double left = kBuildEnd - pos;
+        animated += engine.plan().lampAnim.type != AnimNone ? 1 : 0;
+        if (left > 5.0 && left < 8.0) { middle += level; nMiddle++; }
+        if (left > 1.0 && left < 2.0) { before += level; nBefore++; }
+    }
+    QVERIFY(nMiddle > 0 && nBefore > 0 && animated > 0);
+    QVERIFY2(dropPeak > 0.85, qPrintable(QString::number(dropPeak)));    // the drop gets its flash
+    if (strobe == false)
+    {
+        QVERIFY(hits.isEmpty());
+        return;
+    }
+    // a light dip, not a black hole
+    const double dip = (before / nBefore) / (middle / nMiddle);
+    QVERIFY2(dip > 0.6 && dip < 0.9, qPrintable(QString::number(dip)));
+
+    // how many flashes within any second
+    auto most = [&hits](double from, double to)
+    {
+        int max = 0;
+        for (int i = 0; i < hits.size(); i++)
+        {
+            int n = 0;
+            for (int k = i; k < hits.size() && hits.at(k) - hits.at(i) < 1.0; k++)
+                n++;
+            if (hits.at(i) >= from && hits.at(i) < to)
+                max = qMax(max, n);
+        }
+        return max;
+    };
+    const bool free = limit == false && venue == VenueClub;
+    const QString text = QString("%1 flashes, at most %2 per second").arg(hits.size()).arg(most(0, 1e9));
+    QVERIFY2(hits.size() >= 6, qPrintable(text));
+    QVERIFY2(most(0, 1e9) <= (free ? 10 : 3), qPrintable(text));
+    // the last beat stays dark, and the strobe gets faster
+    const double early = (hits.at(hits.size() / 3) - hits.first()) / (hits.size() / 3);
+    const double late = (hits.last() - hits.at(hits.size() * 2 / 3)) / (hits.size() - 1 - hits.size() * 2 / 3);
+    QVERIFY2(late < early - 0.01, qPrintable(QString("%1 s, then %2 s").arg(early).arg(late)));
+    QVERIFY(hits.last() < kBuildEnd - kBeatSec);
+    if (free == false)
+    {
+        // all of the limit is used
+        QVERIFY2(late < 0.42, qPrintable(QString::number(late)));
+        return;
+    }
+    QVERIFY2(most(0, 1e9) >= (kicks == "roll" ? 7 : 4), qPrintable(text));
+    if (kicks == "none")
+        return;
+    // every flash has its kick, and in the last bars every kick has its flash
+    for (double hit : hits)
+    {
+        double nearest = 9;
+        for (double t : times)
+            nearest = qMin(nearest, qAbs(hit - t));
+        QVERIFY2(nearest <= frame + 0.02, qPrintable(QString("%1 s before the drop").arg(kBuildEnd - hit)));
+    }
+    int expected = 0, found = 0;
+    for (double t : times)
+        expected += t > kBuildEnd - 3.0 && t < kBuildEnd - 1.15 * kBeatSec ? 1 : 0;
+    for (double hit : hits)
+        found += hit > kBuildEnd - 3.0 - 0.005 ? 1 : 0;
+    QVERIFY2(qAbs(found - expected) <= 1, qPrintable(QString("%1 flashes for %2 kicks").arg(found).arg(expected)));
 }
 
 void MusicMode_Test::plannedDropHit()
@@ -574,14 +1640,17 @@ void MusicMode_Test::blackoutKeepsAmbientFloor()
     MusicModeEngine engine;
     setupRig(engine);
     SourceRegistry reg;
+    QString error;
+    QVERIFY(reg.ingest(hello("dj"), QString(), 0, &error));
+    QVERIFY2(reg.ingest(analysisMessage(), "dj", 0, &error), qPrintable(error));
+    const double start = kBuildEnd + 4.0;
     for (qint64 t = 0; t < 1000; t += 33)
-        step(engine, reg, m_doc, t, QString(), 0.0);
+        step(engine, reg, m_doc, t, "sha1:test", start + t / 1000.0);
     QVERIFY(engine.control("blackout", true));
     for (qint64 t = 1000; t < 1500; t += 33)
-        step(engine, reg, m_doc, t, QString(), 0.0);
+        step(engine, reg, m_doc, t, "sha1:test", start + t / 1000.0);
     QVERIFY(engine.director().blackout());
 
-    int lit = 0;
     for (const FixtureOutput &fo : engine.renderer().outputs())
     {
         const RigFixture *rf = NULL;
@@ -593,7 +1662,6 @@ void MusicMode_Test::blackoutKeepsAmbientFloor()
             continue;
         if (fo.intensity > 0.0)
         {
-            lit++;
             const bool floorRole = rf->role == RoleAmbient
                     || (engine.rig().hasRole(RoleAmbient) == false && rf->role == RoleWash);
             QVERIFY2(floorRole, qPrintable(QString("fixture %1 lit in blackout").arg(rf->name)));
@@ -608,7 +1676,7 @@ void MusicMode_Test::blackoutKeepsAmbientFloor()
     engine.setSettings(ds);
     QVERIFY(engine.control("blackout", true));
     for (qint64 t = 1500; t < 1700; t += 33)
-        step(engine, reg, m_doc, t, QString(), 0.0);
+        step(engine, reg, m_doc, t, "sha1:test", start + t / 1000.0);
     for (const FixtureOutput &fo : engine.renderer().outputs())
     {
         bool atmos = false;
