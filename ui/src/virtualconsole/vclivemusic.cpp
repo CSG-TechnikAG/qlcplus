@@ -7,6 +7,7 @@
 
 #include <QApplication>
 #include <QDateTime>
+#include <QGridLayout>
 #include <QHBoxLayout>
 #include <QJsonObject>
 #include <QJsonValue>
@@ -290,6 +291,9 @@ VCLiveMusic::VCLiveMusic(QWidget *parent, Doc *doc)
     , m_headBar(NULL)
     , m_headSpeedSlider(NULL)
     , m_headSpeedLabel(NULL)
+    , m_controlBank(NULL)
+    , m_allAutoButton(NULL)
+    , m_controlColumns(0)
     , m_playlistButton(NULL)
 {
     setObjectName(VCLiveMusic::staticMetaObject.className());
@@ -469,6 +473,7 @@ VCLiveMusic::VCLiveMusic(QWidget *parent, Doc *doc)
     m_presetContainer->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
     m_presetLayout = new FlowLayout(m_presetContainer, 2, 2, 2);
     buildOperatorBar();
+    buildControlBank();
     // a playlist started from its first song starts the show from scratch:
     // same playlist, same show
     connect(MusicPlaylistPlayer::instance(), &MusicPlaylistPlayer::restartedFromTop, this, [this]()
@@ -477,6 +482,7 @@ VCLiveMusic::VCLiveMusic(QWidget *parent, Doc *doc)
             m_concept->reset();
     });
     mainLayout->addWidget(m_operatorBar);
+    mainLayout->addWidget(m_controlBank);
     mainLayout->addWidget(m_headBar);
     mainLayout->addWidget(m_presetContainer);
 
@@ -611,6 +617,8 @@ void VCLiveMusic::enableWidgetUI(bool enable)
         m_operatorBar->setEnabled(enable);
     if (m_headBar != NULL)
         m_headBar->setEnabled(enable);
+    if (m_controlBank != NULL)
+        m_controlBank->setEnabled(enable);
     if (enable == false && m_concept != NULL && m_concept->director().headTest())
         conceptControl(QStringLiteral("head_test"), false);
     updatePlaybackControls();
@@ -1750,6 +1758,7 @@ void VCLiveMusic::applyConceptPreset()
         ds.expertFlashHz = cs.expertFlashHz;
         ds.riserFlashLimit = cs.riserFlashLimit;
         ds.atmosphereAvailable = cs.atmosphere;
+        ds.allowFog = preset->m_settings.allowSmoke;
         ds.fogEnabled = cs.fogEnabled && preset->m_settings.allowSmoke;
         ds.variety = cs.variety;
         ds.allowStrobe = preset->m_settings.allowStrobe;
@@ -1757,6 +1766,8 @@ void VCLiveMusic::applyConceptPreset()
         ds.fullBlackout = cs.fullBlackout;
         ds.energyBias = cs.energyBias;
         ds.headSpeed = cs.headSpeed;
+        for (int c = 0; c < MusicMode::CtlCount; c++)
+            ds.controls[c] = cs.controls[c];
         ds.paletteLock = cs.paletteLock;
         ds.excitement = qBound(0.0, preset->m_settings.energy / 100.0, 1.0);
         ds.grandMaster = qBound(0.0, preset->m_settings.intensityLimit / 100.0, 1.0);
@@ -1768,6 +1779,7 @@ void VCLiveMusic::applyConceptPreset()
     m_conceptLayoutDirty = true;
     updateLocalAudio();
     updateOperatorBar();
+    fitControlBank(true);
 }
 
 void VCLiveMusic::refreshConceptLayout()
@@ -1977,6 +1989,7 @@ void VCLiveMusic::updateConceptUI()
     if (now - m_lastUIUpdate < 90 && m_lastUIUpdate != 0)
         return;
     m_lastUIUpdate = now;
+    updateControlBank();
 
     Theme *theme = Theme::instance();
     MusicDataServer *hub = MusicDataServer::instance();
@@ -2049,9 +2062,8 @@ void VCLiveMusic::updateConceptUI()
 void VCLiveMusic::buildOperatorBar()
 {
     m_operatorBar = new QWidget(this);
-    QHBoxLayout *layout = new QHBoxLayout(m_operatorBar);
-    layout->setContentsMargins(0, 0, 0, 0);
-    layout->setSpacing(2);
+    // a second line when the widget is narrow, never cut off texts
+    FlowLayout *layout = new FlowLayout(m_operatorBar, 0, 2, 2);
 
     struct Def
     {
@@ -2115,7 +2127,26 @@ void VCLiveMusic::buildOperatorBar()
         layout->addWidget(b);
         m_operatorButtons.insert(action, b);
     }
-    layout->addStretch(1);
+    QToolButton *tune = new QToolButton(m_operatorBar);
+    tune->setObjectName("showControlsButton");
+    tune->setText(tr("SLIDERS"));
+    tune->setToolTip(tr("Show or hide the live sliders"));
+    tune->setFont(f);
+    tune->setFixedHeight(20);
+    tune->setCheckable(true);
+    tune->setFocusPolicy(Qt::TabFocus);
+    layout->addWidget(tune);
+    m_operatorButtons.insert(QStringLiteral("show_controls"), tune);
+    connect(tune, &QToolButton::toggled, this, [this](bool on)
+    {
+        VCLiveMusicPreset *preset = currentPreset();
+        if (m_syncingControls || preset == NULL)
+            return;
+        preset->m_concept.showControls = on;
+        m_doc->setModified();
+        fitControlBank(true, true);
+        updateControlBank();
+    });
     m_operatorBar->setVisible(false);
     m_operatorBar->setEnabled(false);
 
@@ -2179,6 +2210,242 @@ void VCLiveMusic::buildOperatorBar()
     m_headBar->setEnabled(false);
 }
 
+void VCLiveMusic::buildControlBank()
+{
+    struct Def
+    {
+        const char *label;
+        const char *tip;
+    };
+    const Def defs[MusicMode::CtlCount] = {
+        { QT_TR_NOOP("PATTERNS"), QT_TR_NOOP("Pattern variance: how often the animations change and how many different ones take part") },
+        { QT_TR_NOOP("COLOURS"), QT_TR_NOOP("Colour variance: left one colour family, middle own colours for every part of the song, right colours that keep changing") },
+        { QT_TR_NOOP("ENERGY"), QT_TR_NOOP("Power of the show. The song still moves around the value you set") },
+        { QT_TR_NOOP("FLASHES"), QT_TR_NOOP("Flash limit: most flashes per second. More than 3 only with expert flash rates in the properties") },
+        { QT_TR_NOOP("PULSE"), QT_TR_NOOP("How deep the lamps pulse with the beat") },
+        { QT_TR_NOOP("DARKNESS"), QT_TR_NOOP("How many lamps rest and how dark they get. Something always stays lit") },
+        { QT_TR_NOOP("SPEED"), QT_TR_NOOP("Always in time with the song: half time (changes every 2 beats), normal (every beat) or double time (every half beat)") },
+        { QT_TR_NOOP("LED BARS"), QT_TR_NOOP("From calm, wide pictures to wild ones on the LED bars") },
+    };
+    QFont f = font();
+    f.setPixelSize(9);
+    f.setBold(true);
+    m_controlBank = new QWidget(this);
+    m_controlBank->setObjectName("controlBank");
+    for (int c = 0; c < MusicMode::CtlCount; c++)
+    {
+        const QString name = MusicMode::liveControlName(c);
+        ControlRow r;
+        r.label = new QLabel(tr(defs[c].label), m_controlBank);
+        r.label->setFont(f);
+        r.slider = new QSlider(Qt::Horizontal, m_controlBank);
+        r.slider->setObjectName(name);
+        r.slider->setRange(0, c == MusicMode::CtlFlashLimit ? 3 : 100);
+        r.slider->setPageStep(c == MusicMode::CtlFlashLimit ? 1 : 10);
+        r.slider->setFocusPolicy(Qt::TabFocus);
+        r.slider->setMinimumWidth(40);
+        r.value = new QLabel(m_controlBank);
+        r.value->setFont(f);
+        r.value->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+        r.value->setFixedWidth(QFontMetrics(f).horizontalAdvance(tr("DOUBLE")) + 4);
+        r.autoButton = new QToolButton(m_controlBank);
+        r.autoButton->setObjectName(name + "Auto");
+        r.autoButton->setText(tr("AUTO"));
+        r.autoButton->setToolTip(tr("Lit: the software moves this slider. Move the slider to take over, press to give it back"));
+        r.autoButton->setFont(f);
+        r.autoButton->setFixedHeight(18);
+        r.autoButton->setCheckable(true);
+        r.autoButton->setFocusPolicy(Qt::TabFocus);
+        for (QWidget *w : { static_cast<QWidget *>(r.label), static_cast<QWidget *>(r.slider) })
+            w->setToolTip(tr(defs[c].tip));
+        m_controlRows << r;
+
+        connect(r.slider, &QSlider::valueChanged, this, [this, c, name](int value)
+        {
+            if (m_syncingControls)
+                return;
+            m_concept->control(name, c == MusicMode::CtlFlashLimit ? double(value) : value / 100.0);
+            updateControlBank();
+        });
+        connect(r.autoButton, &QToolButton::clicked, this, [this, c, name](bool on)
+        {
+            // taking over keeps the value the slider shows now
+            m_concept->control(name, on ? QJsonValue(QStringLiteral("auto")) : QJsonValue(m_concept->director().control(c)));
+            updateControlBank();
+        });
+    }
+    QToolButton *all = new QToolButton(m_controlBank);
+    all->setObjectName("allAutoButton");
+    all->setText(tr("ALL AUTO"));
+    all->setToolTip(tr("Give all sliders back to the software"));
+    all->setFont(f);
+    all->setFixedHeight(18);
+    all->setFocusPolicy(Qt::TabFocus);
+    m_allAutoButton = all;
+    arrangeControlBank(2);
+    connect(all, &QToolButton::clicked, this, [this]()
+    {
+        m_concept->control(QStringLiteral("controls_auto"), true);
+        updateControlBank();
+    });
+    m_controlBank->setVisible(false);
+    m_controlBank->setEnabled(false);
+}
+
+void VCLiveMusic::arrangeControlBank(int columns)
+{
+    if (columns == m_controlColumns)
+        return;
+    m_controlColumns = columns;
+    delete m_controlBank->layout();
+    QGridLayout *grid = new QGridLayout(m_controlBank);
+    grid->setContentsMargins(0, 0, 0, 0);
+    grid->setHorizontalSpacing(4);
+    grid->setVerticalSpacing(1);
+    const int rows = (m_controlRows.size() + columns - 1) / columns;
+    for (int c = 0; c < m_controlRows.size(); c++)
+    {
+        const ControlRow &r = m_controlRows.at(c);
+        const int row = c % rows, column = c / rows * 5;
+        grid->addWidget(r.label, row, column);
+        grid->addWidget(r.slider, row, column + 1);
+        grid->addWidget(r.value, row, column + 2);
+        grid->addWidget(r.autoButton, row, column + 3);
+        grid->setColumnStretch(column + 1, 1);
+        if (column > 0)
+            grid->setColumnMinimumWidth(column - 1, 4);
+    }
+    grid->addWidget(m_allAutoButton, rows, 0, 1, 5 * columns - 1, Qt::AlignRight);
+}
+
+void VCLiveMusic::fitControlBank(bool grow, bool force)
+{
+    if (m_controlBank == NULL || layout() == NULL)
+        return;
+    const VCLiveMusicPreset *preset = currentPreset();
+    bool show = conceptMode() && preset != NULL && preset->m_concept.showControls;
+    if (show)
+    {
+        arrangeControlBank(width() < 370 ? 1 : 2);
+        m_controlBank->layout()->activate();
+        // what everything needs together with the sliders
+        const QMargins margins = layout()->contentsMargins();
+        const int inside = width() - margins.left() - margins.right();
+        int need = margins.top() + margins.bottom(), parts = 0;
+        for (int i = 0; i < layout()->count(); i++)
+        {
+            QLayoutItem *item = layout()->itemAt(i);
+            QWidget *w = item->widget();
+            int h = item->minimumSize().height();
+            if (w == m_controlBank)
+                h = m_controlBank->layout()->minimumSize().height();
+            else if (w == m_presetContainer)
+                h = m_presetLayout->heightForWidth(inside);
+            else if (w != NULL && w->isVisibleTo(this) == false)
+                continue;
+            else if (w == m_operatorBar)
+                h = w->layout()->heightForWidth(inside);
+            else if (w != NULL)
+                h = qMax(w->minimumHeight(), w->minimumSizeHint().height());
+            else if (item->spacerItem() != NULL)
+                h = 0;
+            need += h;
+            parts++;
+        }
+        need += qMax(0, parts - 1) * qMax(0, layout()->spacing());
+        const int raster = 5;       // resize() rounds down to the raster of the console
+        need += (raster - need % raster) % raster;
+        if (height() < need && grow)
+        {
+            const QRect wanted(x(), y(), width(), need);
+            bool room = parentWidget() == NULL || wanted.bottom() < parentWidget()->height();
+            if (parentWidget() != NULL)
+            {
+                for (const QObject *child : parentWidget()->children())
+                {
+                    const VCWidget *other = qobject_cast<const VCWidget *>(child);
+                    if (other != NULL && other != this && other->isHidden() == false
+                            && wanted.intersects(other->geometry()) && geometry().intersects(other->geometry()) == false)
+                        room = false;
+                }
+            }
+            if (room || force)
+            {
+                resize(QSize(width(), need));
+                if (force)
+                    raise();
+            }
+        }
+        show = height() >= need;
+    }
+    m_controlBank->setVisible(show);
+    QToolButton *button = m_operatorButtons.value(QStringLiteral("show_controls"));
+    if (button != NULL && button->isChecked() != show)
+    {
+        const bool syncing = m_syncingControls;
+        m_syncingControls = true;
+        button->setChecked(show);
+        m_syncingControls = syncing;
+    }
+}
+
+void VCLiveMusic::resizeEvent(QResizeEvent *e)
+{
+    VCWidget::resizeEvent(e);
+    fitControlBank(false);
+}
+
+void VCLiveMusic::updateControlBank()
+{
+    VCLiveMusicPreset *preset = currentPreset();
+    if (m_controlBank == NULL || preset == NULL || conceptMode() == false)
+        return;
+    const MusicMode::ShowDirector &d = m_concept->director();
+    const bool syncing = m_syncingControls;
+    m_syncingControls = true;
+    const QColor own = Theme::instance()->accent(), dim = Theme::instance()->color(Theme::TextDim);
+    for (int c = 0; c < m_controlRows.size(); c++)
+    {
+        const ControlRow &r = m_controlRows.at(c);
+        const bool manual = d.controlManual(c);
+        // what the operator sets stays, wherever it was set: here or through the API
+        double &stored = preset->m_concept.controls[c];
+        const double wanted = manual ? m_concept->settings().controls[c] : -1.0;
+        if (qAbs(stored - wanted) > 0.004)
+        {
+            stored = wanted;
+            m_doc->setModified();
+        }
+        const double value = d.control(c);
+        QString text;
+        if (c == MusicMode::CtlFlashLimit)
+        {
+            r.slider->setMaximum(qMax(1, qRound(d.controlMax(c))));
+            r.slider->setValue(qRound(value));
+            text = tr("%1/s").arg(qRound(value));
+        }
+        else
+        {
+            const int target = qRound(100.0 * value), now = r.slider->value();
+            // it glides to a new value like a motor fader
+            const int step = qRound((target - now) * 0.35);
+            if (r.slider->isSliderDown() == false)
+                r.slider->setValue(manual || qAbs(target - now) <= 2 || step == 0 ? target : now + step);
+            const double beats = MusicMode::speedStep(value);
+            text = c == MusicMode::CtlSpeed ? (beats > 1.0 ? tr("HALF") : (beats < 1.0 ? tr("DOUBLE") : tr("NORMAL")))
+                                            : QString("%1%").arg(target);
+        }
+        if (r.value->text() != text)
+            r.value->setText(text);
+        if (r.autoButton->isChecked() == manual)
+            r.autoButton->setChecked(manual == false);
+        const QString style = QString("color: %1;").arg((manual ? own : dim).name());
+        if (r.value->styleSheet() != style)
+            r.value->setStyleSheet(style);
+    }
+    m_syncingControls = syncing;
+}
+
 void VCLiveMusic::updateOperatorBar()
 {
     if (m_operatorBar == NULL)
@@ -2197,6 +2464,7 @@ void VCLiveMusic::updateOperatorBar()
     sync("dj_spot", d.djSpot());
     sync("safe_mode", d.safeMode());
     sync("head_test", d.headTest());
+    updateControlBank();
     if (m_headBar != NULL)
     {
         const VCLiveMusicPreset *preset = currentPreset();

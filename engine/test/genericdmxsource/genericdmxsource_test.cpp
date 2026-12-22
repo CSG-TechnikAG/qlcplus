@@ -25,6 +25,7 @@
 #include "genericdmxsource.h"
 #include "doc.h"
 #include "fixture.h"
+#include "genericfader.h"
 #undef private
 #undef protected
 
@@ -79,6 +80,39 @@ void GenericDMXSource_Test::unsetAll()
     src.unsetAll();
     src.writeDMX(nullptr, m_doc->inputOutputMap()->universes());
     QCOMPARE(src.channelsCount(), quint32(0));
+}
+
+void GenericDMXSource_Test::unsetReleasesChannel()
+{
+    // a released channel belongs to the others again: nothing may go on sending the old value
+    Fixture *fxi = new Fixture(m_doc);
+    fxi->setChannels(2);
+    fxi->setAddress(10);
+    m_doc->addFixture(fxi);
+    const QList<Universe *> universes = m_doc->inputOutputMap()->universes();
+    GenericDMXSource src(m_doc);
+    src.setOutputEnabled(true);
+    src.set(fxi->id(), 0, 100);
+    src.set(fxi->id(), 1, 50);
+    src.writeDMX(nullptr, universes);
+    QCOMPARE(src.m_fadersMap.size(), 1);
+    QCOMPARE(src.m_fadersMap.first()->channelsCount(), 2);
+
+    src.unset(fxi->id(), 0);
+    src.writeDMX(nullptr, universes);
+    QCOMPARE(src.m_fadersMap.first()->channelsCount(), 1);
+
+    // taken back before the next tick: it stays
+    src.unset(fxi->id(), 1);
+    src.set(fxi->id(), 1, 60);
+    src.writeDMX(nullptr, universes);
+    QCOMPARE(src.m_fadersMap.first()->channelsCount(), 1);
+
+    // released while the output pauses: no old value when it goes on
+    src.setOutputEnabled(false);
+    src.unset(fxi->id(), 1);
+    src.writeDMX(nullptr, universes);
+    QCOMPARE(src.m_fadersMap.first()->channelsCount(), 0);
 }
 
 QTEST_MAIN(GenericDMXSource_Test)

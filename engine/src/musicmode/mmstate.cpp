@@ -377,6 +377,25 @@ const MusicalState &StateBuilder::update(const SourceRegistry &registry, qint64 
     else
         computeSectionInferred();
 
+    for (int l = 0; l < PatLayerCount; l++)
+    {
+        PatternRef ref;
+        const PatternSpan *span = master != NULL && master->hasAnalysis
+                ? master->analysis.patternAt(l, master->position, &ref.index) : NULL;
+        if (span != NULL)
+        {
+            const BeatGrid &grid = master->analysis.grid;
+            ref.id = span->id;
+            ref.variant = span->variant;
+            if (s.patterns[l].index == ref.index && s.trackChanged == false)
+                ref.startBeat = s.patterns[l].startBeat;
+            else
+                ref.startBeat = grid.valid ? grid.beatAt(span->start)
+                                           : s.beat - (master->position - span->start) / qMax(0.1, s.beatSec);
+        }
+        s.patterns[l] = ref;
+    }
+
     // phrase grid
     {
         const int bpb = qMax(1, s.beatsPerBar);

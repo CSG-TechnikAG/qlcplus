@@ -52,6 +52,7 @@ void GenericDMXSource::set(quint32 fxi, quint32 ch, uchar value)
 {
     QMutexLocker locker(&m_mutex);
     m_values[QPair<quint32,quint32>(fxi, ch)] = value;
+    m_released.remove(QPair<quint32,quint32>(fxi, ch));
     m_changed = true;
 }
 
@@ -59,6 +60,7 @@ void GenericDMXSource::unset(quint32 fxi, quint32 ch)
 {
     QMutexLocker locker(&m_mutex);
     m_values.remove(QPair<quint32,quint32>(fxi, ch));
+    m_released.insert(QPair<quint32,quint32>(fxi, ch));
     m_changed = true;
 }
 
@@ -106,6 +108,19 @@ void GenericDMXSource::writeDMX(MasterTimer* timer, QList<Universe *> ua)
     Q_UNUSED(timer);
 
     QMutexLocker locker(&m_mutex);
+
+    // the fader would go on sending the last value of a channel that was unset
+    for (const QPair<quint32,quint32> &key : m_released)
+    {
+        const FadeChannel fc(m_doc, key.first, key.second);
+        for (const QSharedPointer<GenericFader> &fader : m_fadersMap)
+        {
+            if (fader.isNull() == false && (m_fadersMap.size() == 1 || m_doc->fixture(key.first) == NULL
+                                            || fader == m_fadersMap.value(fc.universe())))
+                fader->remove(&fc);
+        }
+    }
+    m_released.clear();
 
     if (m_outputEnabled && m_changed)
     {

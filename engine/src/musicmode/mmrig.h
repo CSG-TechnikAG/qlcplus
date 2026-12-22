@@ -17,6 +17,7 @@
 #ifndef MMRIG_H
 #define MMRIG_H
 
+#include <algorithm>
 #include <QHash>
 #include <QList>
 #include <QMap>
@@ -174,6 +175,14 @@ struct RigHead
 struct RigFixture
 {
     RigFixture();
+
+    /** False for the channels the user keeps away from the show. */
+    bool mayUse(quint32 channel) const
+    { return config.allChannels || config.allowedChannels.contains(channel); }
+    bool mayUseAny(const QList<quint32> &channels) const
+    { return std::any_of(channels.begin(), channels.end(), [this](quint32 ch) { return mayUse(ch); }); }
+    /** A head whose position belongs to the show. */
+    bool steered() const { return pan.isEmpty() == false && (mayUseAny(pan) || mayUseAny(tilt)); }
 
     quint32 id;
     Fixture *fixture;

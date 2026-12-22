@@ -44,6 +44,7 @@ add_library(${module_name} SHARED
     musicmode/mmrig.cpp musicmode/mmrig.h
     musicmode/mmprofiles.cpp musicmode/mmprofiles.h
     musicmode/mmdirector.cpp musicmode/mmdirector.h
+    musicmode/mmcontrols.cpp musicmode/mmcontrols.h
     musicmode/mmrender.cpp musicmode/mmrender.h
     musicmode/mmpaths.cpp musicmode/mmpaths.h
     musicmode/mmanim.cpp musicmode/mmanim.h

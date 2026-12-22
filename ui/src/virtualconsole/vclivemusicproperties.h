@@ -12,7 +12,9 @@
 
 #include <QColor>
 #include <QDialog>
+#include <QHash>
 #include <QList>
+#include <QPair>
 
 #include "vclivemusicpreset.h"
 
@@ -59,6 +61,7 @@ private slots:
     void slotSecondaryClearClicked();
     void slotFixtureItemChanged(QTreeWidgetItem *item, int column);
     void slotFixtureSelectionChanged();
+    void slotGroupItemChanged(QTreeWidgetItem *item, int column);
     void slotFixtureControlsChanged();
     void slotSelectShowChannels();
     void slotSelectAllChannels();
@@ -74,13 +77,33 @@ private:
     void fillFixtureTree();
     void saveFixtureTree();
     void updateFixtureControls();
+    /** Whole stage by function, channel groups and fixture groups of the project. */
+    void fillGroupTree();
+    /** Ticks of the groups follow the ticks of the channels. */
+    void updateGroupTree();
+    /** The fixture an item of the tree belongs to. */
+    static QTreeWidgetItem *fixtureItemOf(QTreeWidgetItem *item);
+    static QList<QTreeWidgetItem *> channelItems(QTreeWidgetItem *fixtureItem);
+    /** The channels a line of the group tree stands for. */
+    QList<QTreeWidgetItem *> groupMembers(const QTreeWidgetItem *group) const;
+    void setChannels(QTreeWidgetItem *fixtureItem, const QSet<quint32> &channels);
     LiveMusic::FixtureConfig *selectedFixtureConfig();
     quint8 nextPresetId() const;
     VCLiveMusicPreset *currentPreset() const;
     VCLiveMusicPreset *defaultPreset();
     static QString channelRole(const LiveMusic::ChannelInfo &info);
     void updateColorButtons();
-    QWidget *buildConceptTab();
+    /** A scrolling tab page: nothing gets squeezed when the window is small. */
+    QWidget *addPage(const QString &title);
+    void buildPresetList(QWidget *parent);
+    void buildShowPage();
+    void buildEffectsPage();
+    void buildFixturePage();
+    void buildRoomPage();
+    void buildMusicPage();
+    void buildInputPage();
+    /** Show or hide a whole row (field and label) of a form. */
+    static void showRow(QWidget *field, bool visible);
     void loadConcept(const VCLiveMusicPreset *preset);
     void saveConcept(VCLiveMusicPreset *preset);
 
@@ -92,6 +115,13 @@ private:
     bool m_updating;
 
     QListWidget *m_presetList;
+    QList<QWidget *> m_presetWidgets;   //!< pages and fields that need a preset
+    QWidget *m_conceptBox;              //!< settings of the Music Mode engine
+    QWidget *m_classicBox;              //!< settings of the Classic engine
+    QWidget *m_roomPage;
+    QLabel *m_roomNote;
+    QWidget *m_flashRow;
+    QCheckBox *m_showControlsCheck;
     QLineEdit *m_nameEdit;
     QTabWidget *m_tabs;
     QComboBox *m_styleCombo;
@@ -115,6 +145,10 @@ private:
     QPushButton *m_secondaryButton;
 
     QTreeWidget *m_fixtureTree;
+    QTreeWidget *m_groupTree;
+    bool m_savePending;
+    /** Channels a function was locked for, to give back exactly these. */
+    QHash<int, QSet<QPair<quint32, quint32> > > m_lockedByFunction;
     QSpinBox *m_fixtureIntensity;
     QSpinBox *m_fixtureMovement;
     QCheckBox *m_invertPan;

@@ -1590,6 +1590,17 @@ void Rig::build(Doc *doc, const QList<RigFixtureConfig> &configs,
 
         classifyChannels(rf);
         applyModelPolicy(rf);
+        // a dimmer the user keeps for himself: the colours carry the rhythm instead
+        if (rf.hasMasterDimmer && rf.mayUseAny(rf.dimmer.isEmpty() ? rf.dimmerFine : rf.dimmer) == false)
+        {
+            rf.hasMasterDimmer = false;
+            rf.noDimmerChannel = true;
+        }
+        for (RigHead &head : rf.heads)
+        {
+            if (head.hasDimmer && rf.mayUseAny(head.dimmer.isEmpty() ? head.dimmerFine : head.dimmer) == false)
+                head.hasDimmer = false;
+        }
 
         rf.fixtureClass = cfg.fixtureClass >= 0 ? cfg.fixtureClass : autoClass(fx, rf);
         if (rf.fixtureClass == ClassTungsten)

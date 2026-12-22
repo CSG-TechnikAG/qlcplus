@@ -181,7 +181,7 @@ int presetZoomValue(const QLCChannel *ch, double zoom)
 
 void put(DmxFrame &frame, const RigFixture &rf, quint32 ch, int value)
 {
-    if (rf.config.allChannels == false && rf.config.allowedChannels.contains(ch) == false)
+    if (rf.mayUse(ch) == false)
         return;
     frame[qMakePair(rf.id, ch)] = uchar(qBound(0, value, 255));
 }
@@ -602,7 +602,7 @@ double Renderer::spatialMask(const ShowPlan &p, int role, const Emitter &e, cons
     return floor + (1.0 - floor) * m;
 }
 
-void Renderer::applyPixelShow(const ShowPlan &p, const RoleCard &c, const Emitter &e, EmitterOut &out, double &I) const
+void Renderer::applyPixelShow(const ShowPlan &p, const RoleCard &c, const Emitter &e, EmitterOut &out) const
 {
     PixelPlace place(e.fx, e.cells);
     place.y = e.fy;
@@ -628,8 +628,8 @@ void Renderer::applyPixelShow(const ShowPlan &p, const RoleCard &c, const Emitte
         else
             o.color = LightColor::mix(b, p.palette.slot(card.slotC, p.rainbowStep), light.colour - 1.0);
         o.color.sat = clamp01(o.color.sat * c.satMul * (1.0 - 0.5 * p.underwater));
-        if (light.white > 0.01)
-            o.color = LightColor::mix(o.color, LightColor::white(6500), light.white);
+        if (light.white * p.pixelWhite > 0.01)
+            o.color = LightColor::mix(o.color, LightColor::white(6500), light.white * p.pixelWhite);
         return o;
     };
     EmitterOut now = picture(p.pixelShow);
@@ -639,7 +639,7 @@ void Renderer::applyPixelShow(const ShowPlan &p, const RoleCard &c, const Emitte
         now.intensity = lerp(before.intensity, now.intensity, p.pixelBlend);
         now.color = LightColor::mix(before.color, now.color, p.pixelBlend);
     }
-    I *= now.intensity;
+    out.picture = now.intensity;
     out.color = now.color;
 }
 
@@ -663,8 +663,9 @@ Renderer::EmitterOut Renderer::baseEmitter(const ShowPlan &p, const RoleCard &c,
     }
     if (c.pulseDepth > 0 && c.pulseOn >= 0 && p.beatCoupled)
     {
-        const double env = pulseEnvelope(p, c, e, head, s, rig);
-        I *= 1.0 - (row ? 0.35 : 1.0) * c.pulseDepth * (1.0 - env);
+        // a deep pulse needs some body, or the lamps are dark most of the time
+        const double env = std::pow(pulseEnvelope(p, c, e, head, s, rig), lerp(1.0, 0.55, c.pulseDepth));
+        I *= 1.0 - (row ? p.rowPulse : 1.0) * c.pulseDepth * (1.0 - env);
     }
     if (c.snareBoost > 0 && p.beatCoupled && m_snares.isEmpty() == false)
     {
@@ -682,7 +683,7 @@ Renderer::EmitterOut Renderer::baseEmitter(const ShowPlan &p, const RoleCard &c,
     if (c.pixel != PixStatic && row == false)
         I *= lerp(1.0, pixelValue(p, c, u, e.count, head, rf.id, s), c.pixelMix);
     if (row)
-        applyPixelShow(p, c, e, out, I);
+        applyPixelShow(p, c, e, out);
     if (c.sparkle > 0 && m_hats.isEmpty() == false && row == false)
     {
         const double since = s.beat - m_hats.last();
@@ -699,7 +700,7 @@ Renderer::EmitterOut Renderer::baseEmitter(const ShowPlan &p, const RoleCard &c,
                                    s.beat / qMax(0.0625, anim.stepBeats), p.reverse);
         if (anim.duotone)
         {
-            I *= 1.0 - kDuotoneCut * anim.depth * (1.0 - v);
+            I *= 1.0 - anim.cut * anim.depth * (1.0 - v);
             if (c.white == false && c.fixedColor == false)
             {
                 out.color = p.palette.slot(v > 0.4 ? anim.slotOn : anim.slotOff, p.rainbowStep);
@@ -1146,7 +1147,7 @@ void Renderer::fitMovement(ShowPlan &plan, const MusicalState &s, const Rig &rig
         const int samples = steps ? (onStage ? 12 : m.steps.size()) : 32;
         for (const RigFixture &rf : rig.fixtures())
         {
-            if (rf.isMover == false || rf.pan.isEmpty())
+            if (rf.isMover == false || rf.steered() == false)
                 continue;
             QList<double> way;
             double pan = -1, tilt = -1;
@@ -1385,13 +1386,17 @@ DmxFrame Renderer::render(const ShowPlan &directed, const MusicalState &s, const
 
         const int hc = qMax(1, rf.heads.size());
         QVector<EmitterOut> outs(hc);
+        const bool ledRow = rf.heads.isEmpty() == false && rf.heads.first().emitter.field >= 0;
+        const int group = rf.isMover ? GroupHeads : (ledRow ? GroupRows : GroupLamps);
+        if (ledRow && st.row.size() != hc)
+            st.row.resize(hc);
         double fixtureMax = 0, fixtureSum = 0;
         LightColor fixtureCol;
         for (int h = 0; h < hc; h++)
         {
             const Emitter &e = rf.heads.isEmpty() ? rf.emitter : rf.heads.at(h).emitter;
             EmitterOut o = baseEmitter(plan, plan.roles[headRole], rf, e, h, hc, s, rig);
-            o.intensity *= spatialMask(plan, headRole, e, rig);
+            o.intensity *= spatialMask(plan, headRole, e, rig) * plan.groupLevel[group];
             if (focus > 0.0 && role != RoleFocus)
             {
                 const EmitterOut f = baseEmitter(plan, plan.roles[RoleFocus], rf, e, h, hc, s, rig);
@@ -1404,9 +1409,22 @@ DmxFrame Renderer::render(const ShowPlan &directed, const MusicalState &s, const
                 const EmitterOut f = m_fromFrozen
                         ? (h < held.size() ? held.at(h) : EmitterOut())
                         : baseEmitter(m_from, m_from.roles[headRole], rf, e, h, hc, s, rig);
-                const double mask = m_fromFrozen ? 1.0 : spatialMask(m_from, headRole, e, rig);
+                const double mask = m_fromFrozen ? 1.0 : spatialMask(m_from, headRole, e, rig) * m_from.groupLevel[group];
+                o.picture = lerp(f.picture, o.picture, blend);
                 o.intensity = lerp(f.intensity * mask, o.intensity, blend);
                 o.color = LightColor::mix(f.color, o.color, blend);
+            }
+            if (ledRow)
+            {
+                // the LEDs follow their picture softly: movement instead of flicker
+                EmitterOut &led = st.row[h];
+                const double tau = o.picture > led.picture ? plan.pixelAttack : plan.pixelDecay;
+                const double follow = halted(plan.look) || tau < 0.001 ? 1.0 : 1.0 - std::exp(-dt / tau);
+                led.color = led.picture < 0.05 ? o.color : LightColor::mix(led.color, o.color, qMax(follow, 0.25));
+                led.picture = lerp(led.picture, o.picture, follow);
+                o.intensity *= led.picture;
+                o.color = led.color;
+                o.picture = 1.0;
             }
             const double u = effectU(e, plan.reverse);
             applyAccents(plan, headRole, rf, e, u, s, rig, o);
@@ -1610,6 +1628,7 @@ DmxFrame Renderer::render(const ShowPlan &directed, const MusicalState &s, const
     }
     else
         m_darkSinceMs = -1;
+    const bool allDark = totalWeight > 0 && totalOut / totalWeight < 0.02;
     const bool forceFloor = m_darkSinceMs >= 0 && s.nowMs - m_darkSinceMs > qint64(plan.maxBlackoutSec * 1000.0);
 
     bool hasAmbient = rig.hasRole(RoleAmbient);
@@ -1623,7 +1642,7 @@ DmxFrame Renderer::render(const ShowPlan &directed, const MusicalState &s, const
         double floor = 0.0;
         if (floorRole && (plan.blackout == false || plan.fullBlackout == false)
                 && plan.look != LookStopped)
-            floor = plan.ambientFloor;
+            floor = plan.blackout || allDark ? plan.ambientFloor : plan.restFloor;
         if (forceFloor && floorRole)
             floor = qMax(floor, 0.08);
         if (plan.blackout)
@@ -1635,7 +1654,7 @@ DmxFrame Renderer::render(const ShowPlan &directed, const MusicalState &s, const
 
         // movement
         double beamScale = 1.0;
-        if (rf.isMover && rf.pan.isEmpty() == false)
+        if (rf.isMover && rf.steered())
         {
             Vec3 target;
             const double focus = focusUse.value(rf.id, 0.0);

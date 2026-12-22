@@ -42,21 +42,26 @@ Accent::Accent()
 
 DirectorSettings::DirectorSettings()
     : venue(VenueClub), genreOverride(-1), harmonic(false), expertFlash(false), expertFlashHz(3.0), riserFlashLimit(true)
-    , atmosphereAvailable(true), fogEnabled(false), excitement(0.5), energyBias(0)
+    , atmosphereAvailable(true), allowFog(true), fogEnabled(false), excitement(0.5), energyBias(0)
     , grandMaster(1.0), movementSize(1.0), headSpeed(80), fogLatencySec(1.0), fogHeatupSec(480)
     , hazeIntervalSec(180), hazeBurstSec(1.5), fullBlackout(false), allowStrobe(true), maxStrobeSec(30.0), variety(false)
 {
+    for (double &c : controls)
+        c = -1.0;
 }
 
 ShowPlan::ShowPlan()
-    : look(LookIdle), variant(-1), escalation(1), energyBand(0), rainbowStep(0), pixelBlend(1.0), headSpeed(80), headTest(false), blendBeats(4)
+    : look(LookIdle), variant(-1), escalation(1), energyBand(0), rainbowStep(0), pixelBlend(1.0), pixelAttack(0), pixelDecay(0)
+    , pixelWhite(1), rowPulse(0.35), headSpeed(80), headTest(false), blendBeats(4)
     , lookChanged(false), paletteChanged(false), reverse(false), focusTarget(-1)
-    , grandMaster(1), maxIntensity(1), ambientFloor(0.05), flashCapHz(3), maxBlackoutSec(4)
+    , grandMaster(1), maxIntensity(1), ambientFloor(0.05), restFloor(0.05), flashCapHz(3), maxBlackoutSec(4)
     , blackout(false), fullBlackout(false), houseLights(false), punt(false), safeMode(false)
     , beatCoupled(false), extentMeters(-1), radialIn(-1), heightRise(-1), stutter(false)
     , stutterBeats(1), tension(0), underwater(0), afterglowMul(1), brake(0), fog(0), haze(0)
     , audienceNarrowAllowed(true), audienceSweepMax(1), moment(MomentNone)
 {
+    for (double &g : groupLevel)
+        g = 1.0;
 }
 
 /*****************************************************************************
@@ -140,6 +145,18 @@ void ShowDirector::reset()
     m_showFade = 0.0;
     m_showUsed.clear();
     m_showCount = 0;
+    m_showMemory.clear();
+    for (double &c : m_autoControls)
+        c = 0.5;
+    m_autoControls[CtlFlashLimit] = 3.0;
+    m_controlSection = -1;
+    for (double &g : m_groupLevel)
+        g = 1.0;
+    m_patternIndex = -1;
+    m_patternSteps = 0;
+    m_patternMemory.clear();
+    for (GroupKey &k : m_groupKeys)
+        k = GroupKey();
     m_recentPalettes.clear();
     m_recentVariants.clear();
     m_trackVariants.clear();
@@ -238,6 +255,12 @@ VenueProfile ShowDirector::venue() const
 
 double ShowDirector::flashCap() const
 {
+    return control(CtlFlashLimit);
+}
+
+/** What the safety settings allow. */
+double ShowDirector::baseFlashCap() const
+{
     const VenueProfile v = venue();
     if (m_safeMode || m_settings.expertFlash == false || v.expertAllowed == false)
         return 3.0;
@@ -286,6 +309,14 @@ bool ShowDirector::applyControl(const QString &actionIn, const QJsonValue &value
     if (action == "dj_spot") { m_djSpot = jsonBool(value); return true; }
     if (action == "head_test") { m_headTest = jsonBool(value); return true; }
     if (action == "head_speed") { m_settings.headSpeed = qBound(10.0, value.toDouble(80), 300.0); return true; }
+    if (action == "controls_auto")
+    {
+        for (double &c : m_settings.controls)
+            c = -1.0;
+        return true;
+    }
+    if (liveControlFromName(action) >= 0)
+        return setControl(liveControlFromName(action), value);
     if (action == "punt") { m_punt = jsonBool(value); return true; }
     if (action == "auto")
     {
@@ -488,6 +519,9 @@ void ShowDirector::onTrackChange(const MusicalState &s)
     m_var = VarState();
     m_var.altIdx = int(m_seed % 3);
     m_var.posFamily = int((m_seed >> 3) % 3);
+    m_patternIndex = -1;
+    m_patternMemory.clear();
+    m_showMemory.clear();
     m_deferredDrop = false;
     m_lastSection = -1;
     m_dropCount = 0;
@@ -546,13 +580,15 @@ void ShowDirector::updateVariationCounters(const MusicalState &s)
     double conf = 0;
     const int genre = effectiveGenre(m_settings, s, m_moment, &conf);
     const GenreProfile g = blendedGenreProfile(genre, conf, s.metal);
-    double mul = g.cadence * (1.5 - m_settings.excitement);
-    if (m_plan.escalation >= 2)
+    Q_UNUSED(g)
+    const bool pattern = hasPattern(s);
+    double mul = std::pow(2.0, 2.0 * (0.5 - control(CtlPatternVariance)));
+    if (m_plan.escalation >= 2 && pattern == false)
         mul *= 0.5;
     if (s.section == SecGroove && genre == GenreTechno)
         big = 32;
-    const int smallBars = qMax(2, int(std::lround(small * qBound(0.5, mul, 2.0))));
-    const int bigBars = big > 0 ? qMax(4, int(std::lround(big * qBound(0.5, mul, 2.0)))) : 0;
+    const int smallBars = qMax(2, int(std::lround(small * qBound(0.5, mul, 4.0))));
+    const int bigBars = big > 0 ? qMax(4, int(std::lround(big * qBound(0.5, mul, 4.0)))) : 0;
 
     const int barsSince = s.barIndex - m_lastBigBar;
     bool bigStep = (bigBars > 0 && barsSince >= bigBars) || m_forcedBig > 0;
@@ -564,7 +600,8 @@ void ShowDirector::updateVariationCounters(const MusicalState &s)
         m_bigCount++;
         m_lastBigBar = s.barIndex;
         m_lastSmallBar = s.barIndex;
-        const quint32 h = hashMix(m_seed, quint32(1000 + m_bigCount));
+        const quint32 h = pattern ? hashMix(hashMix(m_seed, m_groupKeys[GroupLamps].key), quint32(1000 + m_patternSteps++))
+                                  : hashMix(m_seed, quint32(1000 + m_bigCount));
         switch (h % 5)
         {
         case 0: m_var.stepFamily = !m_var.stepFamily; break;
@@ -587,7 +624,8 @@ void ShowDirector::updateVariationCounters(const MusicalState &s)
         m_forcedSmall = qMax(0, m_forcedSmall - 1);
         m_smallCount++;
         m_lastSmallBar = s.barIndex;
-        const quint32 h = hashMix(m_seed, quint32(m_smallCount));
+        const quint32 h = pattern ? hashMix(hashMix(m_seed, m_groupKeys[GroupLamps].key), quint32(m_patternSteps++))
+                                  : hashMix(m_seed, quint32(m_smallCount));
         switch (h % 5)
         {
         case 0: m_var.reverse = !m_var.reverse; break;
@@ -1333,15 +1371,11 @@ void ShowDirector::applyGenreVenue(const MusicalState &s)
     for (int r = 0; r < RoleCount; r++)
     {
         RoleCard &c = p.roles[r];
-        c.pulseDepth = clamp01(c.pulseDepth * g.pulseDepth);
         c.snareBoost *= g.accentDensity;
         if (g.strobe < 0.15 || calm)
             c.strobeHz = (r == RolePixel && c.strobeHz > 0) ? 0.0 : (r == RoleStrobe ? 0.0 : c.strobeHz);
         if (calm)
-        {
-            c.pulseDepth *= 0.2;
             c.sparkle *= 0.3;
-        }
         if (g.maxHues <= 1)
         {
             if (c.slot == SlotP3) c.slot = SlotP1;
@@ -1380,7 +1414,7 @@ void ShowDirector::applyBandLimits(const MusicalState &s)
 {
     ShowPlan &p = m_plan;
     const int band = p.energyBand;
-    const double depthCap[] = { 0.0, 0.25, 0.45, 0.65, 1.0, 1.0 };
+    const double depthCap[] = { 0.0, 0.5, 0.8, 1.0, 1.0, 1.0 };
 
     const bool build = p.look == LookBuild; // its run-up is planned, not energy driven
     auto unlocked = [band, build](int role) -> bool
@@ -1417,7 +1451,7 @@ void ShowDirector::applyBandLimits(const MusicalState &s)
                 c.intensity *= 0.7;
         }
         c.intensity = clamp01(c.intensity * scale);
-        c.pulseDepth = qMin(c.pulseDepth, depthCap[band]);
+        c.pulseDepth *= controlManual(CtlPulse) ? 1.0 : depthCap[band];
         if (band < 4 && r == RolePixel && c.strobeHz > 0 && p.look != LookBuild)
             c.strobeHz = 0;
         if (c.pulseDepth > 0 && c.pulseOn >= 0)
@@ -1428,12 +1462,12 @@ void ShowDirector::applyBandLimits(const MusicalState &s)
     {
         return a.first > b.first;
     });
-    const int maxGroups = band <= 1 ? 1 : (band == 2 ? 2 : RoleCount);
+    const int maxGroups = controlManual(CtlPulse) ? int(RoleCount) : band <= 1 ? 1 : (band == 2 ? 2 : int(RoleCount));
     for (const QPair<double, int> &pr : pulses)
     {
         leadGroups++;
         if (leadGroups > maxGroups)
-            p.roles[pr.second].pulseDepth *= 0.5 * (leadGroups == maxGroups + 1 ? 1.0 : 0.0);
+            p.roles[pr.second].pulseDepth *= leadGroups == maxGroups + 1 ? 0.6 : 0.0;
     }
 
     // beatless passage: no beat coupling (11.13)
@@ -1567,7 +1601,7 @@ void ShowDirector::adaptToRig(const Rig &rig)
         if (wash.pulseOn >= 0 && wash.pulseDepth > l.pulseDepth)
         {
             // these lights still carry their own part: the beat shapes it, no more
-            l.pulseDepth = qMin(wash.pulseDepth, lead == RoleAir ? 0.55 : 0.7);
+            l.pulseDepth = qMin(wash.pulseDepth, lead == RoleAir ? 0.75 : 0.9);
             l.pulseOn = wash.pulseOn;
             l.pulseEnv = wash.pulseEnv;
             l.pulseDiv = wash.pulseDiv;
@@ -1601,7 +1635,7 @@ void ShowDirector::adaptToRig(const Rig &rig)
         if (l.alternation != AltUnison && l.pulseDepth > 0.0)
         {
             // half of the lights rest on every beat: keep the power of the picture
-            l.pulseDepth = qMin(l.pulseDepth, 0.5);
+            l.pulseDepth = qMin(l.pulseDepth, 0.5 + 0.4 * control(CtlDarkness));
             l.intensity = clamp01(l.intensity * 1.25);
         }
         if (l.slot2 < 0 && l.white == false && l.fixedColor == false && other.white == false
@@ -1622,13 +1656,13 @@ void ShowDirector::adaptToRig(const Rig &rig)
     }
 }
 
-int ShowDirector::pick(const MusicalState &s, int size, int bars, quint32 salt) const
+int ShowDirector::pick(const MusicalState &s, int size, int bars, quint32 salt, int group) const
 {
+    size = patternPool(size);
     if (size <= 1)
         return 0;
-    const double barsIn = (s.beat - s.sectionStartBeat) / qMax(1, s.beatsPerBar);
-    const int slot = qMax(0, int(std::floor(barsIn / qMax(1, bars) + 1e-6))) + m_pickBump;
-    const quint32 h = hashMix(hashMix(m_seed, salt), quint32(s.section * 16 + s.sectionOccurrence));
+    const int slot = int(std::floor(groupBars(s, group) / patternBars(qMax(1, bars)) + 1e-6)) + m_pickBump;
+    const quint32 h = hashMix(hashMix(m_seed, salt), m_groupKeys[group].key);
     auto gcd = [](int a, int b) { while (b != 0) { const int t = a % b; a = b; b = t; } return a; };
     int stride = 1 + int((h >> 8) % quint32(size - 1));
     while (gcd(stride, size) != 1)
@@ -1679,7 +1713,7 @@ void ShowDirector::applyStagePaths(const MusicalState &s, const Rig &rig)
              << Move{ PathWave, ZoneAudience, 4, 1.0 } << Move{ PathBall, ZoneStage, 8, 1.0 }
              << Move{ PathFlower, ZoneStage, 4, 1.0 } << Move{ PathCross, ZoneAudience, 4, 1.0 }
              << Move{ PathRing, ZoneStage, 4, 1.0 };
-        bars = p.escalation >= 2 ? 4 : 8;
+        bars = p.escalation >= 2 && hasPattern(s) == false ? 4 : 8;
         break;
     case LookChorus:
         pool << Move{ PathCross, ZoneStage, 8, 1.0 } << Move{ PathWave, ZoneAudience, 8, 1.0 }
@@ -1705,14 +1739,16 @@ void ShowDirector::applyStagePaths(const MusicalState &s, const Rig &rig)
     default:
         return;
     }
-    const Move &m = pool.at(pick(s, pool.size(), bars, 0x4d56u));
+    const Move &m = pool.at(pick(s, pool.size(), bars, 0x4d56u, GroupHeads));
     mv.path = m.path;
     mv.zone = m_safeMode ? int(ZoneStage) : m.zone;
     mv.size = m.size * m_moveSizeMul;
+    // half time, normal, double time: the auto value of the part is what the pools are written for
+    const double tempo = std::pow(2.0, 2.0 * (control(CtlSpeed) - controlAuto(CtlSpeed)));
     if (isStepPath(m.path))
-        mv.stepBeats = m.beats;
+        mv.stepBeats = qMax(1.0, m.beats * std::pow(2.0, std::round(-std::log2(tempo))));
     else
-        mv.cycleBeats = m.beats / m_moveSpeedMul;
+        mv.cycleBeats = m.beats / m_moveSpeedMul / tempo;
 }
 
 /** Animations through all lamps, changing every few bars: which one, how fast
@@ -1747,8 +1783,26 @@ void ShowDirector::applyPixelShow(const MusicalState &s, const Rig &rig)
             << Show{ ShowDissolve, 2, 0.5, false } << Show{ ShowBlocks, 0.5, 0.9, false } << Show{ ShowPiston, 1, 0.5, false }
             << Show{ ShowRipple, 1, 0.9, false } << Show{ ShowCurtain, 2, 0.5, false } << Show{ ShowTheatre, 0.25, 0.5, true }
             << Show{ ShowComet, 1, 0.9, true } << Show{ ShowWipe, 2, 0.3, false } << Show{ ShowMeter, 1, 0.9, false };
+    // how restless a picture is: calm LED bars leave the wild ones out
+    auto wild = [](int type)
+    {
+        switch (type)
+        {
+        case ShowGlitch: return 0.95;
+        case ShowDissolve: return 0.90;
+        case ShowTheatre: case ShowWarp: return 0.80;
+        case ShowMeteors: case ShowSwarm: return 0.75;
+        case ShowFire: return 0.70;
+        case ShowBlocks: return 0.60;
+        case ShowTwinkle: return 0.45;
+        case ShowMeter: case ShowBurst: case ShowStems: return 0.50;
+        default: return 0.0;
+        }
+    };
+    const double leds = control(CtlLedBars);
     static const Pool turn = Pool() << Show{ ShowTheatre, 0.25, 0.5, true } << Show{ ShowDissolve, 2, 0.5, false }
-            << Show{ ShowCrossing, 1, 0.5, false } << Show{ ShowGlitch, 0.5, 0.9, false } << Show{ ShowBlocks, 0.5, 0.9, false };
+            << Show{ ShowCrossing, 1, 0.5, false } << Show{ ShowGlitch, 0.5, 0.9, false } << Show{ ShowBlocks, 0.5, 0.9, false }
+            << Show{ ShowPiston, 1, 0.5, false } << Show{ ShowCurtain, 1, 0.5, false };
 
     double conf = 0;
     const int genre = effectiveGenre(m_settings, s, m_moment, &conf);
@@ -1792,7 +1846,7 @@ void ShowDirector::applyPixelShow(const MusicalState &s, const Rig &rig)
         break;
     case LookDrop: case LookCelebration: case LookTechnoTunnel: case LookStrobeStorm:
         pool = drop; fills = true; depth = 0.95; fade = 0.0;
-        bars = p.escalation >= 2 ? 2 : 4;
+        bars = 4;
         if (hot)
             pool << Show{ ShowFire, 1, 0.9, false };
         break;
@@ -1820,12 +1874,19 @@ void ShowDirector::applyPixelShow(const MusicalState &s, const Rig &rig)
         bars = 8; depth = 0.85; fade = bpb; fills = false;
     }
 
+    bars = bars >= 64 ? bars : patternBars(bars);
+    fills = fills && leds > 0.42;
+    p.pixelAttack = lerp(0.14, 0.015, smooth01(leds));
+    p.pixelDecay = lerp(0.45, 0.07, smooth01(leds));
+    p.pixelWhite = lerp(0.10, 1.0, clamp01(1.25 * leds - 0.1));
+    const double dark = control(CtlDarkness);
+
     // which picture is it? The last beats of a phrase get a fill
     const double barStart = std::floor(s.beat + 1e-6) - (s.beatInBar - 1);
-    const int barsIn = qMax(0, int(std::lround((barStart - s.sectionStartBeat) / bpb)));
+    const int barsIn = qMax(0, int(std::lround((barStart - m_groupKeys[GroupRows].startBeat) / bpb)));
     const bool fill = fills && s.phraseLen >= 4 && s.barInPhrase == s.phraseLen && 2 * (s.beatInBar - 1) >= bpb;
     quint32 key = hashMix(m_seed, quint32(p.look * 64 + s.section));
-    key = hashMix(hashMix(key, quint32(s.sectionOccurrence)), quint32(barsIn / bars + 1000 * m_pickBump));
+    key = hashMix(hashMix(key, m_groupKeys[GroupRows].key), quint32(barsIn / bars + 1000 * m_pickBump + 100000 * int(10.0 * leds)));
     key = hashMix(key, (fill ? 1u : 0u) + (p.look == LookBuild && progress >= 0.5 ? 2u : 0u));
     if (key != m_showKey || m_show.type == ShowNone)
     {
@@ -1834,6 +1895,13 @@ void ShowDirector::applyPixelShow(const MusicalState &s, const Rig &rig)
             pool = easy;
         if (fill)
             pool = turn;
+        Pool tame;
+        for (const Show &show : pool)
+            if (wild(show.type) <= leds + 0.12)
+                tame << show;
+        if (tame.isEmpty() == false)
+            pool = tame;
+        pool = pool.mid(0, patternPool(pool.size()));
         // the one that has not been seen for the longest time
         int best = 0;
         double bestAge = -1.0;
@@ -1849,7 +1917,7 @@ void ShowDirector::applyPixelShow(const MusicalState &s, const Rig &rig)
         }
         Show show = pool.at(best);
         // a drop begins with the explosion
-        if (p.look == LookDrop && barsIn < bars && quiet == false && p.beatCoupled)
+        if (p.look == LookDrop && s.beat - s.sectionStartBeat < bars * bpb && quiet == false && p.beatCoupled && leds > 0.3)
             show = drop.first();
         const quint32 h = hashMix(key, 0x5078u);
         m_showBefore = m_show;
@@ -1859,8 +1927,9 @@ void ShowDirector::applyPixelShow(const MusicalState &s, const Rig &rig)
         m_show = PixelCard();
         m_show.type = show.type;
         m_show.density = clamp01(show.density + (p.energyBand >= 5 ? 0.15 : 0.0));
-        m_show.beats = show.beats;
-        while (m_show.beats * qMax(0.1, s.beatSec) < pixelShowMinSec(show.type))
+        m_show.beats = show.beats * speedStep(control(CtlSpeed)) / speedStep(controlAuto(CtlSpeed));
+        const bool rush = control(CtlSpeed) > 0.67 && controlManual(CtlSpeed);
+        while (m_show.beats * qMax(0.1, s.beatSec) < pixelShowMinSec(show.type) * (rush ? 1.0 : lerp(2.6, 1.0, leds)))
             m_show.beats *= 2.0;
         m_show.mirror = show.mirror;
         m_show.reverse = show.type != ShowSteps && (h & 1u) != 0;
@@ -1882,8 +1951,18 @@ void ShowDirector::applyPixelShow(const MusicalState &s, const Rig &rig)
         m_show.slotA = a;
         m_show.slotB = b;
         m_show.slotC = c;
+        // the same music shows the same picture again, only the colours may differ
+        if (m_showMemory.contains(key))
+        {
+            const PixelCard now = m_show;
+            m_show = m_showMemory.value(key);
+            m_show.origin = now.origin;
+        }
+        else
+            m_showMemory.insert(key, m_show);
     }
-    m_show.depth = depth;
+    m_show.black = (bars >= 8 ? 0.18 : 0.30) * smooth01(1.3 * dark);
+    m_show.depth = lerp(depth, 1.0, smooth01(1.5 * dark));
     m_show.progress = p.look == LookBuild ? smooth01((progress - 0.5) / 0.5)
                                           : (p.look == LookPreChorus ? qMax(0.0, s.sectionProgress) : 0.0);
     if (finale(s) >= 0.0)
@@ -1909,7 +1988,7 @@ void ShowDirector::applyAnimations(const MusicalState &s, const Rig &rig)
     double depth = 0.0, headDepth = 0.0, pixelDepth = 0.7;
     int bars = 4;
     double pixelStep = 1.0;
-    const bool esc = p.escalation >= 2;
+    const bool esc = p.escalation >= 2 && hasPattern(s) == false;
     const Pool fast = Pool() << Anim{ AnimChase, 0.25, false, true } << Anim{ AnimCenterOut, 0.25, false, false }
                              << Anim{ AnimEvenOdd, 0.5, false, true } << Anim{ AnimBounce, 0.25, false, true }
                              << Anim{ AnimSnake, 0.25, false, false } << Anim{ AnimRandom, 0.25, false, true }
@@ -1917,13 +1996,14 @@ void ShowDirector::applyAnimations(const MusicalState &s, const Rig &rig)
     switch (p.look)
     {
     case LookIntro:
-        lamps << Anim{ AnimWave, 1, false, true } << Anim{ AnimWave, 1, true, true } << Anim{ AnimChase, 2, true, true };
-        depth = 0.5; bars = 8;
+        lamps << Anim{ AnimWave, 1, false, true } << Anim{ AnimWave, 1, true, true } << Anim{ AnimSnake, 2, true, true };
+        depth = 0.6; bars = 8;
         break;
     case LookVerse:
         lamps << Anim{ AnimChase, 1, true, true } << Anim{ AnimTheatre, 1, false, true } << Anim{ AnimBounce, 0.5, false, true }
-              << Anim{ AnimPairs, 2, false, true } << Anim{ AnimCenterOut, 1, false, true } << Anim{ AnimWave, 0.5, false, true };
-        heads << Anim{ AnimNone, 1, false, false } << Anim{ AnimHalves, 4, false, false };
+              << Anim{ AnimPairs, 2, false, true } << Anim{ AnimCenterOut, 1, false, true } << Anim{ AnimWave, 0.5, false, true }
+              << Anim{ AnimHalves, 2, false, true } << Anim{ AnimBuildUp, 1, false, true };
+        heads << Anim{ AnimNone, 1, false, false } << Anim{ AnimHalves, 4, false, false } << Anim{ AnimInOut, 4, false, false };
         pixels = fast; pixelStep = 2.0;
         depth = 0.65; headDepth = 0.5;
         break;
@@ -1949,16 +2029,17 @@ void ShowDirector::applyAnimations(const MusicalState &s, const Rig &rig)
     case LookDrop: case LookCelebration: case LookTechnoTunnel:
         lamps << Anim{ AnimEvenOdd, 1, false, true } << Anim{ AnimSnake, 0.25, false, false } << Anim{ AnimTheatre, 0.5, false, true }
               << Anim{ AnimCenterOut, 0.25, false, false } << Anim{ AnimHalves, 1, false, true } << Anim{ AnimDoubleChase, 0.25, false, true }
-              << Anim{ AnimRandom, 0.5, false, true } << Anim{ AnimFill, 0.25, true, true } << Anim{ AnimOutCenter, 0.25, false, true };
+              << Anim{ AnimRandom, 0.5, false, true } << Anim{ AnimFill, 0.25, true, true } << Anim{ AnimOutCenter, 0.25, false, true }
+              << Anim{ AnimPairs, 1, false, true } << Anim{ AnimGap, 0.25, false, false };
         heads << Anim{ AnimEvenOdd, 1, false, false } << Anim{ AnimHalves, 1, false, false } << Anim{ AnimNone, 1, false, false }
               << Anim{ AnimInOut, 1, false, false };
         pixels = fast;
-        depth = 0.9; headDepth = 0.75; pixelDepth = 0.8; bars = esc ? 2 : 4;
+        depth = 0.9; headDepth = 0.8; pixelDepth = 0.8; bars = esc ? 2 : 4;
         break;
     case LookChorus: case LookSolo:
         lamps << Anim{ AnimSnake, 0.5, false, true } << Anim{ AnimTheatre, 1, false, true } << Anim{ AnimCenterOut, 0.5, false, true }
               << Anim{ AnimEvenOdd, 1, false, true } << Anim{ AnimFill, 0.5, true, true } << Anim{ AnimBounce, 0.25, true, true }
-              << Anim{ AnimDoubleChase, 0.5, false, true };
+              << Anim{ AnimDoubleChase, 0.5, false, true } << Anim{ AnimPairs, 1, false, true } << Anim{ AnimGap, 0.5, false, false };
         heads << Anim{ AnimEvenOdd, 2, false, false } << Anim{ AnimNone, 1, false, false } << Anim{ AnimHalves, 2, false, false };
         pixels = fast;
         depth = 0.75; headDepth = 0.6;
@@ -1966,14 +2047,15 @@ void ShowDirector::applyAnimations(const MusicalState &s, const Rig &rig)
     case LookGroove: case LookRetroDisco:
         lamps << Anim{ AnimChase, 0.5, false, true } << Anim{ AnimEvenOdd, 1, false, true } << Anim{ AnimBounce, 0.5, false, true }
               << Anim{ AnimDoubleChase, 0.5, false, false } << Anim{ AnimPairs, 1, false, true } << Anim{ AnimTheatre, 1, false, false }
-              << Anim{ AnimInOut, 1, false, true } << Anim{ AnimSnake, 0.5, false, true };
+              << Anim{ AnimInOut, 1, false, true } << Anim{ AnimSnake, 0.5, false, true } << Anim{ AnimBuildUp, 0.5, false, true }
+              << Anim{ AnimGap, 0.5, false, false } << Anim{ AnimHalves, 2, false, true };
         heads << Anim{ AnimEvenOdd, 2, false, false } << Anim{ AnimChase, 1, false, false } << Anim{ AnimInOut, 2, false, false };
         pixels = fast; pixelStep = 1.0;
         depth = 0.8; headDepth = 0.7;
         break;
     case LookBreakdown:
-        lamps << Anim{ AnimWave, 2, false, true } << Anim{ AnimWave, 2, true, true };
-        depth = 0.45; bars = 8;
+        lamps << Anim{ AnimWave, 2, false, true } << Anim{ AnimWave, 2, true, true } << Anim{ AnimInOut, 8, false, true };
+        depth = 0.6; bars = 8;
         break;
     case LookBridge:
         lamps << Anim{ AnimInOut, 2, false, true } << Anim{ AnimChase, 1, true, true } << Anim{ AnimWave, 0.5, false, true };
@@ -1991,12 +2073,15 @@ void ShowDirector::applyAnimations(const MusicalState &s, const Rig &rig)
     // how many steps per second a picture may have: large areas count as flashes
     const double beatSec = qMax(0.1, s.beatSec);
     const double mood = lerp(0.75, 1.05, m_settings.excitement);
-    auto deal = [&](const Pool &pool, int count, int barCount, double wantedDepth, double stepMul, quint32 salt, bool small)
+    // the pools are written for what the software chooses for this part
+    const double tempo = speedStep(control(CtlSpeed)) / speedStep(controlAuto(CtlSpeed));
+    const double dark = control(CtlDarkness);
+    auto deal = [&](const Pool &pool, int count, int barCount, double wantedDepth, double stepMul, quint32 salt, bool small, int group)
     {
         AnimCard card;
         if (pool.isEmpty() || count < 2)
             return card;
-        const int index = pick(s, pool.size(), barCount, salt);
+        const int index = pick(s, pool.size(), barCount, salt, group);
         const Anim &a = pool.at(index);
         card.type = a.type;
         card.mirror = a.mirror;
@@ -2005,24 +2090,41 @@ void ShowDirector::applyAnimations(const MusicalState &s, const Rig &rig)
         card.seed = hashMix(m_seed, salt);
         card.slotOn = SlotP2;
         card.slotOff = SlotP1;
+        card.cut = lerp(0.30, 0.80, dark);
+        // two colours, or real light and darkness?
+        const int turn = int(groupBars(s, group) / patternBars(barCount) + 1e-6);
+        const bool power = isPeakSection(s.section) || s.section == SecGroove || s.section == SecBuild;
+        // a single lamp in the dark is a picture for the quiet parts
+        const bool sparse = power && animLit(card.type, count) < 0.3 && dark < 0.8;
+        const bool off = sparse == false && hashUnit(hashMix(hashMix(card.seed, m_groupKeys[group].key), quint32(turn + 900))) < 1.2 * dark - 0.08;
+        if (off)
+        {
+            card.cut = 1.0;
+            card.off = true;
+            card.depth = qMax(card.depth, lerp(0.75, 1.0, smooth01(1.6 * dark)));
+        }
+        else if (sparse)
+            card.cut = lerp(0.25, 0.45, dark);  // one bright lamp among many: the others keep the power
+        else if (card.duotone == false && dark < 0.2)
+            card.depth *= 0.5 + 2.5 * dark;
         if (isPeakSection(s.section) && index % 3 == 2)
             card.slotOn = SlotAcc;
         // a single lamp needs less room around it than half of the rig
-        if (card.duotone && animShare(card.type, count) < 0.25)
+        if (card.duotone && off == false && animShare(card.type, count) < 0.25)
             card.depth *= 0.75;
-        const double change = card.duotone ? kDuotoneCut * card.depth : card.depth;
+        const double change = card.duotone ? card.cut * card.depth : card.depth;
         const bool large = small == false && animShare(card.type, count) >= 0.25;
-        const double minSec = large ? (change >= 0.45 ? 0.34 : 0.22) : 0.09;
-        card.stepBeats = a.step * stepMul;
+        const double minSec = large ? (change >= 0.45 ? 0.34 : 0.22) : (small ? 0.09 : (tempo < 1.0 ? 0.11 : 0.16));
+        card.stepBeats = qMax(0.125, a.step * stepMul * tempo);
         while (card.stepBeats * beatSec < minSec)
             card.stepBeats *= 2.0;
         return card;
     };
-    p.lampAnim = deal(lamps, rig.lampCount(), bars, depth, 1.0, 0x4c41u, false);
+    p.lampAnim = deal(lamps, rig.lampCount(), bars, depth, 1.0, 0x4c41u, false, GroupLamps);
     if (p.move.path != PathJump)
-        p.headAnim = deal(heads, rig.moverCount(), bars, headDepth, 1.0, 0x4844u, false);
+        p.headAnim = deal(heads, rig.moverCount(), bars, headDepth, 1.0, 0x4844u, false, GroupHeads);
     p.headAnim.duotone = false;     // their colour wheel is too slow for this
-    p.pixelAnim = deal(pixels, 8, bars, pixelDepth, pixelStep, 0x5058u, true);
+    p.pixelAnim = deal(pixels, 8, bars, pixelDepth, pixelStep, 0x5058u, true, GroupLamps);
     if (p.pixelAnim.type != AnimNone && p.look != LookPreChorus)
         p.roles[RolePixel].pixel = PixStatic;
 
@@ -2033,16 +2135,16 @@ void ShowDirector::applyAnimations(const MusicalState &s, const Rig &rig)
             p.headAnim.depth *= 0.65;
         RoleCard &air = p.roles[RoleAir];
         air.intensity = clamp01(air.intensity * (1.0 + 0.5 * p.headAnim.depth));
-        air.pulseDepth *= 1.0 - 0.6 * p.headAnim.depth;
+        air.pulseDepth *= 1.0 - 0.4 * p.headAnim.depth;
         air.alternation = AltUnison;
     }
 
     // the animation carries the rhythm now: the pulse only underlines it
     if (p.lampAnim.type != AnimNone)
     {
-        const double keep = 1.0 - (p.lampAnim.duotone ? 0.45 : 0.7) * p.lampAnim.depth;
+        const double keep = 1.0 - (p.lampAnim.off || p.lampAnim.duotone == false ? 0.45 : 0.15) * p.lampAnim.depth;
         // lamps that rest take power away: the others give it back
-        const double boost = 1.0 + (p.lampAnim.duotone ? 0.35 : 0.5) * p.lampAnim.depth;
+        const double boost = 1.0 + 0.5 * (p.lampAnim.duotone ? p.lampAnim.cut : 1.0) * p.lampAnim.depth;
         for (int r : { int(RoleWash), int(RoleBack), int(RolePixel), int(RoleAmbient) })
         {
             RoleCard &c = p.roles[r];
@@ -2129,7 +2231,7 @@ double ShowDirector::strobeSecondsLastMinute(qint64 nowMs) const
 
 bool ShowDirector::strobeAllowed(const MusicalState &s) const
 {
-    return m_settings.allowStrobe && m_settings.maxStrobeSec > 0.001 && m_safeMode == false && s.annotations.noStrobe == false;
+    return m_settings.allowStrobe && control(CtlFlashLimit) >= 1.0 && m_settings.maxStrobeSec > 0.001 && m_safeMode == false && s.annotations.noStrobe == false;
 }
 
 bool ShowDirector::whiteAllowed(const MusicalState &s) const
@@ -2245,7 +2347,7 @@ bool ShowDirector::fireStrobe(const MusicalState &s, double strength, double bea
 
 double ShowDirector::riserCap() const
 {
-    if (m_safeMode || m_settings.riserFlashLimit || venue().expertAllowed == false)
+    if (controlManual(CtlFlashLimit) || m_safeMode || m_settings.riserFlashLimit || venue().expertAllowed == false)
         return flashCap();
     return 10.0;
 }
@@ -2462,7 +2564,7 @@ bool ShowDirector::canFog(const MusicalState &s) const
     const VenueProfile v = venue();
     if (m_settings.atmosphereAvailable == false || m_safeMode || s.annotations.noFog)
         return false;
-    if (v.fogBursts == false && m_settings.fogEnabled == false)
+    if (m_settings.allowFog == false || (v.fogBursts == false && m_settings.fogEnabled == false))
         return false;
     if (m_moment == MomentSpeech || m_moment == MomentFirstDance)
         return false;
@@ -2500,6 +2602,14 @@ void ShowDirector::fireDropHit(const MusicalState &s, const Rig &rig, double str
     int variant = cand.at(int(hashMix(m_seed, quint32(7 + m_dropCount)) % quint32(cand.size())));
     if (p.escalation >= 3)
         variant = dOk ? 3 : (cand.contains(0) ? 0 : variant);
+    if (hasPattern(s))
+    {
+        // the same drop explodes the same way
+        PatternMemory &memory = m_patternMemory[hashString(s.patterns[PatOverall].id)];
+        if (memory.dropVariant >= 0 && (memory.dropVariant < 3 || dOk))
+            variant = memory.dropVariant;
+        memory.dropVariant = variant;
+    }
     m_dropCount++;
     m_trackVariants << variant;
     if (m_firstDropVariant < 0)
@@ -2788,7 +2898,7 @@ void ShowDirector::handleEvents(const MusicalState &s, const Rig &rig)
     // LIGHTNING look: irregular single flashes, min interval 1 / cap
     if (p.look == LookLightning && s.isOffbeat == false)
     {
-        const double minBeats = (1.0 / flashCap()) / s.beatSec;
+        const double minBeats = (1.0 / qMax(0.5, flashCap())) / s.beatSec;
         const quint32 h = hashMix(m_seed, quint32(std::floor(s.beat * 4.0)));
         if (s.beat - m_lastLightningBeat >= qMax(minBeats, 1.0) && hashUnit(h) < 0.08)
         {
@@ -2854,7 +2964,7 @@ void ShowDirector::handleOverrides(const MusicalState &s, const Rig &rig)
             m_strobeHeld = false;
             m_strobeLockUntilMs = s.nowMs + 4000;
         }
-        else if (s.nowMs >= m_strobeLockUntilMs)
+        else if (s.nowMs >= m_strobeLockUntilMs && p.flashCapHz >= 1.0)
         {
             const double rate = noteRateUnderCap(s.bpm, p.flashCapHz, 2.0); // default 1/8, capped
             RoleCard &st = p.roles[rig.hasRole(RoleStrobe) ? RoleStrobe : RolePixel];
@@ -2998,7 +3108,7 @@ void ShowDirector::handleAtmosphere(const MusicalState &s, const Rig &rig)
         p.haze = clamp01(h);
     }
     // haze emulation with the fog machine (9.8)
-    if (hasFogger && hasHazer == false && atmos && heated && (v.fogBursts || m_settings.fogEnabled))
+    if (hasFogger && hasHazer == false && atmos && heated && m_settings.allowFog && (v.fogBursts || m_settings.fogEnabled))
     {
         const bool calm = p.energyBand <= 1 || calmGenre(genre) || p.look == LookIdle;
         double interval = m_settings.hazeIntervalSec;
@@ -3023,7 +3133,7 @@ void ShowDirector::handleAtmosphere(const MusicalState &s, const Rig &rig)
         m_budget.fogUntilMs = -1;
 
     // beam looks need atmosphere (24.4)
-    const bool beams = m_settings.atmosphereAvailable && (hasHazer || (hasFogger && (v.fogBursts || m_settings.fogEnabled)));
+    const bool beams = m_settings.atmosphereAvailable && (hasHazer || (hasFogger && m_settings.allowFog && (v.fogBursts || m_settings.fogEnabled)));
     p.move.surface = beams == false;
     if (p.move.surface)
     {
@@ -3082,6 +3192,14 @@ const ShowPlan &ShowDirector::update(const MusicalState &s, const Rig &rig)
     // effective band and escalation
     int bias = m_settings.energyBias + s.annotations.energyBias;
     p.energyBand = qBound(0, s.energyBand + bias, 5);
+    double genreConfidence = 0;
+    const int genre = effectiveGenre(m_settings, s, m_moment, &genreConfidence);
+    updateControls(s, genre, genreConfidence);
+    if (controlManual(CtlEnergy))
+    {
+        const double e = showEnergy();
+        p.energyBand = e < 0.10 ? 0 : (e < 0.30 ? 1 : (e < 0.50 ? 2 : (e < 0.70 ? 3 : (e < 0.85 ? 4 : 5))));
+    }
     if (m_moment == MomentSlowSong || m_moment == MomentFirstDance)
         p.energyBand = qMin(p.energyBand, 2);
     p.beatCoupled = s.hasClock && s.clockConfidence >= 0.5;
@@ -3112,7 +3230,10 @@ const ShowPlan &ShowDirector::update(const MusicalState &s, const Rig &rig)
         p.palette.p3.hue = wrapHue(p.palette.p3.hue + m_hueShift);
     }
     p.rainbowStep = qMax(0, s.phraseIndex);
+    if (frozen == false)
+        applyColourVariance(s);
 
+    updatePatterns(s);
     updateVariationCounters(s);
 
     int look = frozen ? m_heldLook : chooseLook(s, rig);
@@ -3146,9 +3267,14 @@ const ShowPlan &ShowDirector::update(const MusicalState &s, const Rig &rig)
         p.pixelShow = p.pixelFrom = PixelCard();
         p.pixelBlend = 1.0;
         applyGenreVenue(s);
+        bool contrast = false;
         if (look != LookIdle && look != LookStopped && look != LookPaused && look != LookPunt && look != LookSpeech && look != LookFirstDance
                 && look != LookCake && look != LookCountdown && look != LookHouseLights)
+        {
             applyBandLimits(s);
+            applyPulse();
+            contrast = true;
+        }
         if (look != LookStopped && look != LookPaused)
         {
             applyVariation(s);
@@ -3161,6 +3287,9 @@ const ShowPlan &ShowDirector::update(const MusicalState &s, const Rig &rig)
             applyAnimations(s, rig);
             applyPixelShow(s, rig);
         }
+        if (contrast)
+            applyContrast();    // last: the energy is the ceiling of everything before
+        applyRests(s, rig);
         if (p.lookChanged && p.blendBeats > 0.0 && isPeakSection(s.section) && s.sectionChanged)
             p.blendBeats = 0.0; // peak entries snap
     }
@@ -3230,6 +3359,19 @@ QJsonObject ShowDirector::showStateJson(const MusicalState &s) const
     o.insert("moment", momentName(m_moment));
     o.insert("blackout", m_blackout);
     o.insert("safeMode", m_safeMode);
+    QJsonObject controls;
+    for (int c = 0; c < CtlCount; c++)
+    {
+        QJsonObject v;
+        v.insert("value", control(c));
+        v.insert("auto", controlAuto(c));
+        v.insert("max", controlMax(c));
+        v.insert("manual", controlManual(c));
+        controls.insert(liveControlName(c), v);
+    }
+    o.insert("controls", controls);
+    if (hasPattern(s))
+        o.insert("pattern", s.patterns[PatOverall].id);
     o.insert("venue", venueName(m_settings.venue));
     return o;
 }

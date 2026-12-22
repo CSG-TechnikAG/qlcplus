@@ -24,6 +24,7 @@
 
 #include "mmpixels.h"
 #include "mmanim.h"
+#include "mmcontrols.h"
 #include "mmpaths.h"
 #include "mmprofiles.h"
 #include "mmrig.h"
@@ -135,6 +136,7 @@ struct DirectorSettings
     double expertFlashHz;       //!< <= 10
     bool riserFlashLimit;       //!< off: the strobe of a riser follows its kicks, up to 10 Hz (CLUB/STAGE only)
     bool atmosphereAvailable;
+    bool allowFog;              //!< off: no automatic fog in any venue
     bool fogEnabled;            //!< operator allows fog (venue decides default)
     double excitement;          //!< 0..1 (0.5 default)
     int energyBias;             //!< -2..+2
@@ -150,6 +152,7 @@ struct DirectorSettings
     bool allowStrobe;           //!< strobe hits and bursts in builds and drops
     double maxStrobeSec;        //!< longest continuous strobe (the venue may allow less)
     bool variety;               //!< variety mode (palette not fixed per track)
+    double controls[CtlCount];  //!< live controls set by the operator, -1 = automatic
 };
 
 struct ShowPlan
@@ -169,6 +172,10 @@ struct ShowPlan
     PixelCard pixelShow;        //!< effect of the LED rows and matrices
     PixelCard pixelFrom;        //!< the effect before, while it fades out
     double pixelBlend;          //!< 0 = pixelFrom .. 1 = pixelShow
+    double pixelAttack, pixelDecay; //!< seconds an LED of a row takes to follow its picture
+    double pixelWhite;          //!< how much of the white tips of the pictures is left
+    double rowPulse;            //!< how much the LED rows take part in the pulse
+    double groupLevel[LightGroupCount];     //!< 0 = this kind of light rests
     double headSpeed;           //!< fastest movement in degrees per second
     bool headTest;              //!< moving heads swing at exactly this speed
     double blendBeats;          //!< crossfade time of the base look
@@ -181,7 +188,8 @@ struct ShowPlan
     // global modifiers
     double grandMaster;
     double maxIntensity;
-    double ambientFloor;
+    double ambientFloor;        //!< when all other lights are out
+    double restFloor;           //!< while the show runs
     double flashCapHz;
     double maxBlackoutSec;
     bool blackout;
@@ -226,6 +234,14 @@ public:
 
     /** Payload of the `show.state` message. */
     QJsonObject showStateJson(const MusicalState &state) const;
+
+    // live controls
+    double control(int control) const;          //!< value that counts now
+    double controlAuto(int control) const;      //!< what the software would choose
+    double controlMax(int control) const;       //!< 1, flashes per second: what the safety settings allow
+    bool controlManual(int control) const;
+    /** A number, or "auto" / null to give the control back to the software. */
+    bool setControl(int control, const QJsonValue &value);
 
     // operator state for the UI
     bool blackout() const { return m_blackout; }
@@ -285,6 +301,39 @@ private:
         int goboIdx;
     };
 
+    /** What a pattern of the song looked like the first time. */
+    struct PatternMemory
+    {
+        PatternMemory() : bigCount(0), dropVariant(-1)
+        {
+            for (int g = 0; g < LightGroupCount; g++) { key[g] = 0; offset[g] = 0.0; }
+        }
+        VarState var;
+        int bigCount;
+        int dropVariant;
+        quint32 key[LightGroupCount];
+        double offset[LightGroupCount];     //!< bars
+    };
+    struct GroupKey
+    {
+        GroupKey() : key(0), startBeat(0) { }
+        quint32 key;
+        double startBeat;
+    };
+
+    double baseFlashCap() const;
+    void updateControls(const MusicalState &s, int genre, double confidence);
+    double showEnergy() const;
+    int patternBars(int bars) const;
+    int patternPool(int size) const;
+    void updatePatterns(const MusicalState &s);
+    bool hasPattern(const MusicalState &s) const;
+    double groupBars(const MusicalState &s, int group) const;
+    void applyColourVariance(const MusicalState &s);
+    void applyContrast();
+    void applyPulse();
+    void applyRests(const MusicalState &s, const Rig &rig);
+
     void onTrackChange(const MusicalState &s);
     int chooseLook(const MusicalState &s, const Rig &rig);
     void buildCard(int look, const MusicalState &s, const Rig &rig);
@@ -309,7 +358,7 @@ private:
     void applyPixelShow(const MusicalState &s, const Rig &rig);
     void applyStagePaths(const MusicalState &s, const Rig &rig);
     /** Which entry of a pool of \a size runs now: changes every \a bars, never repeats at once. */
-    int pick(const MusicalState &s, int size, int bars, quint32 salt) const;
+    int pick(const MusicalState &s, int size, int bars, quint32 salt, int group) const;
     void applySpatial(const MusicalState &s, const Rig &rig);
     void handleEvents(const MusicalState &s, const Rig &rig);
     void handleOverrides(const MusicalState &s, const Rig &rig);
@@ -349,6 +398,16 @@ private:
     double m_showSinceBeat, m_showFade;
     QHash<int, int> m_showUsed;     //!< when an effect ran last
     int m_showCount;
+    QHash<quint32, PixelCard> m_showMemory;     //!< pictures this song has already seen
+
+    // live controls and patterns
+    double m_autoControls[CtlCount];
+    int m_controlSection;
+    double m_groupLevel[LightGroupCount];
+    int m_patternIndex;
+    int m_patternSteps;
+    QHash<quint32, PatternMemory> m_patternMemory;
+    GroupKey m_groupKeys[LightGroupCount];
     QStringList m_recentPalettes;
     QList<int> m_recentVariants;    //!< first drop variant of the last tracks
     QList<int> m_trackVariants;     //!< variants used in this track

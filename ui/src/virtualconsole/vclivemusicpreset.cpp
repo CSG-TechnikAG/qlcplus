@@ -326,6 +326,16 @@ bool VCLiveMusicPreset::loadXML(QXmlStreamReader &root)
                 cs.expertFlashHz = qBound(3.0, c.value("ExpertFlashHz").toString().toDouble(), 10.0);
             if (c.hasAttribute("HeadSpeed"))
                 cs.headSpeed = qBound(10.0, c.value("HeadSpeed").toString().toDouble(), 300.0);
+            cs.showControls = flag("ShowControls", cs.showControls);
+            const QStringList manual = c.value("Controls").toString().split(' ', Qt::SkipEmptyParts);
+            for (const QString &entry : manual)
+            {
+                const int control = MusicMode::liveControlFromName(entry.section('=', 0, 0));
+                bool ok = false;
+                const double value = entry.section('=', 1).toDouble(&ok);
+                if (control >= 0 && ok && value >= 0.0)
+                    cs.controls[control] = qMin(value, control == MusicMode::CtlFlashLimit ? 10.0 : 1.0);
+            }
             if (c.hasAttribute("EnergyBias"))
                 cs.energyBias = qBound(-2, c.value("EnergyBias").toString().toInt(), 2);
             cs.paletteLock = c.value("Palette").toString();
@@ -470,6 +480,13 @@ bool VCLiveMusicPreset::saveXML(QXmlStreamWriter *doc) const
     doc->writeAttribute("FullBlackout", cs.fullBlackout ? KXMLQLCTrue : KXMLQLCFalse);
     doc->writeAttribute("EnergyBias", QString::number(cs.energyBias));
     doc->writeAttribute("HeadSpeed", QString::number(cs.headSpeed, 'f', 0));
+    QStringList manual;
+    for (int i = 0; i < MusicMode::CtlCount; i++)
+        if (cs.controls[i] >= 0.0)
+            manual << QString("%1=%2").arg(MusicMode::liveControlName(i)).arg(cs.controls[i], 0, 'f', 2);
+    if (manual.isEmpty() == false)
+        doc->writeAttribute("Controls", manual.join(' '));
+    doc->writeAttribute("ShowControls", cs.showControls ? KXMLQLCTrue : KXMLQLCFalse);
     if (cs.paletteLock.isEmpty() == false)
         doc->writeAttribute("Palette", cs.paletteLock);
     doc->writeAttribute("CustomDJ", cs.customDj ? KXMLQLCTrue : KXMLQLCFalse);

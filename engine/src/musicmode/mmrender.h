@@ -58,8 +58,9 @@ public:
 private:
     struct EmitterOut
     {
-        EmitterOut() : intensity(0) { }
+        EmitterOut() : intensity(0), picture(1) { }
         double intensity;
+        double picture;         //!< level of the picture on LED rows, not in the intensity yet
         LightColor color;
     };
 
@@ -92,6 +93,7 @@ private:
         double panVel, tiltVel;         //!< degrees per second
         Vec3 aimed;
         QVector<double> heads;
+        QVector<EmitterOut> row;        //!< pictures of the LED rows, slowed down a little
     };
 
     EmitterOut baseEmitter(const ShowPlan &p, const RoleCard &c, const RigFixture &rf,
@@ -100,7 +102,7 @@ private:
     double pulseEnvelope(const ShowPlan &p, const RoleCard &c, const Emitter &e, int head,
                          const MusicalState &s, const Rig &rig) const;
     /** The effect of the LED rows on one LED. */
-    void applyPixelShow(const ShowPlan &p, const RoleCard &c, const Emitter &e, EmitterOut &out, double &I) const;
+    void applyPixelShow(const ShowPlan &p, const RoleCard &c, const Emitter &e, EmitterOut &out) const;
     bool alternationMatch(int alt, int index, const Emitter &e, int head, const Rig &rig) const;
     double pixelValue(const ShowPlan &p, const RoleCard &c, double u, int count, int head, quint32 key,
                       const MusicalState &s) const;

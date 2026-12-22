@@ -232,7 +232,14 @@ in the same object.
     "genres": [ { "name": "tech house", "confidence": 0.8 } ],
     "moods": ["euphoric", "dark"]
   },
-  "curves": { "hopSec": 1.0, "arousal": [], "valence": [] }
+  "curves": { "hopSec": 1.0, "arousal": [], "valence": [] },
+  "patterns": {
+    "overall": [
+      { "startSec": 61.05, "endSec": 76.41, "id": "A", "variant": 0, "similarity": 1.0, "confidence": 0.92 },
+      { "startSec": 91.77, "endSec": 107.13, "id": "A", "variant": 1, "similarity": 0.88, "confidence": 0.86 }
+    ],
+    "drums": [], "bass": [], "vocals": [], "other": []
+  }
 }
 ```
 
@@ -260,6 +267,10 @@ Field notes:
 * `events[].type`: `DROP_HIT`, `BUILD` (with `endSec`), `BREAKDOWN`, `RISER`,
   `DOWNLIFTER`, `FILL`, `CUT`, `IMPACT`, `VOCAL_IN`, `VOCAL_OUT`,
   `KEY_CHANGE`, `SOLO`. `confidence` 0..1 (default 0.8), `strength` 0..1.
+* `patterns` (optional): parts of the song that repeat, for the whole mix and
+  per stem. Spans with the same `id` get the same light; `variant` only
+  changes the colours. All rules: `docs/music-mode/LIGHTSHOW-PACKAGE.md`,
+  section 3.2.1.
 * `character.genreFamily` uses the families of the concept: `HOUSE`, `TECHNO`,
   `TRANCE`, `EDM`, `BASS`, `DNB`, `HARD`, `HIPHOP`, `RNB_SOUL`, `POP`, `ROCK`,
   `METAL`, `LATIN_AFRO`, `PARTY`, `BALLAD`, `AMBIENT`, `ORCHESTRAL`,
@@ -333,12 +344,19 @@ Annotations override analysis (concept Section 18.4). Cue names `DROP`,
 | `strobe`, `blinder`, `fog` | `true` while held, `false` on release (hard max durations apply) |
 | `grand_master`, `excitement`, `movement_size` | 0..1 |
 | `energy_bias` | -2..+2 |
+| `pattern_variance`, `colour_variance`, `energy`, `pulse`, `darkness`, `speed`, `led_bars` | 0..1, or `"auto"`: the live sliders of the widget. A number stays, also for the next songs, until `"auto"` |
+| `flash_limit` | flashes per second, 0..3 (more only with expert flash rates in the preset), or `"auto"` |
+| `controls_auto` | `true`: all live sliders back to automatic |
 | `force_build` | bars (4, 8, 16) |
 | `arm_drop`, `next_variation` | `true` (`next_variation`: `"small"` or `"big"`) |
 | `moment` | `SPEECH`, `FIRST_DANCE`, `ENTRANCE`, `CAKE`, `COUNTDOWN`, `LAST_SONG`, `SLOW_SONG`, or `NONE` to release |
 | `genre_override` | genre family or `AUTO` |
 | `venue_profile` | `HOME`, `EVENT`, `CLUB`, `STAGE` |
 | `palette_lock` | palette id or `NONE` |
+
+`speed` always stays in time with the song: below 0.34 half time (a change
+every 2 beats), up to 0.67 normal (every beat), above that double time (every
+half beat).
 
 Example: SongRequest sends `moment SPEECH` while an announcement is running.
 
@@ -358,7 +376,7 @@ messages; its decks fade out of the mix.
 | `ack` | `{ "id": "<your id>" }` |
 | `error` | `{ "id": "<your id, if the message had one>", "error": "<human readable reason, e.g. unknown message type: foo>" }` |
 | `analysis.request` | `{ "trackId": "…", "deck": 1, "wants": ["beatGrid", "phrases", "energy", "events"] }` – sent when a loaded track has no analysis and the source announced `analysis.onDemand` |
-| `show.state` | sent ~5 Hz to clients that subscribed with `{ "type": "subscribe", "events": ["show.state"] }`: `{ "tier": 2, "section": "DROP", "energyBand": 5, "look": "DROP_DRIVE", "palette": { "id": "UV_NIGHT", "colors": ["#3a00ff", …] }, "lightingMaster": 1, "bpm": 126.5 }` – lets DJ software display what the lights do. Only sent while a Live Music widget runs the Music Mode engine (otherwise `GET /api/music/v1/state` returns an empty `show`) |
+| `show.state` | sent ~5 Hz to clients that subscribed with `{ "type": "subscribe", "events": ["show.state"] }`: `{ "tier": 2, "section": "DROP", "energyBand": 5, "look": "DROP_DRIVE", "palette": { "id": "UV_NIGHT", "colors": ["#3a00ff", …] }, "lightingMaster": 1, "bpm": 126.5, "pattern": "A", "controls": { "energy": { "value": 0.8, "auto": 0.8, "max": 1, "manual": false }, … } }` – lets DJ software display what the lights do. Only sent while a Live Music widget runs the Music Mode engine (otherwise `GET /api/music/v1/state` returns an empty `show`) |
 
 ---
 

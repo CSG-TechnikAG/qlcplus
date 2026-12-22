@@ -44,6 +44,10 @@ private slots:
     void widgetBeforeFixtures();
     void strobeMigration();
     void headSpeedSlider();
+    void liveSliders();
+    void propertiesLayout();
+    void lockedChannels();
+    void lockedChannelsInDialog();
 
 private:
     Fixture *addFixture(const QString &model, int type, int channels);
