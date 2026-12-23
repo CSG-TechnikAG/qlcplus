@@ -273,7 +273,7 @@ preview3d::FixturePlacement FixtureScene::placementFromInstance(
     p.pos = fi.pos;
     p.yaw = fi.yaw;
     p.pitch = fi.pitch;
-    p.placed = true;
+    p.placed = fi.placed;
     p.visible = fi.visible;
     p.gelColor = fi.color;
     p.size = fi.size;
@@ -343,6 +343,7 @@ void FixtureScene::rebuild()
                 readFromMonitor(fi);
                 fi.pos.setZ(float(ex.height));
                 fi.pitch = ex.pitch;
+                fi.placed = placed;
                 fi.visible = placed && ex.visible;
                 return fi;
             };
@@ -789,6 +790,12 @@ void FixtureScene::setVisible(quint32 id, bool visible)
         if (fi.id == id)
             fi.visible = visible;
     }
+    if (visible)
+    {
+        for (FixtureInstance &fi : m_fixtures)
+            if (fi.id == id)
+                fi.placed = true;
+    }
 
     if (visible && mp != NULL && !mp->containsFixture(id))
     {
@@ -798,6 +805,53 @@ void FixtureScene::setVisible(quint32 id, bool visible)
     }
 
     emit changed();
+}
+
+bool FixtureScene::applyCorePlacement(const preview3d::FixturePlacement &placement,
+                                       bool updateIdentity)
+{
+    MonitorProperties *mp = (m_doc != NULL) ? m_doc->monitorProperties() : NULL;
+    if (mp == NULL)
+        return false;
+    const quint32 id = placement.key.fixtureId;
+    const int head = placement.key.headIndex;
+    const int linked = placement.key.linkedIndex;
+
+    m_writing = true;
+    if (placement.placed)
+    {
+        const bool newItem = !mp->containsItem(id, quint16(head), quint16(linked));
+        StageGeom::Room r(0, 1, 0, 1, 0, 4);
+        if (StageGeometry::instance() != NULL)
+            r = StageGeometry::instance()->room();
+        const double mx = (placement.pos.x() - r.minX()) * 1000.0;
+        const double my = (r.maxY() - placement.pos.y()) * 1000.0;
+        mp->setFixturePosition(id, quint16(head), quint16(linked),
+                               QVector3D(mx, my, 0));
+        mp->setFixtureRotation(id, quint16(head), quint16(linked),
+                               QVector3D(0, -placement.yaw, 0));
+        if (newItem || updateIdentity)
+            mp->setFixtureFlags(id, quint16(head), quint16(linked), 0);
+        if (!placement.name.isEmpty() && (newItem || updateIdentity))
+            mp->setFixtureName(id, quint16(head), quint16(linked), placement.name);
+        if (placement.gelColor.isValid() && (newItem || updateIdentity))
+            mp->setFixtureGelColor(id, quint16(head), quint16(linked), placement.gelColor);
+        m_extras[id].height = placement.pos.z();
+        m_extras[id].pitch = placement.pitch;
+        m_extras[id].visible = placement.visible;
+    }
+    else
+    {
+        if (head == 0 && linked == 0)
+            mp->removeFixture(id);
+        else if (mp->containsFixture(id))
+            mp->removeFixture(id, quint16(head), quint16(linked));
+        m_extras[id].visible = false;
+    }
+    m_writing = false;
+
+    rebuild();
+    return true;
 }
 
 bool FixtureScene::saveXML(QXmlStreamWriter *doc) const

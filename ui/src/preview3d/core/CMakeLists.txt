@@ -11,6 +11,7 @@ add_library(${module_name} STATIC
     collision/collisionmesh.cpp collision/collisionmesh.h
     collision/collisionbuilders.cpp collision/collisionbuilders.h
     collision/collisionworld.cpp collision/collisionworld.h
+    commands/editcontroller.cpp commands/editcontroller.h
     protocol/snapshotcodec.cpp protocol/snapshotcodec.h
 )
 

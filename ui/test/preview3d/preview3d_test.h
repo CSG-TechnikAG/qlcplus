@@ -31,6 +31,8 @@ private slots:
     void designLivePreviewToggle();
     void linkedAndPerHeadPlacements();
     void livePreviewViewFlagRoundTrip();
+    void desktopEditsUseCommandController();
+    void fixtureRemoveUndoRestoresMonitor();
 };
 
 #endif

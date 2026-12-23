@@ -19,6 +19,7 @@
 #include <cstdio>
 
 #include "fixturepanel.h"
+#include "preview3deditadapter.h"
 #include "fixturescene.h"
 
 FixturePanel::FixturePanel(FixtureScene *scene, QWidget *parent)
@@ -96,6 +97,11 @@ FixturePanel::FixturePanel(FixtureScene *scene, QWidget *parent)
         connect(m_scene, &FixtureScene::changed, this, &FixturePanel::slotSceneChanged);
 
     rebuildList();
+}
+
+void FixturePanel::setEditCommands(Preview3DCommands *commands)
+{
+    m_commands = commands;
 }
 
 int FixturePanel::currentIndex() const
@@ -236,6 +242,13 @@ void FixturePanel::slotFieldChanged()
     const bool wasVisible = (cur != NULL) ? cur->visible : visible;
 
     m_applying = true;
+    if (m_commands != NULL)
+    {
+        m_commands->setFixtureFields(quint32(id), x, y, z, yaw, pitch, visible);
+        m_applying = false;
+        loadFields();
+        return;
+    }
     m_scene->setPosition(id, QVector3D(x, y, z));
     m_scene->setOrientation(id, yaw, pitch);
     // Only touch the Monitor placement when the state actually changed,

@@ -34,6 +34,7 @@
 #include "trussscene.h"
 #include "fixturepanel.h"
 #include "fixturescene.h"
+#include "preview3deditadapter.h"
 #include "stagegeometry.h"
 #include "doc.h"
 
@@ -107,7 +108,7 @@ Preview3D::Preview3D(QWidget *parent, Doc *doc)
     m_beamPreviewAction->setToolTip(tr("Show static beams in design mode"));
     connect(m_beamPreviewAction, &QAction::toggled, this, &Preview3D::slotBeamPreviewToggled);
 
-    m_livePreviewAction = m_toolbar->addAction(AppIcons::icon("fixtures", 24), tr("Live preview"));
+    m_livePreviewAction = m_toolbar->addAction(AppIcons::icon("lightbulb", 24), tr("Live preview"));
     m_livePreviewAction->setCheckable(true);
     m_livePreviewAction->setChecked(false);
     m_livePreviewAction->setToolTip(tr("Render live DMX / Simple Desk values while editing in Design mode"));
@@ -169,6 +170,29 @@ Preview3D::Preview3D(QWidget *parent, Doc *doc)
     m_fixturePanel = new FixturePanel(m_fixtureScene, m_splitter);
     m_fixturePanel->setVisible(false);
     m_splitter->addWidget(m_fixturePanel);
+
+    m_editCommands = new Preview3DCommands(m_doc, m_trussScene, m_fixtureScene, this);
+    m_view->setEditCommands(m_editCommands);
+    m_trussPanel->setEditCommands(m_editCommands);
+    m_fixturePanel->setEditCommands(m_editCommands);
+    connect(m_editCommands, &Preview3DCommands::historyStateChanged,
+            this, &Preview3D::updateUndoActions);
+    if (m_doc != NULL)
+        connect(m_doc, &Doc::modeChanged, this, [this](Doc::Mode) {
+            if (m_editCommands != NULL)
+                m_editCommands->updateOperateMode();
+            updateUndoActions();
+        });
+
+    m_undoAction = m_toolbar->addAction(AppIcons::icon("undo-2", 24), tr("Undo"));
+    m_undoAction->setShortcut(QKeySequence::Undo);
+    m_undoAction->setToolTip(tr("Undo the last 3D edit"));
+    connect(m_undoAction, &QAction::triggered, this, &Preview3D::slotUndo);
+    m_redoAction = m_toolbar->addAction(AppIcons::icon("redo-2", 24), tr("Redo"));
+    m_redoAction->setShortcut(QKeySequence::Redo);
+    m_redoAction->setToolTip(tr("Redo the last undone 3D edit"));
+    connect(m_redoAction, &QAction::triggered, this, &Preview3D::slotRedo);
+    updateUndoActions();
 
     m_splitter->setStretchFactor(0, 1);
     m_splitter->setStretchFactor(1, 0);
@@ -233,6 +257,9 @@ void Preview3D::clearContents()
     if (m_view != NULL)
         m_view->resetView();
     m_loading = false;
+    if (m_editCommands != NULL)
+        m_editCommands->rebuildSceneFromUi(true);
+    updateUndoActions();
 }
 
 void Preview3D::slotRendererChanged(int index)
@@ -462,8 +489,13 @@ void Preview3D::slotTrussSceneChanged()
     // Only real user edits mark the project dirty; loading/clearing does not.
     if (m_loading)
         return;
+    if (m_editCommands != NULL && m_editCommands->isApplying())
+        return;
+    if (m_editCommands != NULL)
+        m_editCommands->notifyExternalFromUi();
     if (m_doc != NULL)
         m_doc->setModified();
+    updateUndoActions();
 }
 
 void Preview3D::slotFixtureSceneChanged()
@@ -472,8 +504,13 @@ void Preview3D::slotFixtureSceneChanged()
     // the project just like a truss edit does. Loading/clearing does not.
     if (m_loading)
         return;
+    if (m_editCommands != NULL && m_editCommands->isApplying())
+        return;
+    if (m_editCommands != NULL)
+        m_editCommands->notifyExternalFromUi(false, true);
     if (m_doc != NULL)
         m_doc->setModified();
+    updateUndoActions();
 }
 
 bool Preview3D::saveXML(QXmlStreamWriter *doc) const
@@ -577,6 +614,9 @@ bool Preview3D::loadXML(QXmlStreamReader &root)
     }
 
     m_loading = false;
+    if (m_editCommands != NULL)
+        m_editCommands->rebuildSceneFromUi(true);
+    updateUndoActions();
     return true;
 }
 
@@ -595,6 +635,37 @@ void Preview3D::slotReset()
 {
     if (m_view != NULL)
         m_view->resetView();
+}
+
+bool Preview3D::undo()
+{
+    return (m_editCommands != NULL) && m_editCommands->undo();
+}
+
+bool Preview3D::redo()
+{
+    return (m_editCommands != NULL) && m_editCommands->redo();
+}
+
+void Preview3D::slotUndo()
+{
+    undo();
+}
+
+void Preview3D::slotRedo()
+{
+    redo();
+}
+
+void Preview3D::updateUndoActions()
+{
+    const bool operate = (m_doc != NULL && m_doc->mode() == Doc::Operate);
+    if (m_undoAction != NULL)
+        m_undoAction->setEnabled(!operate && m_editCommands != NULL &&
+                                 m_editCommands->controller()->canUndo());
+    if (m_redoAction != NULL)
+        m_redoAction->setEnabled(!operate && m_editCommands != NULL &&
+                                 m_editCommands->controller()->canRedo());
 }
 
 bool Preview3D::isLivePreviewEnabled() const

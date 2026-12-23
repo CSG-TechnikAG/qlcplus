@@ -27,6 +27,8 @@ class QCheckBox;
 class QPushButton;
 class QWidget;
 
+class Preview3DCommands;
+
 class TrussPanel final : public QWidget
 {
     Q_OBJECT
@@ -39,6 +41,7 @@ public:
 
     /** Height of the room floor, used by "Place on floor". */
     void setFloorZ(double z);
+    void setEditCommands(Preview3DCommands *commands);
 
 signals:
     void selectionChanged(int id);
@@ -60,6 +63,7 @@ private:
     int currentIndex() const;
 
     TrussScene *m_scene;
+    Preview3DCommands *m_commands = NULL;
     QListWidget *m_list;
     QPushButton *m_addButton;
     QPushButton *m_removeButton;

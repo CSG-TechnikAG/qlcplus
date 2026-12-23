@@ -69,6 +69,7 @@ struct FixtureInstance
     QVector3D pos;                      // world metres (x, y, z)
     double yaw = 0.0;                   // degrees, from the Fixture Monitor
     double pitch = 0.0;                 // degrees, 3D only (0 = horizontal, +90 = up)
+    bool placed = false;                // present in the Fixture Monitor
     bool visible = true;
     QColor color = QColor(210, 205, 190);
     QVector3D size = QVector3D(0.25, 0.25, 0.25);   // metres (x, y, z)
@@ -154,6 +155,9 @@ public:
     const QHash<quint32, preview3d::FixtureDescriptor> &descriptors() const { return m_descriptors; }
     const preview3d::FixtureDescriptor *descriptor(quint32 id) const;
     QList<preview3d::FixturePlacement> placements() const;
+    /** Mirror one core placement into MonitorProperties and the 3D extras. */
+    bool applyCorePlacement(const preview3d::FixturePlacement &placement,
+                            bool updateIdentity);
     preview3d::SceneLiveState liveState() const;
 
     /** Puffs emitted by a smoke machine (empty for other fixtures). */

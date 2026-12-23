@@ -143,6 +143,7 @@ add_library(${module_name}
     preview3d/preview3dsceneframe.h
     preview3d/preview3dbeamutils.cpp preview3d/preview3dbeamutils.h
     preview3d/fixturedescriptoradapter.cpp preview3d/fixturedescriptoradapter.h
+    preview3d/preview3deditadapter.cpp preview3d/preview3deditadapter.h
     preview3d/preview3dsettingsdialog.cpp preview3d/preview3dsettingsdialog.h
     preview3d/truss.cpp preview3d/truss.h
     preview3d/trussscene.cpp preview3d/trussscene.h

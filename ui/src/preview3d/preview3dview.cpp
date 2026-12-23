@@ -26,6 +26,7 @@
 #include <algorithm>
 
 #include "preview3dview.h"
+#include "preview3deditadapter.h"
 #include "trussscene.h"
 #include "fixturescene.h"
 #include "preview3dbeamutils.h"
@@ -312,6 +313,11 @@ void Preview3DView::setSelectedTruss(int id)
         return;
     m_selectedId = id;
     update();
+}
+
+void Preview3DView::setEditCommands(Preview3DCommands *commands)
+{
+    m_editCommands = commands;
 }
 
 void Preview3DView::setFixtureScene(FixtureScene *scene)
@@ -2825,6 +2831,8 @@ void Preview3DView::mousePressEvent(QMouseEvent *event)
             m_dragMode = DragMove;
             m_dragTrussId = tid;
             m_dragFixture = false;
+            if (m_editCommands != NULL)
+                m_editCommands->beginTrussDrag(tid);
             setCursor(Qt::SizeAllCursor);
             update();
             return;
@@ -2848,6 +2856,8 @@ void Preview3DView::mousePressEvent(QMouseEvent *event)
             m_dragMode = DragMove;
             m_dragFixture = true;
             m_dragTrussId = id;
+            if (m_editCommands != NULL)
+                m_editCommands->beginFixtureDrag(quint32(id));
             setCursor(Qt::SizeAllCursor);
             update();
             return;
@@ -2885,7 +2895,11 @@ void Preview3DView::mouseMoveEvent(QMouseEvent *event)
             QVector3D g;
             if (fi != NULL && screenToGround(event->pos(), fi->pos.z(), g))
             {
-                m_fixtureScene->setPosition(m_dragTrussId, fi->pos + (g - m_dragLastGround));
+                const QVector3D next = fi->pos + (g - m_dragLastGround);
+                if (m_editCommands != NULL)
+                    m_editCommands->dragFixture(quint32(m_dragTrussId), next);
+                else
+                    m_fixtureScene->setPosition(m_dragTrussId, next);
                 m_dragLastGround = g;
             }
             return;
@@ -2895,7 +2909,10 @@ void Preview3DView::mouseMoveEvent(QMouseEvent *event)
         QVector3D g;
         if (t != NULL && screenToGround(event->pos(), t->pos.z(), g))
         {
-            m_scene->translate(m_dragTrussId, g - m_dragLastGround);
+            if (m_editCommands != NULL)
+                m_editCommands->dragTruss(m_dragTrussId, g - m_dragLastGround);
+            else
+                m_scene->translate(m_dragTrussId, g - m_dragLastGround);
             m_dragLastGround = g;
         }
         return;
@@ -2955,7 +2972,20 @@ void Preview3DView::mouseReleaseEvent(QMouseEvent *event)
     if (m_dragMode == DragLink && m_scene != NULL)
     {
         if (m_hoverTrussId != 0 && m_hoverPort >= 0)
-            m_scene->link(m_dragTrussId, m_dragPort, m_hoverTrussId, m_hoverPort);
+        {
+            if (m_editCommands != NULL)
+                m_editCommands->linkTrusses(m_dragTrussId, m_dragPort,
+                                            m_hoverTrussId, m_hoverPort);
+            else
+                m_scene->link(m_dragTrussId, m_dragPort, m_hoverTrussId, m_hoverPort);
+        }
+    }
+    else if (m_dragMode == DragMove && m_editCommands != NULL)
+    {
+        if (m_dragFixture)
+            m_editCommands->endFixtureDrag();
+        else
+            m_editCommands->endTrussDrag();
     }
 
     m_dragMode = DragNone;

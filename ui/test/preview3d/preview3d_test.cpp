@@ -32,6 +32,7 @@
 #include "preview3dview.h"
 #include "trussscene.h"
 #include "preview3d.h"
+#include "preview3deditadapter.h"
 #include <QXmlStreamWriter>
 #include <QXmlStreamReader>
 #include "../../../engine/test/common/resource_paths.h"
@@ -868,6 +869,138 @@ void Preview3D_Test::livePreviewViewFlagRoundTrip()
         QVERIFY(page.fixtureScene()->isLivePreview());
         QCOMPARE(doc.mode(), Doc::Design);
     }
+}
+
+void Preview3D_Test::desktopEditsUseCommandController()
+{
+    std::unique_ptr<QLCFixtureDef> def = makeSingleDimmerDefinition();
+    Doc doc(NULL);
+    Fixture *fx = new Fixture(&doc);
+    QLCFixtureMode *mode = def->modes().first();
+    fx->setFixtureDefinition(def.get(), mode);
+    fx->setName("Wash");
+    fx->setAddress(0);
+    fx->setChannels(1);
+    QVERIFY(doc.addFixture(fx));
+    const quint32 fid = fx->id();
+    doc.monitorProperties()->setFixturePosition(fid, 0, 0, QVector3D(1000, 1000, 0));
+
+    Preview3D page(NULL, &doc);
+    Preview3DCommands *commands = page.editCommands();
+    QVERIFY(commands != NULL);
+    TrussScene *trusses = page.trussScene();
+    FixtureScene *fixtures = page.fixtureScene();
+    QVERIFY(trusses != NULL && fixtures != NULL);
+    QVERIFY(!commands->undo());
+    QVERIFY(!commands->controller()->canUndo());
+
+    Truss t;
+    t.pos = QVector3D(0, 0, 3.5);
+    const int tid = commands->addTruss(t);
+    QVERIFY(tid > 0);
+    QCOMPARE(trusses->trusses().size(), 1);
+    QVERIFY(page.undo());
+    QCOMPARE(trusses->trusses().size(), 0);
+    QVERIFY(page.redo());
+    QCOMPARE(trusses->trusses().size(), 1);
+
+    // Truss drag is one undo entry.
+    QVERIFY(commands->beginTrussDrag(tid));
+    QVERIFY(commands->dragTruss(tid, QVector3D(1, 0, 0)));
+    QVERIFY(commands->dragTruss(tid, QVector3D(1, 0, 0)));
+    QVERIFY(commands->endTrussDrag());
+    QVERIFY(qAbs(trusses->trussById(tid)->pos.x() - 2.0) < 0.01);
+    QVERIFY(commands->undo());
+    QVERIFY(qAbs(trusses->trussById(tid)->pos.x()) < 0.01);
+    QVERIFY(commands->redo());
+    QVERIFY(qAbs(trusses->trussById(tid)->pos.x() - 2.0) < 0.01);
+
+    // Fixture panel field edit is a single command and updates the monitor.
+    const FixtureInstance *fi = fixtures->instance(fid);
+    QVERIFY(fi != NULL);
+    const QVector3D beforePos = fi->pos;
+    QVERIFY2(commands->setFixtureFields(fid, 1.5, 2.5, 1.0, 45.0, -10.0, true),
+             qPrintable(commands->lastError()));
+    fi = fixtures->instance(fid);
+    QVERIFY(fi != NULL);
+    QVERIFY((fi->pos - QVector3D(1.5f, 2.5f, 1.0f)).length() < 0.01f);
+    QVERIFY(qAbs(fi->yaw - 45.0) < 0.01);
+    QVERIFY(qAbs(fi->pitch + 10.0) < 0.01);
+    QVERIFY(commands->undo());
+    fi = fixtures->instance(fid);
+    QVERIFY((fi->pos - beforePos).length() < 0.01f);
+    QVERIFY(qAbs(fi->yaw) < 0.01);
+
+    // Fixture drag is one undo entry.
+    QVERIFY(commands->beginFixtureDrag(fid));
+    QVERIFY(commands->dragFixture(fid, QVector3D(2, 2, 2)));
+    QVERIFY(commands->dragFixture(fid, QVector3D(2.5f, 2.5f, 2.5f)));
+    QVERIFY(commands->endFixtureDrag());
+    fi = fixtures->instance(fid);
+    QVERIFY((fi->pos - QVector3D(2.5f, 2.5f, 2.5f)).length() < 0.01f);
+    QVERIFY(commands->undo());
+    fi = fixtures->instance(fid);
+    QVERIFY((fi->pos - beforePos).length() < 0.01f);
+
+    // External monitor change bumps the revision and syncs the scene.
+    const preview3d::SceneRevision revBefore = commands->controller()->scene().revision;
+    doc.monitorProperties()->setFixturePosition(fid, 0, 0, QVector3D(2222, 1111, 0));
+    QVERIFY(commands->controller()->scene().revision > revBefore);
+
+    // Operate mode rejects edits and undo/redo.
+    doc.setMode(Doc::Operate);
+    QVERIFY(commands->addTruss(t) == 0);
+    QVERIFY(!commands->undo());
+    QVERIFY(!commands->setFixtureFields(fid, 1, 1, 1, 0, 0, true));
+    doc.setMode(Doc::Design);
+}
+
+void Preview3D_Test::fixtureRemoveUndoRestoresMonitor()
+{
+    std::unique_ptr<QLCFixtureDef> def = makeSingleDimmerDefinition();
+    Doc doc(NULL);
+    Fixture *fx = new Fixture(&doc);
+    QLCFixtureMode *mode = def->modes().first();
+    fx->setFixtureDefinition(def.get(), mode);
+    fx->setName("Wash");
+    fx->setAddress(0);
+    fx->setChannels(1);
+    QVERIFY(doc.addFixture(fx));
+    const quint32 fid = fx->id();
+
+    MonitorProperties *mp = doc.monitorProperties();
+    mp->setFixturePosition(fid, 0, 0, QVector3D(1000, 1000, 0));
+    mp->setFixtureGelColor(fid, 0, 0, QColor(255, 64, 32));
+    mp->setFixtureName(fid, 0, 0, "Front wash");
+    mp->setFixtureFlags(fid, 0, 0, MonitorProperties::HiddenFlag |
+                        MonitorProperties::InvertedPanFlag);
+    mp->setFixturePosition(fid, 0, 1, QVector3D(2500, 1500, 0));
+    mp->setFixtureGelColor(fid, 0, 1, QColor(32, 128, 255));
+    const QList<quint32> ids = mp->fixtureIDList(fid);
+
+    Preview3D page(NULL, &doc);
+    Preview3DCommands *commands = page.editCommands();
+    QVERIFY(commands != NULL);
+    QVERIFY(doc.monitorProperties()->containsFixture(fid));
+    QVERIFY2(commands->removeFixture(fid), qPrintable(commands->lastError()));
+    QVERIFY(!mp->containsFixture(fid));
+
+    // Hide/show must not remove the fixture from the monitor either.
+    QVERIFY(commands->undo());
+    QVERIFY(mp->containsFixture(fid));
+    QCOMPARE(mp->fixtureIDList(fid), ids);
+    QCOMPARE(mp->fixtureGelColor(fid, 0, 0), QColor(255, 64, 32));
+    QCOMPARE(mp->fixtureName(fid, 0, 0), QString("Front wash"));
+    QCOMPARE(mp->fixtureFlags(fid, 0, 0), quint32(MonitorProperties::HiddenFlag |
+                                                  MonitorProperties::InvertedPanFlag));
+    QCOMPARE(mp->fixtureGelColor(fid, 0, 1), QColor(32, 128, 255));
+    QVERIFY(page.fixtureScene()->instance(fid, 0, 1) != NULL);
+
+    QVERIFY(commands->redo());
+    QVERIFY(!mp->containsFixture(fid));
+    QVERIFY(commands->undo());
+    QVERIFY(mp->containsFixture(fid));
+    QCOMPARE(mp->fixtureIDList(fid), ids);
 }
 
 QTEST_MAIN(Preview3D_Test)

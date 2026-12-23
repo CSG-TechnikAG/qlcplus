@@ -306,6 +306,16 @@ QSet<int> TrussScene::linkedPorts(int id) const
     return s;
 }
 
+void TrussScene::setState(const QList<Truss> &trusses, const QList<TrussLink> &links)
+{
+    m_trusses = trusses;
+    m_links = links;
+    m_nextId = 1;
+    for (const Truss &t : m_trusses)
+        m_nextId = qMax(m_nextId, t.id + 1);
+    emit changed();
+}
+
 void TrussScene::clear()
 {
     m_trusses.clear();

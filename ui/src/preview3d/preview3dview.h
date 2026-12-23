@@ -37,6 +37,7 @@
 class QPainter;
 class TrussScene;
 class FixtureScene;
+class Preview3DCommands;
 
 /**
  * A small software 3D renderer used by the "3D Preview" tab.
@@ -92,6 +93,8 @@ public:
     void setSelectedTruss(int id);
     int selectedTruss() const { return m_selectedId; }
 
+    /** Route viewport edits through the command/undo controller. */
+    void setEditCommands(Preview3DCommands *commands);
     /** Fixtures to render. */
     void setFixtureScene(FixtureScene *scene);
 
@@ -250,6 +253,7 @@ private:
 
     // fixture interaction
     FixtureScene *m_fixtureScene;
+    Preview3DCommands *m_editCommands = NULL;
     Preview3DRenderBackend *m_renderBackend;
     Preview3DRenderSettings m_renderSettings;
     bool m_fixtureInteractive;

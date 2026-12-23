@@ -36,6 +36,7 @@ class QXmlStreamReader;
 class QXmlStreamWriter;
 class Doc;
 class Preview3DRenderBackend;
+class Preview3DCommands;
 
 /** @addtogroup ui_preview3d UI
  * @{
@@ -56,6 +57,11 @@ public:
     TrussScene *trussScene() const { return m_trussScene; }
     /** The fixture model (for tests / other views). */
     FixtureScene *fixtureScene() const { return m_fixtureScene; }
+    /** The command/undo controller adapter (for tests / other views). */
+    Preview3DCommands *editCommands() const { return m_editCommands; }
+
+    bool undo();
+    bool redo();
 
     /** Start from scratch. */
     void clearContents();
@@ -84,6 +90,9 @@ private slots:
     void slotRendererChanged(int index);
     void slotSettings();
     void slotCapturePreview();
+    void slotUndo();
+    void slotRedo();
+    void updateUndoActions();
 
 private:
     void refresh();
@@ -113,6 +122,9 @@ private:
     QAction *m_fixtureAction;
     QAction *m_settingsAction;
     QComboBox *m_rendererCombo;
+    Preview3DCommands *m_editCommands = NULL;
+    QAction *m_undoAction = NULL;
+    QAction *m_redoAction = NULL;
     Preview3DRenderSettings m_renderSettings;
     Preview3DRenderBackend *m_renderBackend;
     Preview3DRenderer m_activeRenderer;
