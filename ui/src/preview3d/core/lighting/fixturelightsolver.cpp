@@ -641,9 +641,33 @@ QList<LightEmitter> FixtureLightSolver::solve(const FixtureDescriptor &descripto
             hasDimmerGate = true;
         }
 
-        // Shutter / strobe gates every head. Closed -> no emission at all.
+        // Shutter / strobe gates every head. Shared fixture-level shutters and
+        // a shared head-0 shutter apply to every head; per-head shutters win
+        // when present.
+        QVector<int> effectiveShutters = hasChannels ? head.shutters : QVector<int>();
+        if (hasChannels)
+        {
+            for (int global : descriptor.globalChannels)
+            {
+                if (global >= 0 && global < descriptor.channels.size() &&
+                    descriptor.channels.at(global).group == ChannelGroup::Shutter &&
+                    !effectiveShutters.contains(global))
+                    effectiveShutters << global;
+            }
+            if (effectiveShutters.isEmpty())
+            {
+                for (const FixtureHeadDescriptor &other : descriptor.heads)
+                {
+                    if (!other.shutters.isEmpty())
+                    {
+                        effectiveShutters = other.shutters;
+                        break;
+                    }
+                }
+            }
+        }
         const ShutterResult shutter = hasChannels
-                ? evaluateShutters(descriptor, head.shutters, values)
+                ? evaluateShutters(descriptor, effectiveShutters, values)
                 : ShutterResult();
         if (shutter.closed)
         {
@@ -1292,6 +1316,10 @@ QList<LightEmitter> FixtureLightSolver::solve(const FixtureDescriptor &descripto
                 em.prismSpreadDeg = prismOn ? qBound(2.5, 2.0 + 0.8 * prismFaces, 8.0) : 0.0;
                 em.prismRotationRad = prismPhase * 2.0 * M_PI;
                 em.visible = true;
+                em.animated = (profile != EmissionProfile::Steady) ||
+                        (wheelSpeed != 0.0) || goboShake || (goboRate != 0.0) ||
+                        (prismOn && prismRate != 0.0) ||
+                        (descriptor.visualType == FixtureVisualType::Derby);
                 return em;
             };
 

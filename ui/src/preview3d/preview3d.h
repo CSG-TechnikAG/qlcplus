@@ -60,6 +60,10 @@ public:
     /** Start from scratch. */
     void clearContents();
 
+    /** D2: Design-mode Live preview toggle (default off). */
+    bool isLivePreviewEnabled() const;
+    void setLivePreviewEnabled(bool on);
+
     /*********************************************************************
      * Load & Save
      *********************************************************************/
@@ -72,6 +76,7 @@ private slots:
     void slotReset();
     void slotGridToggled(bool on);
     void slotBeamPreviewToggled(bool on);
+    void slotLivePreviewToggled(bool on);
     void slotTrussToggled(bool on);
     void slotFixtureToggled(bool on);
     void slotTrussSceneChanged();
@@ -103,6 +108,7 @@ private:
     QAction *m_resetAction;
     QAction *m_gridAction;
     QAction *m_beamPreviewAction;
+    QAction *m_livePreviewAction;
     QAction *m_trussAction;
     QAction *m_fixtureAction;
     QAction *m_settingsAction;

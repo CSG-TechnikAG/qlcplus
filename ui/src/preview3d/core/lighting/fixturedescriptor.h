@@ -379,6 +379,7 @@ struct LightEmitter
     double prismRotationRad = 0.0;
     bool visible = true;
     bool fallbackVisual = false;
+    bool animated = false;
 };
 
 } // namespace preview3d

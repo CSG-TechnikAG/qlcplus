@@ -31,6 +31,9 @@
 #include "qlcfixturedefcache.h"
 #include "preview3dview.h"
 #include "trussscene.h"
+#include "preview3d.h"
+#include <QXmlStreamWriter>
+#include <QXmlStreamReader>
 #include "../../../engine/test/common/resource_paths.h"
 
 void Preview3D_Test::backendNamesRoundTrip()
@@ -472,6 +475,7 @@ void Preview3D_Test::multiHeadRespectsMasterAndShutter()
     fx->setAddress(0);
     fx->setChannels(4);
     QVERIFY(doc.addFixture(fx));
+    doc.monitorProperties()->setFixturePosition(fx->id(), 0, 0, QVector3D(1000, 1000, 0));
 
     FixtureScene scene(&doc);
     scene.setLive(true);
@@ -713,6 +717,157 @@ void Preview3D_Test::bvhBeamCollisionSwitch()
     QVERIFY(qAbs(legacyStage - tStage) < 0.05);
     double legacyTruss = view.beamRay(QVector3D(0.0f, 0.15f, 3.5f), QVector3D(0, 0, -1));
     QVERIFY(qAbs(legacyTruss - hit.t) < 0.05);
+}
+
+namespace
+{
+std::unique_ptr<QLCFixtureDef> makeSingleDimmerDefinition()
+{
+    std::unique_ptr<QLCFixtureDef> def(new QLCFixtureDef());
+    def->setManufacturer("QLC+ Test");
+    def->setModel("Dimmer");
+    def->setType(QLCFixtureDef::Dimmer);
+    addTestChannel(def.get(), "Dimmer", QLCChannel::Intensity,
+                   QLCChannel::IntensityDimmer);
+    QLCFixtureMode *mode = new QLCFixtureMode(def.get());
+    mode->setName("Default");
+    mode->insertChannel(def->channels().at(0), 0);
+    def->addMode(mode);
+    return def;
+}
+}
+
+void Preview3D_Test::designLivePreviewToggle()
+{
+    std::unique_ptr<QLCFixtureDef> def = makeSingleDimmerDefinition();
+    Doc doc(NULL);
+    Fixture *fx = new Fixture(&doc);
+    QLCFixtureMode *mode = def->modes().first();
+    fx->setFixtureDefinition(def.get(), mode);
+    fx->setName("Wash");
+    fx->setAddress(0);
+    fx->setChannels(1);
+    QVERIFY(doc.addFixture(fx));
+    const quint32 fid = fx->id();
+    doc.monitorProperties()->setFixturePosition(fid, 0, 0, QVector3D(1000, 1000, 0));
+
+    FixtureScene scene(&doc);
+    QCOMPARE(doc.mode(), Doc::Design);
+    QVERIFY(!scene.isLive());
+    QVERIFY(!scene.isLivePreview());
+    QCOMPARE(scene.liveSource(), preview3d::LiveSource::None);
+
+    fx->setChannelValues(QByteArray::fromHex("80"));
+    scene.setLivePreview(true);
+    QVERIFY(scene.isLive());
+    QVERIFY(scene.isLivePreview());
+    QVERIFY(!scene.isOperateLive());
+    QCOMPARE(scene.liveSource(), preview3d::LiveSource::DesignLivePreview);
+    QCOMPARE(doc.mode(), Doc::Design);
+    const FixtureInstance *fi = scene.instance(fid);
+    QVERIFY(fi != NULL);
+    QVERIFY(fi->live);
+    QVERIFY(qAbs(fi->liveIntensity - 128.0 / 255.0) < 0.01);
+    QCOMPARE(scene.liveState().source, preview3d::LiveSource::DesignLivePreview);
+
+    // Editing remains enabled and live lighting stays active.
+    scene.setPosition(fid, QVector3D(1.5f, 1.5f, 2.0f));
+    fi = scene.instance(fid);
+    QVERIFY(fi != NULL && fi->live);
+    QCOMPARE(doc.mode(), Doc::Design);
+
+    scene.setLivePreview(false);
+    QVERIFY(!scene.isLive());
+    QCOMPARE(scene.liveSource(), preview3d::LiveSource::None);
+    fi = scene.instance(fid);
+    QVERIFY(!fi->live);
+    QCOMPARE(fi->liveIntensity, 0.0);
+    QCOMPARE(doc.mode(), Doc::Design);
+
+    // Operate mode always streams live with a distinct source flag.
+    doc.setMode(Doc::Operate);
+    QVERIFY(scene.isLive());
+    QVERIFY(scene.isOperateLive());
+    QCOMPARE(scene.liveSource(), preview3d::LiveSource::Operate);
+    doc.setMode(Doc::Design);
+    QVERIFY(!scene.isLive());
+    QCOMPARE(doc.mode(), Doc::Design);
+}
+
+void Preview3D_Test::linkedAndPerHeadPlacements()
+{
+    std::unique_ptr<QLCFixtureDef> def = makeSingleDimmerDefinition();
+    Doc doc(NULL);
+    Fixture *fx = new Fixture(&doc);
+    QLCFixtureMode *mode = def->modes().first();
+    fx->setFixtureDefinition(def.get(), mode);
+    fx->setName("Wash");
+    fx->setAddress(0);
+    fx->setChannels(1);
+    QVERIFY(doc.addFixture(fx));
+    const quint32 fid = fx->id();
+
+    MonitorProperties *mp = doc.monitorProperties();
+    mp->setFixturePosition(fid, 0, 0, QVector3D(1000, 1000, 0));
+    mp->setFixturePosition(fid, 0, 1, QVector3D(2500, 1500, 0));
+    mp->setFixtureGelColor(fid, 0, 1, QColor(0, 255, 0));
+    mp->setFixturePosition(fid, 1, 0, QVector3D(1500, 2500, 0));
+
+    FixtureScene scene(&doc);
+    const FixtureInstance *base = scene.instance(fid, 0, 0);
+    const FixtureInstance *linked = scene.instance(fid, 0, 1);
+    const FixtureInstance *head = scene.instance(fid, 1, 0);
+    QVERIFY(base != NULL);
+    QVERIFY(linked != NULL);
+    QVERIFY(head != NULL);
+    QVERIFY((base->pos - linked->pos).length() > 0.5f);
+    QVERIFY((base->pos - head->pos).length() > 0.2f);
+    QCOMPARE(linked->color, QColor(0, 255, 0));
+    QCOMPARE(linked->linkedIndex, 1);
+    QCOMPARE(head->headIndex, 1);
+
+    const QList<preview3d::FixturePlacement> placements = scene.placements();
+    bool foundLinked = false;
+    bool foundHead = false;
+    for (const preview3d::FixturePlacement &p : placements)
+    {
+        if (p.key.fixtureId == fid && p.key.linkedIndex == 1 && p.key.headIndex == 0)
+            foundLinked = true;
+        if (p.key.fixtureId == fid && p.key.headIndex == 1 && p.key.linkedIndex == 0)
+            foundHead = true;
+    }
+    QVERIFY(foundLinked);
+    QVERIFY(foundHead);
+}
+
+void Preview3D_Test::livePreviewViewFlagRoundTrip()
+{
+    Doc doc(NULL);
+    QString xml;
+    {
+        Preview3D page(NULL, &doc);
+        QVERIFY(!page.isLivePreviewEnabled());
+        QVERIFY(page.fixtureScene() != NULL);
+        QVERIFY(!page.fixtureScene()->isLivePreview());
+        page.setLivePreviewEnabled(true);
+        QVERIFY(page.isLivePreviewEnabled());
+        QVERIFY(page.fixtureScene()->isLivePreview());
+        QCOMPARE(doc.mode(), Doc::Design);
+        QXmlStreamWriter writer(&xml);
+        QVERIFY(page.saveXML(&writer));
+        QVERIFY(xml.contains("LivePreview=\"true\""));
+    }
+    {
+        Preview3D page(NULL, &doc);
+        QVERIFY(!page.isLivePreviewEnabled());
+        QXmlStreamReader reader(xml);
+        QVERIFY(reader.readNextStartElement());
+        QCOMPARE(reader.name(), QString("Preview3D"));
+        QVERIFY(page.loadXML(reader));
+        QVERIFY(page.isLivePreviewEnabled());
+        QVERIFY(page.fixtureScene()->isLivePreview());
+        QCOMPARE(doc.mode(), Doc::Design);
+    }
 }
 
 QTEST_MAIN(Preview3D_Test)

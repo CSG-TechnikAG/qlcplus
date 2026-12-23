@@ -11,7 +11,7 @@ tested, deferred, and decided during implementation.
 | Setup | done | Version bumped to 4.21 (4.21.0 project version). |
 | M0 — spikes/guardrails | in progress | Build gates/core skeleton done; OpenXR probe next. |
 | Pre-M1 P1/P2 | done | P1 (B1) and P2 (B5) fixed with regression tests. |
-| M1 — core/solver/collision/commands/schema | in progress | WP 1.1, 1.2, 1.3 done (core collision BVH/world/builders + preview beam switch). |
+| M1 — core/solver/collision/commands/schema | in progress | WP 1.1–1.3, 1.6 done; commands/undo and schema v2 next. |
 | M2 — Vulkan engine v2 | pending | |
 | M3 — hybrid RT/tiers | pending | |
 | M4 — environment import | pending | |
@@ -47,6 +47,8 @@ test in the build), **pending** (deferred hardware validation).
 | M1.2 fixture contract solver | verified local + CI | `preview3dcontract_test` (32 contract rows + 5 extra tests) |
 | M1.3 CPU collision BVH/world | verified local + CI | `preview3dcollision_test` (100k rays vs brute force, masks, materials, room/stage/truss/fixture block) |
 | M1.3 preview beam BVH switch | verified local | `preview3d_test bvhBeamCollisionSwitch`; legacy via `QLC_PREVIEW3D_LEGACY_BEAM_COLLISION=1` |
+| M1.6 solver/adapters in legacy renderers | verified local + CI | `preview3d_test` (live fields mapped from core solver; core smoke simulator; linked/per-head placements; B2/B3/B4/B6 covered) |
+| M1.6 D2 Design Live preview | verified local + CI | `preview3d_test designLivePreviewToggle`, `livePreviewViewFlagRoundTrip` (default off, view flag round-trip, mode unchanged) |
 
 M1.3 beam collision differences vs legacy capsules: truss chords/braces use
 triangle prisms (slightly smaller radius than the old 30/18 mm capsules), so

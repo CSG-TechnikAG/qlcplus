@@ -7,6 +7,10 @@
   views stay in sync; the vertical placement (height) and tilt are 3D-only and
   are persisted with the 3D Preview.
 
+  Live values are produced by the headless FixtureLightSolver through
+  FixtureDescriptorAdapter. FixtureScene keeps the legacy FixtureInstance
+  fields as an adapter for the software/OpenGL renderers.
+
   Licensed under the Apache License, Version 2.0 (the "License");
   you may not use this file except in compliance with the License.
   You may obtain a copy of the License at
@@ -28,6 +32,10 @@
 #include <QXmlStreamReader>
 #include <QXmlStreamWriter>
 #include <QElapsedTimer>
+
+#include "lighting/fixturedescriptor.h"
+#include "lighting/fixturelightsolver.h"
+#include "lighting/smokesimulation.h"
 
 class Doc;
 class Fixture;
@@ -51,10 +59,12 @@ enum class FixtureModel
     Smoke       ///< fog / haze machine (chassis + nozzle + fluid tank)
 };
 
-/** One fixture placed in the 3D Preview. */
+/** One fixture placement in the 3D Preview. */
 struct FixtureInstance
 {
     quint32 id = 0;
+    int headIndex = 0;                  // monitor placement identity
+    int linkedIndex = 0;
     QString name;
     QVector3D pos;                      // world metres (x, y, z)
     double yaw = 0.0;                   // degrees, from the Fixture Monitor
@@ -72,8 +82,8 @@ struct FixtureInstance
     double lightIntensity = 1.0;
     double smokeIntensity = 1.0;        // fog/haze output channel, independent of the light
 
-    // Live (operate-mode) values. When `live` is false the renderer falls back
-    // to the static colour / orientation above.
+    // Live values from the solver. When `live` is false the renderer falls
+    // back to the static colour / orientation above.
     bool live = false;
     double liveIntensity = 1.0;         // 0..1, from dimmer / master / shutter
     QColor liveColor = QColor(255, 255, 255);
@@ -97,6 +107,8 @@ class FixtureScene final : public QObject
     Q_OBJECT
 
 public:
+    using SmokeParticle = preview3d::SmokeParticle;
+
     FixtureScene(Doc *doc, QObject *parent = NULL);
 
     /** Rebuild the list from the document's fixtures (keeps 3D extras). */
@@ -109,10 +121,14 @@ public:
 
     const QList<FixtureInstance> &fixtures() const { return m_fixtures; }
     FixtureInstance *instance(quint32 id);
+    FixtureInstance *instance(quint32 id, int headIndex, int linkedIndex);
+    const FixtureInstance *instance(quint32 id) const;
     int indexOf(quint32 id) const;
+    int indexOf(quint32 id, int headIndex, int linkedIndex) const;
 
     /** Move in the world (metres). x/y are written back to the Fixture Monitor. */
     void setPosition(quint32 id, const QVector3D &pos);
+    void setPosition(quint32 id, int headIndex, int linkedIndex, const QVector3D &pos);
     /** Set yaw (deg, synced to the Monitor) and pitch (deg, 3D only). */
     void setOrientation(quint32 id, double yaw, double pitch);
     /** Set the 3D-only height (metres) of a fixture. */
@@ -122,30 +138,30 @@ public:
     /** True when a fixture should get a 3D model (dimmers and LEDs). */
     static bool isRenderable(Fixture *fx);
 
-    /** True while operate-mode live values are being tracked. */
-    bool isLive() const { return m_live; }
-    /** Enable/disable live value tracking (called on mode changes). */
+    /** True while operate-mode live values OR Design live preview are active. */
+    bool isLive() const { return m_live || m_livePreview; }
+    /** True while Doc is in Operate (live tracking is always on). */
+    bool isOperateLive() const { return m_live; }
+    /** D2: explicit Design-mode live preview toggle, off by default. */
+    bool isLivePreview() const { return m_livePreview; }
+    void setLivePreview(bool on);
+    /** Enable/disable operate live value tracking (called on mode changes). */
     void setLive(bool on);
+    /** Source tag for the current live stream. */
+    preview3d::LiveSource liveSource() const;
 
-    /** A single volumetric smoke puff (world space). */
-    struct SmokeParticle
-    {
-        QVector3D pos;
-        QVector3D vel;          // internal
-        double age = 0.0;       // internal
-        double life = 1.0;      // internal
-        double size = 0.2;      // world radius (metres)
-        double alpha = 0.0;     // 0..1
-        double seed = 0.0;      // stochastic turbulence phase
-        bool haze = false;      // fine atmospheric haze vs dense fog
-        QColor color = QColor(205, 210, 217);
-    };
+    /** Core descriptors and placements mirrored by this adapter. */
+    const QHash<quint32, preview3d::FixtureDescriptor> &descriptors() const { return m_descriptors; }
+    const preview3d::FixtureDescriptor *descriptor(quint32 id) const;
+    QList<preview3d::FixturePlacement> placements() const;
+    preview3d::SceneLiveState liveState() const;
+
     /** Puffs emitted by a smoke machine (empty for other fixtures). */
     const QList<SmokeParticle> &smokeParticles(quint32 id) const;
 
     /** Smoothed atmospheric haze/fog levels from hazer/fogger activity. */
-    double hazeLevel() const { return m_hazeLevel; }
-    double fogLevel() const { return m_fogLevel; }
+    double hazeLevel() const { return m_smokeSimulator.hazeLevel(); }
+    double fogLevel() const { return m_smokeSimulator.fogLevel(); }
 
     /*********************************************************************
      * Load & Save (3D-only extras)
@@ -156,7 +172,7 @@ public:
 signals:
     /** Emitted when the placement/model changes (a user edit). */
     void changed();
-    /** Emitted for operate-mode live value changes (never a user edit). */
+    /** Emitted for live value changes (never a user edit). */
     void liveChanged();
 
 private slots:
@@ -165,18 +181,28 @@ private slots:
     void slotSmokeTick();
 
 private:
+    bool liveTrackingActive() const { return m_live || m_livePreview; }
+    void updateLiveTrackingState();
     void readFromMonitor(FixtureInstance &fi);
-    void writePosition(quint32 id, const QVector3D &pos);
-    void writeRotation(quint32 id, double yaw);
-    void updateModel(FixtureInstance &fi, Fixture *fx);
-    void buildLiveCache(quint32 id, Fixture *fx);
+    void writePosition(quint32 id, int headIndex, int linkedIndex, const QVector3D &pos);
+    void writeRotation(quint32 id, int headIndex, int linkedIndex, double yaw);
+    void updateModel(FixtureInstance &fi, const preview3d::FixtureDescriptor &descriptor);
     void updateLive();
-    void updateSmoke(double dt);
+    void tickSmoke(double dt);
+    preview3d::FixturePlacement placementFromInstance(
+            const FixtureInstance &fi,
+            const preview3d::FixtureDescriptor &descriptor) const;
 
     Doc *m_doc;
     bool m_writing = false;
     bool m_clearing = false;
     QList<FixtureInstance> m_fixtures;
+    QHash<quint32, preview3d::FixtureDescriptor> m_descriptors;
+    preview3d::FixtureLightSolver m_solver;
+    preview3d::SmokeSimulator m_smokeSimulator;
+    preview3d::SceneLiveState m_liveStateSnapshot;
+    quint64 m_liveSequence = 0;
+    double m_liveTime = 0.0;
 
     struct Extras
     {
@@ -186,37 +212,14 @@ private:
     };
     QMap<quint32, Extras> m_extras;     // survives rebuild()
 
-    // Live value tracking (operate mode)
-    struct LiveCache
-    {
-        int dimmer = -1;
-        int master = -1;
-        int pan = -1;
-        int tilt = -1;
-        double panMax = 360.0;
-        double tiltMax = 270.0;
-        QVector<quint32> rgb;
-        QVector<quint32> cmy;
-        QVector<quint32> shutter;
-    };
-    QHash<quint32, LiveCache> m_liveCache;
     QList<QPointer<Fixture> > m_liveFixtures;    // fixtures whose valuesChanged we watch
     QTimer *m_liveTimer;                // coalesces rapid updates
     QTimer *m_animTimer;                // drives strobe/rainbow/gobo/prism animation
     QTimer *m_smokeTimer;               // drives the smoke simulation
     QElapsedTimer m_animClock;
-    bool m_live;
-    bool m_animating;
-
-    struct SmokeState
-    {
-        QList<SmokeParticle> particles;
-        double accum = 0.0;
-    };
-    QHash<quint32, SmokeState> m_smoke;
-    QList<SmokeParticle> m_noSmoke;     // returned for non-smoke fixtures
-    double m_hazeLevel = 0.0;
-    double m_fogLevel = 0.0;
+    bool m_live = false;                // Operate mode
+    bool m_livePreview = false;         // D2 Design live preview
+    bool m_animating = false;
 };
 
 #endif // FIXTURESCENE_H

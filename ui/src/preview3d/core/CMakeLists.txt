@@ -14,6 +14,7 @@ add_library(${module_name} STATIC
     protocol/snapshotcodec.cpp protocol/snapshotcodec.h
 )
 
+set_target_properties(${module_name} PROPERTIES POSITION_INDEPENDENT_CODE ON)
 target_compile_features(${module_name} PUBLIC cxx_std_17)
 target_include_directories(${module_name} PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(${module_name} PUBLIC

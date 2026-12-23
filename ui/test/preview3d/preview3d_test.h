@@ -28,6 +28,9 @@ private slots:
     void hidingFixturePreservesMonitorData();
     void fixtureDescriptorAdapterCoversLibrary();
     void bvhBeamCollisionSwitch();
+    void designLivePreviewToggle();
+    void linkedAndPerHeadPlacements();
+    void livePreviewViewFlagRoundTrip();
 };
 
 #endif

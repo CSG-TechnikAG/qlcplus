@@ -52,6 +52,7 @@ Preview3D::Preview3D(QWidget *parent, Doc *doc)
     , m_infoLabel(NULL)
     , m_renderStatusLabel(NULL)
     , m_toolbar(NULL)
+    , m_livePreviewAction(NULL)
     , m_settingsAction(NULL)
     , m_rendererCombo(NULL)
     , m_renderBackend(NULL)
@@ -105,6 +106,12 @@ Preview3D::Preview3D(QWidget *parent, Doc *doc)
     m_beamPreviewAction->setChecked(false);
     m_beamPreviewAction->setToolTip(tr("Show static beams in design mode"));
     connect(m_beamPreviewAction, &QAction::toggled, this, &Preview3D::slotBeamPreviewToggled);
+
+    m_livePreviewAction = m_toolbar->addAction(AppIcons::icon("fixtures", 24), tr("Live preview"));
+    m_livePreviewAction->setCheckable(true);
+    m_livePreviewAction->setChecked(false);
+    m_livePreviewAction->setToolTip(tr("Render live DMX / Simple Desk values while editing in Design mode"));
+    connect(m_livePreviewAction, &QAction::toggled, this, &Preview3D::slotLivePreviewToggled);
 
     m_toolbar->addSeparator();
 
@@ -217,6 +224,8 @@ void Preview3D::clearContents()
         m_gridAction->setChecked(true);
     if (m_beamPreviewAction != NULL)
         m_beamPreviewAction->setChecked(false);
+    if (m_livePreviewAction != NULL)
+        m_livePreviewAction->setChecked(false);
     if (m_trussAction != NULL)
         m_trussAction->setChecked(false);
     if (m_fixtureAction != NULL)
@@ -381,6 +390,9 @@ void Preview3D::updateRenderStatus()
             text += tr("  \u00b7  GPU fallback");
         if (m_renderDiagnostic.isEmpty() == false)
             text += tr("  \u00b7  %1").arg(m_renderDiagnostic);
+        if (m_doc != NULL && m_doc->mode() == Doc::Design &&
+            m_fixtureScene != NULL && m_fixtureScene->isLivePreview())
+            text += tr("  \u00b7  Live preview (Design)");
     }
     m_renderStatusLabel->setText(text);
     m_renderStatusLabel->setToolTip(diagnosticsText());
@@ -481,6 +493,7 @@ bool Preview3D::saveXML(QXmlStreamWriter *doc) const
     doc->writeAttribute("TargetZ", QString::number(target.z(), 'g', 8));
     doc->writeAttribute("Grid", (m_gridAction != NULL && m_gridAction->isChecked()) ? "true" : "false");
     doc->writeAttribute("BeamPreview", (m_beamPreviewAction != NULL && m_beamPreviewAction->isChecked()) ? "true" : "false");
+    doc->writeAttribute("LivePreview", (m_livePreviewAction != NULL && m_livePreviewAction->isChecked()) ? "true" : "false");
     doc->writeAttribute("Panel", (m_trussAction != NULL && m_trussAction->isChecked()) ? "true" : "false");
 
     if (m_trussScene != NULL)
@@ -504,6 +517,7 @@ bool Preview3D::loadXML(QXmlStreamReader &root)
     const QXmlStreamAttributes a = root.attributes();
     const bool grid = (a.value("Grid") != "false");
     const bool beamPreview = (a.value("BeamPreview") == "true");
+    const bool livePreview = (a.value("LivePreview") == "true");
     const bool panel = (a.value("Panel") == "true");
 
     m_loading = true;
@@ -543,6 +557,8 @@ bool Preview3D::loadXML(QXmlStreamReader &root)
         m_gridAction->setChecked(grid);
     if (m_beamPreviewAction != NULL)
         m_beamPreviewAction->setChecked(beamPreview);
+    if (m_livePreviewAction != NULL)
+        m_livePreviewAction->setChecked(livePreview);
     if (m_trussAction != NULL)
         m_trussAction->setChecked(panel);
 
@@ -579,6 +595,26 @@ void Preview3D::slotReset()
 {
     if (m_view != NULL)
         m_view->resetView();
+}
+
+bool Preview3D::isLivePreviewEnabled() const
+{
+    return (m_livePreviewAction != NULL) && m_livePreviewAction->isChecked();
+}
+
+void Preview3D::setLivePreviewEnabled(bool on)
+{
+    if (m_livePreviewAction != NULL)
+        m_livePreviewAction->setChecked(on);
+    else if (m_fixtureScene != NULL)
+        m_fixtureScene->setLivePreview(on);
+}
+
+void Preview3D::slotLivePreviewToggled(bool on)
+{
+    if (m_fixtureScene != NULL)
+        m_fixtureScene->setLivePreview(on);
+    updateRenderStatus();
 }
 
 void Preview3D::slotGridToggled(bool on)

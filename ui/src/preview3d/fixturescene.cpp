@@ -10,13 +10,11 @@
 */
 
 #include <QtMath>
-#include <QSize>
 #include <QTimer>
 #include <QQuaternion>
-#include <QRandomGenerator>
-#include <QFileInfo>
 
 #include "fixturescene.h"
+#include "fixturedescriptoradapter.h"
 #include "doc.h"
 #include "fixture.h"
 #include "monitorproperties.h"
@@ -24,9 +22,29 @@
 #include "qlcfixturemode.h"
 #include "qlcfixturehead.h"
 #include "qlcchannel.h"
-#include "qlccapability.h"
 #include "qlcphysical.h"
 #include "stagegeometry.h"
+
+static_assert(int(FixtureModel::Dimmer) == int(preview3d::FixtureVisualType::Dimmer) &&
+              int(FixtureModel::MovingHead) == int(preview3d::FixtureVisualType::MovingHead) &&
+              int(FixtureModel::Smoke) == int(preview3d::FixtureVisualType::Smoke),
+              "FixtureModel and core FixtureVisualType must stay aligned");
+
+namespace
+{
+
+QColor srgbFromLinear(const QVector3D &c)
+{
+    auto conv = [](float v) {
+        v = qBound(0.0f, v, 1.0f);
+        const float s = (v <= 0.0031308f) ? (12.92f * v)
+                                          : (1.055f * qPow(v, 1.0f / 2.4f) - 0.055f);
+        return qBound(0.0f, s, 1.0f);
+    };
+    return QColor::fromRgbF(conv(c.x()), conv(c.y()), conv(c.z()));
+}
+
+} // namespace
 
 FixtureScene::FixtureScene(Doc *doc, QObject *parent)
     : QObject(parent)
@@ -34,8 +52,6 @@ FixtureScene::FixtureScene(Doc *doc, QObject *parent)
     , m_liveTimer(NULL)
     , m_animTimer(NULL)
     , m_smokeTimer(NULL)
-    , m_live(false)
-    , m_animating(false)
 {
     m_liveTimer = new QTimer(this);
     m_liveTimer->setSingleShot(true);
@@ -55,26 +71,19 @@ FixtureScene::FixtureScene(Doc *doc, QObject *parent)
         connect(m_doc, &Doc::fixtureAdded, this, &FixtureScene::rebuild);
         connect(m_doc, &Doc::fixtureRemoved, this, &FixtureScene::rebuild);
         connect(m_doc, &Doc::fixtureChanged, this, &FixtureScene::rebuild);
-        // While Doc is cleared the fixture list is momentarily stale (fixtures
-        // are deleted before fixtureRemoved() is emitted).
         connect(m_doc, &Doc::clearing, this, [this]() {
             m_clearing = true;
-            // Drop references to fixtures that are about to be deleted.
             m_liveFixtures.clear();
-            m_liveCache.clear();
             m_liveTimer->stop();
             m_animTimer->stop();
         });
         connect(m_doc, &Doc::cleared, this, [this]() { m_clearing = false; rebuild(); });
-        // Live preview is only meaningful while running.
         connect(m_doc, &Doc::modeChanged, this,
                 [this](Doc::Mode mode) { setLive(mode == Doc::Operate); });
         if (m_doc->monitorProperties() != NULL)
             connect(m_doc->monitorProperties(), &MonitorProperties::fixtureItemChanged,
                     this, [this](quint32) { if (!m_writing && !m_clearing) rebuild(); });
 
-        // A Stage Geometry calibration carries the full 3D position, including
-        // the height that the Fixture Monitor does not know about.
         StageGeometry *sg = StageGeometry::instance();
         if (sg != NULL)
             connect(sg, &StageGeometry::fixturePositionChanged, this,
@@ -83,11 +92,11 @@ FixtureScene::FixtureScene(Doc *doc, QObject *parent)
                         if (!m_clearing)
                             rebuild();
                     });
-
-        m_live = (m_doc->mode() == Doc::Operate);
-        if (m_live)
-            m_animClock.start();
     }
+
+    m_live = (m_doc != NULL && m_doc->mode() == Doc::Operate);
+    if (m_live)
+        m_animClock.start();
     rebuild();
 }
 
@@ -111,7 +120,6 @@ bool FixtureScene::isRenderable(Fixture *fx)
     case QLCFixtureDef::Hazer:
         return true;
     case QLCFixtureDef::Effect:
-        // Effects are a broad bucket; only render the derby-like ones.
         return fx->name().contains("derby", Qt::CaseInsensitive)
             || (fx->fixtureDef() != NULL
                 && fx->fixtureDef()->model().contains("derby", Qt::CaseInsensitive));
@@ -122,9 +130,25 @@ bool FixtureScene::isRenderable(Fixture *fx)
 
 int FixtureScene::indexOf(quint32 id) const
 {
+    // Prefer the base placement (head 0, linked 0) when present.
+    for (int i = 0; i < m_fixtures.size(); ++i)
+        if (m_fixtures.at(i).id == id && m_fixtures.at(i).headIndex == 0 &&
+            m_fixtures.at(i).linkedIndex == 0)
+            return i;
     for (int i = 0; i < m_fixtures.size(); ++i)
         if (m_fixtures.at(i).id == id)
             return i;
+    return -1;
+}
+
+int FixtureScene::indexOf(quint32 id, int headIndex, int linkedIndex) const
+{
+    for (int i = 0; i < m_fixtures.size(); ++i)
+    {
+        const FixtureInstance &fi = m_fixtures.at(i);
+        if (fi.id == id && fi.headIndex == headIndex && fi.linkedIndex == linkedIndex)
+            return i;
+    }
     return -1;
 }
 
@@ -134,173 +158,49 @@ FixtureInstance *FixtureScene::instance(quint32 id)
     return (i >= 0) ? &m_fixtures[i] : NULL;
 }
 
-static bool smokeHasLightSource(Fixture *fx)
+const FixtureInstance *FixtureScene::instance(quint32 id) const
 {
-    if (fx == NULL)
-        return false;
-
-    QLCPhysical ph;
-    if (fx->fixtureMode() != NULL)
-        ph = fx->fixtureMode()->physical();
-    if (ph.isEmpty() && fx->fixtureDef() != NULL)
-        ph = fx->fixtureDef()->physical();
-    const QString bulb = ph.bulbType().trimmed().toLower();
-    if (bulb.contains(QStringLiteral("led")) || bulb.contains(QStringLiteral("laser")) ||
-        bulb.contains(QStringLiteral("halogen")) || bulb.contains(QStringLiteral("discharge")))
-        return true;
-
-    for (quint32 i = 0; i < fx->channels(); ++i)
-    {
-        const QLCChannel *channel = fx->channel(i);
-        if (channel == NULL)
-            continue;
-        const QString name = channel->name().toLower();
-        if (channel->group() == QLCChannel::Colour ||
-            channel->colour() != QLCChannel::NoColour)
-            return true;
-        if (name.contains(QStringLiteral("led")) ||
-            name.contains(QStringLiteral("light")) ||
-            name.contains(QStringLiteral("lamp")) ||
-            name.contains(QStringLiteral("strobe")))
-            return true;
-        if (channel->group() == QLCChannel::Intensity &&
-            (name.contains(QStringLiteral("dimmer")) ||
-             name.contains(QStringLiteral("master"))))
-            return true;
-    }
-    return false;
+    const int i = indexOf(id);
+    return (i >= 0) ? &m_fixtures.at(i) : NULL;
 }
 
-void FixtureScene::updateModel(FixtureInstance &fi, Fixture *fx)
+FixtureInstance *FixtureScene::instance(quint32 id, int headIndex, int linkedIndex)
 {
-    switch (fx->type())
-    {
-    case QLCFixtureDef::Dimmer:
-        // A single dimmer channel drives a conventional lantern; a multi-channel
-        // device is a dimmer pack.
-        fi.model = (fx->channels() <= 1) ? FixtureModel::Lamp : FixtureModel::Dimmer;
-        break;
-    case QLCFixtureDef::LEDBarBeams:
-    case QLCFixtureDef::LEDBarPixels:
-        fi.model = FixtureModel::Bar;
-        break;
-    case QLCFixtureDef::Flower:
-    case QLCFixtureDef::Effect:
-        fi.model = FixtureModel::Derby;
-        break;
-    case QLCFixtureDef::MovingHead:
-        fi.model = FixtureModel::MovingHead;
-        break;
-    case QLCFixtureDef::Scanner:
-        fi.model = FixtureModel::Scanner;
-        break;
-    case QLCFixtureDef::Strobe:
-        fi.model = FixtureModel::Strobe;
-        break;
-    case QLCFixtureDef::Laser:
-        fi.model = FixtureModel::Laser;
-        break;
-    case QLCFixtureDef::Smoke:
-    case QLCFixtureDef::Hazer:
-        fi.model = FixtureModel::Smoke;
-        break;
-    default:
-        fi.model = FixtureModel::Par;
-        break;
-    }
+    const int i = indexOf(id, headIndex, linkedIndex);
+    return (i >= 0) ? &m_fixtures[i] : NULL;
+}
 
-    QString smokeLabel = fx->name().toLower();
-    if (fx->fixtureDef() != NULL)
-        smokeLabel += QLatin1Char(' ') + fx->fixtureDef()->model().toLower();
-    // Some hazer definitions are filed as generic Smoke in older fixture packs.
-    fi.hazer = (fx->type() == QLCFixtureDef::Hazer) ||
-               smokeLabel.contains(QStringLiteral("haze"));
-    fi.hasLight = (fi.model != FixtureModel::Smoke) ? true : smokeHasLightSource(fx);
+const preview3d::FixtureDescriptor *FixtureScene::descriptor(quint32 id) const
+{
+    auto it = m_descriptors.constFind(id);
+    return (it != m_descriptors.constEnd()) ? &it.value() : NULL;
+}
+
+preview3d::LiveSource FixtureScene::liveSource() const
+{
+    if (m_live)
+        return preview3d::LiveSource::Operate;
+    if (m_livePreview)
+        return preview3d::LiveSource::DesignLivePreview;
+    return preview3d::LiveSource::None;
+}
+
+void FixtureScene::updateModel(FixtureInstance &fi,
+                               const preview3d::FixtureDescriptor &descriptor)
+{
+    fi.model = static_cast<FixtureModel>(int(descriptor.visualType));
+    fi.size = descriptor.size;
+    double lens = descriptor.lensMaxDeg;
+    if (!(lens > 0.0))
+        lens = descriptor.lensMinDeg;
+    fi.beamDeg = (lens > 1.0) ? lens : 25.0;
+    fi.ledCols = qMax(1, descriptor.ledCols);
+    fi.ledRows = qMax(1, descriptor.ledRows);
+    fi.hazer = descriptor.isHazer;
+    fi.hasLight = descriptor.hasLight;
     fi.lightColor = fi.color;
     fi.lightIntensity = 1.0;
     fi.smokeIntensity = 1.0;
-
-    QLCPhysical ph;
-    // The mode's physical is authoritative for an instance (it carries the LED
-    // <Layout>); fall back to the definition's global physical.
-    if (fx->fixtureMode() != NULL)
-        ph = fx->fixtureMode()->physical();
-    if (ph.isEmpty() && fx->fixtureDef() != NULL)
-        ph = fx->fixtureDef()->physical();
-
-    // Generic dimmers carry synthetic physical data (300 mm per channel), so
-    // ignore their dimensions and fall back to the type defaults below.
-    const bool genericDimmer = (fx->fixtureDef() != NULL
-        && fx->fixtureDef()->manufacturer() == KXMLFixtureGeneric
-        && fx->fixtureDef()->model() == KXMLFixtureGeneric);
-    if (genericDimmer)
-        ph = QLCPhysical();
-
-    if (!ph.isEmpty() && ph.width() > 0 && ph.height() > 0 && ph.depth() > 0)
-    {
-        fi.size = QVector3D(qMax(0.05, ph.width() / 1000.0),
-                            qMax(0.05, ph.depth() / 1000.0),
-                            qMax(0.05, ph.height() / 1000.0));
-    }
-    else
-    {
-        // Generic fixtures have no physical data: sensible defaults per type.
-        switch (fi.model)
-        {
-        case FixtureModel::Dimmer:
-            fi.size = QVector3D(0.42, 0.20, 0.09);   // flat rack pack
-            break;
-        case FixtureModel::Lamp:
-            fi.size = QVector3D(0.30, 0.34, 0.30);   // theatre lantern
-            break;
-        case FixtureModel::Bar:
-            fi.size = QVector3D(1.0, 0.12, 0.12);
-            break;
-        case FixtureModel::Derby:
-            fi.size = QVector3D(0.30, 0.30, 0.20);
-            break;
-        case FixtureModel::MovingHead:
-            fi.size = QVector3D(0.30, 0.30, 0.45);
-            break;
-        case FixtureModel::Scanner:
-            fi.size = QVector3D(0.38, 0.30, 0.24);
-            break;
-        case FixtureModel::Strobe:
-            fi.size = QVector3D(0.42, 0.18, 0.20);
-            break;
-        case FixtureModel::Laser:
-            fi.size = QVector3D(0.28, 0.18, 0.16);
-            break;
-        case FixtureModel::Smoke:
-            fi.size = QVector3D(0.45, 0.30, 0.30);   // fog machine chassis
-            break;
-        default:
-            fi.size = QVector3D(0.28, 0.30, 0.28);   // par can
-            break;
-        }
-    }
-
-    // LED bar / matrix layout: columns x rows from the physical <Layout>.
-    fi.ledCols = 1;
-    fi.ledRows = 1;
-    if (fi.model == FixtureModel::Bar)
-    {
-        const QSize layout = ph.layoutSize();
-        fi.ledCols = qMax(1, layout.width());
-        fi.ledRows = qMax(1, layout.height());
-        if (fi.ledCols <= 1 && fi.ledRows <= 1)
-        {
-            fi.ledCols = 8;     // generic bar with no layout information
-            fi.ledRows = 1;
-        }
-    }
-
-    double lens = 0.0;
-    if (ph.lensDegreesMax() > 0.0)
-        lens = ph.lensDegreesMax();
-    else if (ph.lensDegreesMin() > 0.0)
-        lens = ph.lensDegreesMin();
-    fi.beamDeg = (lens > 1.0) ? lens : 25.0;
 }
 
 void FixtureScene::readFromMonitor(FixtureInstance &fi)
@@ -309,8 +209,8 @@ void FixtureScene::readFromMonitor(FixtureInstance &fi)
     if (mp == NULL)
         return;
 
-    const QVector3D mm = mp->fixturePosition(fi.id, 0, 0);
-    const QVector3D rot = mp->fixtureRotation(fi.id, 0, 0);
+    const QVector3D mm = mp->fixturePosition(fi.id, fi.headIndex, fi.linkedIndex);
+    const QVector3D rot = mp->fixtureRotation(fi.id, fi.headIndex, fi.linkedIndex);
 
     StageGeom::Room r(0, 1, 0, 1, 0, 4);
     if (StageGeometry::instance() != NULL)
@@ -318,15 +218,19 @@ void FixtureScene::readFromMonitor(FixtureInstance &fi)
 
     fi.pos.setX(mm.x() / 1000.0 + r.minX());
     fi.pos.setY(r.maxY() - mm.y() / 1000.0);
-    // The Monitor's 2D view is y-down, so its yaw runs the other way.
     fi.yaw = -rot.y();
 
-    const QColor gel = mp->fixtureGelColor(fi.id, 0, 0);
+    const QColor gel = mp->fixtureGelColor(fi.id, fi.headIndex, fi.linkedIndex);
     if (gel.isValid() && gel.lightness() > 8)
         fi.color = gel;
+
+    const QString itemName = mp->fixtureName(fi.id, fi.headIndex, fi.linkedIndex);
+    if (itemName.isEmpty() == false)
+        fi.name = itemName;
 }
 
-void FixtureScene::writePosition(quint32 id, const QVector3D &pos)
+void FixtureScene::writePosition(quint32 id, int headIndex, int linkedIndex,
+                                 const QVector3D &pos)
 {
     MonitorProperties *mp = (m_doc != NULL) ? m_doc->monitorProperties() : NULL;
     if (mp == NULL)
@@ -339,18 +243,67 @@ void FixtureScene::writePosition(quint32 id, const QVector3D &pos)
 
     const double mx = (pos.x() - r.minX()) * 1000.0;
     const double my = (r.maxY() - pos.y()) * 1000.0;
-    mp->setFixturePosition(id, 0, 0, QVector3D(mx, my, 0));
+    mp->setFixturePosition(id, quint16(headIndex), quint16(linkedIndex),
+                           QVector3D(mx, my, 0));
     m_writing = false;
 }
 
-void FixtureScene::writeRotation(quint32 id, double yaw)
+void FixtureScene::writeRotation(quint32 id, int headIndex, int linkedIndex, double yaw)
 {
     MonitorProperties *mp = (m_doc != NULL) ? m_doc->monitorProperties() : NULL;
     if (mp == NULL)
         return;
     m_writing = true;
-    mp->setFixtureRotation(id, 0, 0, QVector3D(0, -yaw, 0));
+    mp->setFixtureRotation(id, quint16(headIndex), quint16(linkedIndex),
+                           QVector3D(0, -yaw, 0));
     m_writing = false;
+}
+
+preview3d::FixturePlacement FixtureScene::placementFromInstance(
+        const FixtureInstance &fi,
+        const preview3d::FixtureDescriptor &descriptor) const
+{
+    preview3d::FixturePlacement p;
+    p.key.fixtureId = fi.id;
+    p.key.headIndex = fi.headIndex;
+    p.key.linkedIndex = fi.linkedIndex;
+    p.name = fi.name;
+    p.typeName = descriptor.typeName;
+    p.modelName = descriptor.model;
+    p.pos = fi.pos;
+    p.yaw = fi.yaw;
+    p.pitch = fi.pitch;
+    p.placed = true;
+    p.visible = fi.visible;
+    p.gelColor = fi.color;
+    p.size = fi.size;
+    p.beamDeg = fi.beamDeg;
+    p.visualType = static_cast<preview3d::FixtureVisualType>(int(fi.model));
+    p.ledCols = fi.ledCols;
+    p.ledRows = fi.ledRows;
+    p.hazer = fi.hazer;
+    p.hasLight = fi.hasLight;
+    p.smokeIntensity = fi.smokeIntensity;
+    p.calibration = descriptor.calibration;
+    return p;
+}
+
+QList<preview3d::FixturePlacement> FixtureScene::placements() const
+{
+    QList<preview3d::FixturePlacement> out;
+    for (const FixtureInstance &fi : m_fixtures)
+    {
+        auto it = m_descriptors.constFind(fi.id);
+        if (it == m_descriptors.constEnd())
+            continue;
+        out << placementFromInstance(fi, it.value());
+    }
+    return out;
+}
+
+preview3d::SceneLiveState FixtureScene::liveState() const
+{
+    return m_liveStateSnapshot;
 }
 
 void FixtureScene::rebuild()
@@ -359,6 +312,9 @@ void FixtureScene::rebuild()
         return;
 
     QList<FixtureInstance> out;
+    m_descriptors.clear();
+    MonitorProperties *mp = (m_doc != NULL) ? m_doc->monitorProperties() : NULL;
+
     if (m_doc != NULL)
     {
         for (Fixture *fx : m_doc->fixtures())
@@ -366,38 +322,59 @@ void FixtureScene::rebuild()
             if (!isRenderable(fx))
                 continue;
 
-            FixtureInstance fi;
-            fi.id = fx->id();
-            fi.name = fx->name();
-            fi.color = (fx->type() == QLCFixtureDef::Dimmer)
-                     ? QColor(235, 225, 195) : QColor(232, 232, 228);
-            updateModel(fi, fx);
-            readFromMonitor(fi);
+            const bool placed = (mp != NULL) ? mp->containsFixture(fx->id()) : true;
+            const quint32 flags = (placed && mp != NULL) ? mp->fixtureFlags(fx->id(), 0, 0) : 0;
+            preview3d::FixtureDescriptor desc =
+                    FixtureDescriptorAdapter::build(fx, flags);
+            m_descriptors.insert(fx->id(), desc);
 
-            const Extras ex = m_extras.value(fi.id, Extras());
-            fi.pos.setZ(ex.height);
-            fi.pitch = ex.pitch;
-            // 3D visibility is a view flag independent from the Fixture
-            // Monitor item, so hiding never deletes monitor data. An unplaced
-            // fixture is still not shown in 3D.
-            MonitorProperties *mp = (m_doc != NULL) ? m_doc->monitorProperties() : NULL;
-            const bool placed = (mp != NULL) ? mp->containsFixture(fi.id) : true;
-            fi.visible = placed && ex.visible;
+            const Extras ex = m_extras.value(fx->id(), Extras());
 
-            out << fi;
+            auto makeInstance = [&](int headIndex, int linkedIndex, const QString &itemName)
+            {
+                FixtureInstance fi;
+                fi.id = fx->id();
+                fi.headIndex = headIndex;
+                fi.linkedIndex = linkedIndex;
+                fi.name = itemName.isEmpty() ? fx->name() : itemName;
+                fi.color = (fx->type() == QLCFixtureDef::Dimmer)
+                         ? QColor(235, 225, 195) : QColor(232, 232, 228);
+                updateModel(fi, desc);
+                readFromMonitor(fi);
+                fi.pos.setZ(float(ex.height));
+                fi.pitch = ex.pitch;
+                fi.visible = placed && ex.visible;
+                return fi;
+            };
+
+            if (placed && mp != NULL)
+            {
+                const QList<quint32> subItems = mp->fixtureIDList(fx->id());
+                for (quint32 subID : subItems)
+                {
+                    const int headIndex = (subID == 0) ? 0 : int(mp->fixtureHeadIndex(subID));
+                    const int linkedIndex = (subID == 0) ? 0 : int(mp->fixtureLinkedIndex(subID));
+                    out << makeInstance(headIndex, linkedIndex, QString());
+                }
+            }
+            else
+            {
+                FixtureInstance fi = makeInstance(0, 0, QString());
+                if (mp != NULL)
+                    fi.visible = false;
+                out << fi;
+            }
         }
     }
     m_fixtures = out;
 
     // Re-arm live value tracking for the new fixture set.
-    // Doc::replaceFixtures() deletes fixtures without announcing it.
     for (const QPointer<Fixture> &fx : m_liveFixtures)
     {
         if (fx.isNull() == false)
             disconnect(fx.data(), nullptr, this, nullptr);
     }
     m_liveFixtures.clear();
-    m_liveCache.clear();
     if (m_doc != NULL)
     {
         for (Fixture *fx : m_doc->fixtures())
@@ -405,13 +382,13 @@ void FixtureScene::rebuild()
             if (!isRenderable(fx))
                 continue;
             connect(fx, &Fixture::valuesChanged, this,
-                    [this]() { if (m_live && !m_liveTimer->isActive()) m_liveTimer->start(); });
+                    [this]() { if (liveTrackingActive() && !m_liveTimer->isActive())
+                                   m_liveTimer->start(); });
             m_liveFixtures << fx;
-            buildLiveCache(fx->id(), fx);
         }
     }
 
-    // Smoke simulation runs while any fogger/hazer is present.
+    // Smoke simulation runs while any fogger/hazer is present and live tracking is active.
     bool hasSmoke = false;
     for (const FixtureInstance &fi : m_fixtures)
     {
@@ -421,7 +398,7 @@ void FixtureScene::rebuild()
             break;
         }
     }
-    if (hasSmoke && m_live)
+    if (hasSmoke && liveTrackingActive())
     {
         if (!m_smokeTimer->isActive())
             m_smokeTimer->start();
@@ -430,15 +407,13 @@ void FixtureScene::rebuild()
     {
         m_smokeTimer->stop();
         if (!hasSmoke)
-        {
-            m_smoke.clear();
-            m_hazeLevel = 0.0;
-            m_fogLevel = 0.0;
-        }
+            m_smokeSimulator.clear();
     }
 
-    if (m_live)
+    if (liveTrackingActive())
         updateLive();
+    else
+        m_solver.reset();
 
     emit changed();
 }
@@ -451,537 +426,61 @@ void FixtureScene::clear()
 
 void FixtureScene::beginLoad()
 {
-    // A project load replaces the whole 3D state; drop any extras left over
-    // from a previously open project so missing entries fall back to defaults.
     m_extras.clear();
 }
 
-void FixtureScene::buildLiveCache(quint32 id, Fixture *fx)
+void FixtureScene::updateLiveTrackingState()
 {
-    LiveCache lc;
-    if (fx == NULL)
-        return;
-
-    if (fx->heads() > 0)
+    const bool active = liveTrackingActive();
+    if (active)
     {
-        const QLCFixtureHead head = fx->head(0);
-
-        const quint32 dim = head.channelNumber(QLCChannel::Intensity, QLCChannel::MSB);
-        if (dim != QLCChannel::invalid())
-            lc.dimmer = int(dim);
-
-        const quint32 pan = head.channelNumber(QLCChannel::Pan, QLCChannel::MSB);
-        if (pan != QLCChannel::invalid())
-        {
-            lc.pan = int(pan);
-            QLCFixtureMode *mode = fx->fixtureMode();
-            if (mode != NULL && mode->physical().focusPanMax() != 0)
-                lc.panMax = mode->physical().focusPanMax();
-        }
-
-        const quint32 tilt = head.channelNumber(QLCChannel::Tilt, QLCChannel::MSB);
-        if (tilt != QLCChannel::invalid())
-        {
-            lc.tilt = int(tilt);
-            QLCFixtureMode *mode = fx->fixtureMode();
-            if (mode != NULL && mode->physical().focusTiltMax() != 0)
-                lc.tiltMax = mode->physical().focusTiltMax();
-        }
-
-        lc.rgb = head.rgbChannels();
-        lc.cmy = head.cmyChannels();
-        lc.shutter = head.shutterChannels();
-    }
-
-    const quint32 master = fx->masterIntensityChannel();
-    if (master != QLCChannel::invalid())
-        lc.master = int(master);
-
-    m_liveCache[id] = lc;
-}
-
-enum ShutterMode
-{
-    ShutterNone,
-    ShutterOpen,
-    ShutterClosed,
-    ShutterStrobe
-};
-
-struct ShutterState
-{
-    ShutterMode mode = ShutterNone;
-    double frequency = 10.0;
-};
-
-static ShutterState shutterStateFor(Fixture *fx, const QByteArray &values,
-                                    const QVector<quint32> &shutters)
-{
-    ShutterState result;
-    QLCFixtureMode *mode = (fx != NULL) ? fx->fixtureMode() : NULL;
-
-    for (quint32 s : shutters)
-    {
-        if (int(s) >= values.size())
-            continue;
-        const uchar val = uchar(values.at(s));
-        QLCChannel *ch = (mode != NULL) ? mode->channel(s) : NULL;
-        if (ch == NULL)
-            continue;
-
-        double frequency = 0.0;
-        ShutterMode state = ShutterNone;
-
-        if (ch->preset() == QLCChannel::ShutterStrobeSlowFast ||
-            ch->preset() == QLCChannel::ShutterStrobeFastSlow)
-        {
-            if (val == 0)
-            {
-                state = ShutterOpen;
-            }
-            else
-            {
-                const double t = val / 255.0;
-                frequency = (ch->preset() == QLCChannel::ShutterStrobeSlowFast)
-                        ? 1.0 + 19.0 * t : 20.0 - 19.0 * t;
-                state = ShutterStrobe;
-            }
-        }
-        else
-        {
-            QLCCapability *cap = ch->searchCapability(val);
-            if (cap == NULL)
-            {
-                const QString name = ch->name().toLower();
-                if (name.contains(QStringLiteral("close")))
-                    state = ShutterClosed;
-                else if (name.contains(QStringLiteral("open")))
-                    state = ShutterOpen;
-            }
-            else
-            {
-                const double span = double(cap->max() - cap->min());
-                const double t = (span > 0.0)
-                        ? qBound(0.0, double(val - cap->min()) / span, 1.0) : 0.5;
-
-                switch (cap->preset())
-                {
-                case QLCCapability::ShutterOpen:
-                    state = ShutterOpen;
-                    break;
-                case QLCCapability::ShutterClose:
-                    state = ShutterClosed;
-                    break;
-                case QLCCapability::StrobeSlowToFast:
-                    frequency = 1.0 + 19.0 * t;
-                    state = ShutterStrobe;
-                    break;
-                case QLCCapability::StrobeFastToSlow:
-                    frequency = 20.0 - 19.0 * t;
-                    state = ShutterStrobe;
-                    break;
-                case QLCCapability::StrobeFrequency:
-                    frequency = cap->resource(0).toDouble();
-                    if (frequency <= 0.0)
-                        frequency = 10.0;
-                    state = ShutterStrobe;
-                    break;
-                case QLCCapability::StrobeFreqRange:
-                {
-                    const double low = cap->resource(0).toDouble();
-                    const double high = cap->resource(1).toDouble();
-                    frequency = low + (high - low) * t;
-                    state = ShutterStrobe;
-                    break;
-                }
-                case QLCCapability::StrobeRandom:
-                case QLCCapability::StrobeRandomSlowToFast:
-                case QLCCapability::StrobeRandomFastToSlow:
-                    frequency = 8.0;
-                    state = ShutterStrobe;
-                    break;
-                case QLCCapability::PulseSlowToFast:
-                case QLCCapability::PulseFastToSlow:
-                case QLCCapability::PulseFrequency:
-                case QLCCapability::PulseFreqRange:
-                case QLCCapability::RampUpSlowToFast:
-                case QLCCapability::RampUpFastToSlow:
-                case QLCCapability::RampUpFrequency:
-                case QLCCapability::RampUpFreqRange:
-                case QLCCapability::RampDownSlowToFast:
-                case QLCCapability::RampDownFastToSlow:
-                case QLCCapability::RampDownFrequency:
-                case QLCCapability::RampDownFreqRange:
-                    // These effects still let light through continuously.
-                    state = ShutterOpen;
-                    break;
-                default:
-                {
-                    const QString name = cap->name().toLower();
-                    if (name.contains(QStringLiteral("close")))
-                        state = ShutterClosed;
-                    else if (name.contains(QStringLiteral("open")))
-                        state = ShutterOpen;
-                    break;
-                }
-                }
-            }
-        }
-
-        if (state == ShutterClosed)
-            return { ShutterClosed, 0.0 };
-        if (state == ShutterStrobe)
-        {
-            result.mode = ShutterStrobe;
-            result.frequency = qBound(1.0, frequency, 30.0);
-        }
-        else if (state == ShutterOpen && result.mode == ShutterNone)
-        {
-            result.mode = ShutterOpen;
-        }
-    }
-
-    return result;
-}
-
-static QColor blendColors(const QColor &base, const QColor &add, double t)
-{
-    return QColor(int(base.red() * (1.0 - t) + add.red() * t),
-                  int(base.green() * (1.0 - t) + add.green() * t),
-                  int(base.blue() * (1.0 - t) + add.blue() * t));
-}
-
-static QColor applyColorFilter(const QColor &source, const QColor &filter)
-{
-    return QColor(source.redF() * filter.redF() * 255.0,
-                  source.greenF() * filter.greenF() * 255.0,
-                  source.blueF() * filter.blueF() * 255.0);
-}
-
-static double rotationRate(const QLCCapability *cap, uchar value,
-                           double slowRate, double fastRate)
-{
-    if (cap == NULL)
-        return 0.0;
-
-    double t = 0.5;
-    if (cap->max() > cap->min())
-        t = qBound(0.0, double(value - cap->min()) / double(cap->max() - cap->min()), 1.0);
-    const double mid = (slowRate + fastRate) * 0.5;
-
-    switch (cap->preset())
-    {
-    case QLCCapability::RotationClockwise:
-        return mid;
-    case QLCCapability::RotationClockwiseSlowToFast:
-        return slowRate + (fastRate - slowRate) * t;
-    case QLCCapability::RotationClockwiseFastToSlow:
-        return fastRate - (fastRate - slowRate) * t;
-    case QLCCapability::RotationCounterClockwise:
-        return -mid;
-    case QLCCapability::RotationCounterClockwiseSlowToFast:
-        return -(slowRate + (fastRate - slowRate) * t);
-    case QLCCapability::RotationCounterClockwiseFastToSlow:
-        return -(fastRate - (fastRate - slowRate) * t);
-    default:
-        break;
-    }
-    return 0.0;
-}
-
-static bool isOpenGobo(const QString &path)
-{
-    if (path.isEmpty())
-        return true;
-    const QString name = QFileInfo(path).fileName().toLower();
-    return name == QStringLiteral("open.svg") || name == QStringLiteral("open.png");
-}
-
-struct HeadOutput
-{
-    QColor color = QColor(255, 255, 255);
-    QList<QColor> beamColors;       // split colour wheel or rotating wheel slots
-    double wheelSpeed = 0.0;        // wheel turns per second (signed, 0 = static)
-    QString gobo;                   // resolved gobo image path
-    double goboSpeed = 0.0;         // radians per second (signed)
-    bool goboShake = false;
-    int prismFaces = 1;
-    double prismSpeed = 0.0;        // radians per second (signed)
-    double prismSpread = 0.0;       // degrees
-};
-
-static QList<QColor> rainbowSlots()
-{
-    QList<QColor> colors;
-    for (int i = 0; i < 6; ++i)
-        colors << QColor::fromHsvF(double(i) / 6.0, 0.9, 1.0);
-    return colors;
-}
-
-/**
- * Everything the 3D Preview needs to know about one head: the emitted colour
- * (including split and rotating colour wheels), the selected gobo and the
- * prism fan. Mixers, additive channels and colour wheels all combine into the
- * same result.
- */
-static HeadOutput computeHeadOutput(Fixture *fx, int headIndex, const QByteArray &v,
-                                    const QColor &fallback)
-{
-    HeadOutput out;
-    if (fx == NULL || headIndex < 0 || headIndex >= fx->heads())
-    {
-        out.color = fallback;
-        return out;
-    }
-
-    QColor color(Qt::black);
-    bool foundMixer = false;
-
-    const QVector<quint32> rgb = fx->rgbChannels(headIndex);
-    if (rgb.size() == 3 && int(rgb.at(2)) < v.size())
-    {
-        color.setRgb(uchar(v.at(rgb.at(0))), uchar(v.at(rgb.at(1))), uchar(v.at(rgb.at(2))));
-        foundMixer = true;
-    }
-
-    const QVector<quint32> cmy = fx->cmyChannels(headIndex);
-    if (cmy.size() == 3 && int(cmy.at(2)) < v.size())
-    {
-        color.setCmyk(uchar(v.at(cmy.at(0))), uchar(v.at(cmy.at(1))), uchar(v.at(cmy.at(2))), 0);
-        foundMixer = true;
-    }
-
-    struct Extra { int key; QColor col; };
-    const Extra extras[] = {
-        { QLCChannel::White,  QColor(Qt::white) },
-        { QLCChannel::Amber,  QColor(0xFF7E00) },
-        { QLCChannel::UV,     QColor(0x9400D3) },
-        { QLCChannel::Lime,   QColor(0xADFF2F) },
-        { QLCChannel::Indigo, QColor(0x4B0082) }
-    };
-    for (const Extra &e : extras)
-    {
-        const quint32 ch = fx->channelNumber(e.key, QLCChannel::MSB, headIndex);
-        if (ch == QLCChannel::invalid() || int(ch) >= v.size())
-            continue;
-        const int val = uchar(v.at(ch));
-        if (val > 0)
-            color = blendColors(foundMixer ? color : QColor(Qt::black), e.col, val / 255.0);
-        foundMixer = true;
-    }
-
-    // A colour wheel without RGB/CMY mixers starts from white and filters it.
-    QColor base = foundMixer ? color : QColor(Qt::white);
-    bool hasColor = foundMixer;
-    bool split = false;
-    QColor splitColor;
-    QList<QColor> wheelSlots;       // physical slots of the rotating wheel
-    double wheelSpeed = 0.0;
-
-    const QLCFixtureHead head = fx->head(headIndex);
-    QLCFixtureMode *mode = fx->fixtureMode();
-    for (quint32 wheel : head.colorWheels())
-    {
-        if (int(wheel) >= v.size())
-            continue;
-        QLCChannel *ch = (mode != NULL) ? mode->channel(wheel) : NULL;
-        if (ch == NULL)
-            continue;
-        const uchar value = uchar(v.at(wheel));
-        QLCCapability *cap = ch->searchCapability(value);
-        if (cap == NULL)
-            continue;
-
-        if (cap->presetType() == QLCCapability::SingleColor)
-        {
-            const QColor wc = cap->resource(0).value<QColor>();
-            if (wc.isValid())
-            {
-                base = applyColorFilter(base, wc);
-                hasColor = true;
-            }
-        }
-        else if (cap->presetType() == QLCCapability::DoubleColor)
-        {
-            const QColor c1 = cap->resource(0).value<QColor>();
-            const QColor c2 = cap->resource(1).value<QColor>();
-            if (c1.isValid())
-            {
-                const QColor filtered1 = applyColorFilter(base, c1);
-                if (c2.isValid())
-                {
-                    splitColor = applyColorFilter(base, c2);
-                    split = true;
-                }
-                base = filtered1;
-                hasColor = true;
-            }
-        }
-        else
-        {
-            // Rotation capabilities spin the physical colour wheel. Collect
-            // its discrete slots so the preview sweeps through the real wheel
-            // instead of cycling arbitrary HSV hues.
-            const double rate = rotationRate(cap, value, 0.15, 1.2);
-            if (rate != 0.0)
-            {
-                wheelSpeed = rate;
-                wheelSlots.clear();
-
-                auto addSlot = [&wheelSlots](const QColor &slotColor)
-                {
-                    if (slotColor.isValid() == false)
-                        return;
-                    if (wheelSlots.isEmpty() || wheelSlots.last() != slotColor)
-                        wheelSlots << slotColor;
-                };
-                for (QLCCapability *slot : ch->capabilities())
-                {
-                    if (slot->presetType() == QLCCapability::SingleColor)
-                    {
-                        addSlot(slot->resource(0).value<QColor>());
-                    }
-                    else if (slot->presetType() == QLCCapability::DoubleColor)
-                    {
-                        addSlot(slot->resource(0).value<QColor>());
-                        addSlot(slot->resource(1).value<QColor>());
-                    }
-                }
-            }
-        }
-    }
-
-    if (wheelSpeed != 0.0)
-    {
-        // Filter each wheel slot through the mixer / other wheels.
-        for (const QColor &slot : wheelSlots)
-            out.beamColors << applyColorFilter(base, slot);
-        if (out.beamColors.isEmpty())
-        {
-            for (const QColor &slot : rainbowSlots())
-                out.beamColors << applyColorFilter(base, slot);
-        }
-        out.color = out.beamColors.first();
-        out.wheelSpeed = wheelSpeed;
-    }
-    else if (split == true)
-    {
-        out.beamColors << base << splitColor;
-        out.color = base;
-    }
-    else if (hasColor == true)
-    {
-        out.color = base;
+        if (!m_animClock.isValid())
+            m_animClock.start();
     }
     else
     {
-        out.color = fallback;
+        m_animClock.invalidate();
+        m_animTimer->stop();
+        m_liveTimer->stop();
+        m_animating = false;
+        m_smokeSimulator.clear();
     }
 
-    // Gobo wheels: the first non-open gobo is projected; rotation channels
-    // spin it. A shake gobo oscillates around its centre.
-    bool prismOn = false;
-    int prismFaces = 1;
-    double prismSpeed = 0.0;
-    for (quint32 c = 0; c < fx->channels() && int(c) < v.size(); ++c)
+    bool hasSmoke = false;
+    for (const FixtureInstance &fi : m_fixtures)
     {
-        const QLCChannel *ch = fx->channel(c);
-        if (ch == NULL)
-            continue;
-        const uchar value = uchar(v.at(c));
-
-        if (ch->group() == QLCChannel::Gobo)
+        if (fi.model == FixtureModel::Smoke)
         {
-            QLCCapability *cap = ch->searchCapability(value);
-            if (cap == NULL)
-                continue;
-
-            if (cap->preset() == QLCCapability::GoboMacro ||
-                cap->preset() == QLCCapability::GoboShakeMacro)
-            {
-                const QString path = cap->resource(0).toString();
-                if (out.gobo.isEmpty() && isOpenGobo(path) == false)
-                {
-                    out.gobo = path;
-                    out.goboShake = (cap->preset() == QLCCapability::GoboShakeMacro);
-                }
-            }
-            else
-            {
-                const double rate = rotationRate(cap, value, 0.8, 12.0);
-                if (rate != 0.0)
-                    out.goboSpeed = rate;
-            }
-        }
-        else if (ch->group() == QLCChannel::Prism)
-        {
-            if (ch->preset() == QLCChannel::PrismRotationSlowFast ||
-                ch->preset() == QLCChannel::PrismRotationFastSlow)
-            {
-                if (value > 0)
-                {
-                    prismOn = true;
-                    if (prismFaces < 2)
-                        prismFaces = 3;
-                    const double t = value / 255.0;
-                    prismSpeed = (ch->preset() == QLCChannel::PrismRotationSlowFast)
-                            ? 1.2 + 8.8 * t : 10.0 - 8.8 * t;
-                }
-                continue;
-            }
-
-            QLCCapability *cap = ch->searchCapability(value);
-            if (cap == NULL)
-                continue;
-
-            if (cap->preset() == QLCCapability::PrismEffectOn)
-            {
-                int faces = cap->resource(0).toInt();
-                if (faces < 2)
-                    faces = 3;
-                prismFaces = qBound(2, faces, 8);
-                prismOn = true;
-            }
-            else if (cap->preset() == QLCCapability::PrismEffectOff)
-            {
-                // Keep another prism channel's effect if one is already on.
-            }
-            else
-            {
-                const double rate = rotationRate(cap, value, 1.2, 10.0);
-                if (rate != 0.0)
-                {
-                    prismOn = true;
-                    if (prismFaces < 2)
-                        prismFaces = 3;
-                    prismSpeed = rate;
-                }
-            }
+            hasSmoke = true;
+            break;
         }
     }
+    if (active && hasSmoke)
+        m_smokeTimer->start();
+    else
+        m_smokeTimer->stop();
 
-    if (prismOn == true && prismFaces > 1)
-    {
-        out.prismFaces = prismFaces;
-        out.prismSpeed = prismSpeed;
-        out.prismSpread = qBound(2.5, 2.0 + 0.8 * prismFaces, 8.0);
-    }
-
-    return out;
+    updateLive();
 }
 
 void FixtureScene::updateLive()
 {
+    const bool active = liveTrackingActive();
+    const preview3d::LiveSource source = active ? liveSource() : preview3d::LiveSource::None;
     const double nowSec = m_animClock.isValid() ? m_animClock.elapsed() / 1000.0 : 0.0;
     bool animate = false;
 
+    m_liveStateSnapshot = preview3d::SceneLiveState();
+    m_liveStateSnapshot.sequence = ++m_liveSequence;
+    m_liveStateSnapshot.source = source;
+    m_liveStateSnapshot.timeSeconds = nowSec;
+
     for (FixtureInstance &fi : m_fixtures)
     {
-        Fixture *fx = (m_doc != NULL) ? m_doc->fixture(fi.id) : NULL;
-        if (!m_live || fx == NULL)
-        {
+        auto resetLive = [&fi]() {
             fi.live = false;
-            fi.liveDirValid = false;
+            fi.liveIntensity = 0.0;
+            fi.liveColor = fi.color;
             fi.liveBeamColors.clear();
             fi.liveColorWheelPhase = 0.0;
             fi.liveGobo.clear();
@@ -989,196 +488,134 @@ void FixtureScene::updateLive()
             fi.livePrismFaces = 1;
             fi.livePrismRotation = 0.0;
             fi.livePrismSpread = 0.0;
+            fi.livePan = 0.0;
+            fi.liveTilt = 0.0;
+            fi.liveDirValid = false;
             fi.liveHeads.clear();
             fi.liveHeadIntensity.clear();
+            fi.smokeIntensity = 1.0;
+            fi.lightIntensity = 1.0;
+            fi.lightColor = fi.color;
+        };
+
+        Fixture *fx = (m_doc != NULL) ? m_doc->fixture(fi.id) : NULL;
+        auto descIt = m_descriptors.constFind(fi.id);
+        if (!active || fx == NULL || descIt == m_descriptors.constEnd())
+        {
+            resetLive();
             continue;
         }
 
-        const LiveCache lc = m_liveCache.value(fi.id);
-        const QByteArray v = fx->channelValues();
+        const preview3d::FixtureDescriptor &desc = descIt.value();
+        preview3d::FixtureLiveState live;
+        live.values = fx->channelValues();
+        live.sequence = m_liveSequence;
+        live.timestampSeconds = nowSec;
+        live.source = source;
+        if (!m_liveStateSnapshot.fixtures.contains(fi.id))
+            m_liveStateSnapshot.fixtures.insert(fi.id, live);
 
-        // Colour from the first head (per-head for bars below).
-        const HeadOutput out = computeHeadOutput(fx, 0, v, fi.color);
+        const preview3d::FixturePlacement placement = placementFromInstance(fi, desc);
+        const QList<preview3d::LightEmitter> emitters =
+                m_solver.solve(desc, placement, live, nowSec);
 
-        // Fixture-level intensity: master, plus the fixture dimmer for
-        // single-head fixtures. Multi-head fixtures apply their head dimmers
-        // in the per-head loop below.
-        double inten = 1.0;
-        if (lc.master >= 0 && lc.master < v.size())
-            inten *= uchar(v.at(lc.master)) / 255.0;
-        if (fx->heads() <= 1 && lc.dimmer >= 0 && lc.dimmer < v.size())
-            inten *= uchar(v.at(lc.dimmer)) / 255.0;
-
-        // A real fixture only emits when its shutter is open. Strobe
-        // capabilities gate the beam at their own frequency.
-        const ShutterState shutter = shutterStateFor(fx, v, lc.shutter);
-        if (shutter.mode == ShutterClosed)
+        resetLive();
+        fi.live = true;
+        if (desc.isSmoke)
         {
-            inten = 0.0;
-        }
-        else if (shutter.mode == ShutterStrobe)
-        {
-            animate = true;
-            double phase = nowSec * shutter.frequency;
-            phase -= qFloor(phase);
-            if (phase >= 0.5)
-                inten = 0.0;
+            fi.smokeIntensity = preview3d::SmokeSimulator::smokeOutputFor(desc, live);
+            fi.lightIntensity = 0.0;
         }
 
-        // Pan / tilt (absolute, centred).
-        double pan = 0.0, tilt = 0.0;
-        if (lc.pan >= 0 && lc.pan < v.size())
-            pan = double(uchar(v.at(lc.pan))) * lc.panMax / 255.0 - lc.panMax * 0.5;
-        if (lc.tilt >= 0 && lc.tilt < v.size())
-            tilt = double(uchar(v.at(lc.tilt))) * lc.tiltMax / 255.0 - lc.tiltMax * 0.5;
-
-        // World beam direction for moving heads: prefer the Stage Geometry
-        // calibration (the exact mapping the Path function / aim uses), else
-        // fall back to the hanging-head beam model.
-        fi.liveDirValid = false;
-        if (fi.model == FixtureModel::MovingHead)
+        const preview3d::LightEmitter *base = nullptr;
+        for (const preview3d::LightEmitter &em : emitters)
         {
-            bool have = false;
-            double panRad = 0.0, tiltRad = 0.0;
-
-            StageGeometry *sg = StageGeometry::instance();
-            double gx, gy, gz, panK, panT, tiltK, tiltT;
-            int panCh = -1, tiltCh = -1, dimCh = -1;
-            if (sg != NULL
-                && sg->fixtureAimData(fi.id, gx, gy, gz, panK, panT, tiltK, tiltT, panCh, tiltCh, dimCh)
-                && panCh >= 0 && panCh < v.size() && tiltCh >= 0 && tiltCh < v.size())
+            if (em.headIndex == 0 && em.prismFaceIndex == 0)
             {
-                panRad = StageGeom::AxisCalibration(panK, panT).angle(uchar(v.at(panCh)));
-                tiltRad = StageGeom::AxisCalibration(tiltK, tiltT).angle(uchar(v.at(tiltCh)));
-                have = true;
+                base = &em;
+                break;
             }
-            else if (lc.pan >= 0 && lc.pan < v.size() && lc.tilt >= 0 && lc.tilt < v.size())
-            {
-                panRad = qDegreesToRadians((double(uchar(v.at(lc.pan))) / 255.0 - 0.5) * lc.panMax);
-                tiltRad = qDegreesToRadians((double(uchar(v.at(lc.tilt))) / 255.0 - 0.5) * lc.tiltMax);
-                have = true;
-            }
+        }
+        if (base == nullptr && !emitters.isEmpty())
+            base = &emitters.first();
 
-            if (have)
+        if (base != nullptr)
+        {
+            const QColor color = srgbFromLinear(base->linearColor);
+            fi.liveColor = color;
+            fi.liveIntensity = qBound(0.0, base->intensity, 1.0);
+            if (base->wheelColors.size() > 1)
             {
-                fi.liveDir = StageGeom::beamDirection(panRad, tiltRad);
+                for (const QVector3D &wc : base->wheelColors)
+                    fi.liveBeamColors << srgbFromLinear(wc);
+            }
+            fi.liveColorWheelPhase = base->wheelPhase;
+            fi.liveGobo = base->goboPath;
+            fi.liveGoboRotation = base->goboRotationRad;
+            fi.livePrismFaces = base->prismFaces;
+            fi.livePrismRotation = base->prismRotationRad;
+            fi.livePrismSpread = base->prismSpreadDeg;
+            if (desc.visualType == preview3d::FixtureVisualType::MovingHead ||
+                desc.visualType == preview3d::FixtureVisualType::Scanner)
+            {
+                fi.liveDir = base->forward;
                 fi.liveDirValid = true;
             }
-        }
-
-        fi.live = true;
-        fi.liveColor = out.color;
-        fi.liveBeamColors = out.beamColors;
-        if (out.wheelSpeed != 0.0)
-        {
-            double wheelPhase = nowSec * out.wheelSpeed;
-            wheelPhase -= qFloor(wheelPhase);
-            fi.liveColorWheelPhase = wheelPhase;
-            animate = true;
-        }
-        else
-        {
-            fi.liveColorWheelPhase = 0.0;
-        }
-        fi.liveGobo = out.gobo;
-        fi.liveGoboRotation = nowSec * out.goboSpeed;
-        if (out.goboShake == true)
-        {
-            fi.liveGoboRotation += qSin(nowSec * 2.0 * M_PI * 2.2) * 0.35;
-            animate = true;
-        }
-        if (out.goboSpeed != 0.0)
-            animate = true;
-        fi.livePrismFaces = out.prismFaces;
-        fi.livePrismRotation = nowSec * out.prismSpeed;
-        fi.livePrismSpread = out.prismSpread;
-        if (out.prismSpeed != 0.0)
-            animate = true;
-
-        fi.liveIntensity = inten;
-        fi.livePan = pan;
-        fi.liveTilt = tilt;
-
-        if (fi.model == FixtureModel::Smoke)
-        {
-            double smokeIntensity = 0.0;
-            bool foundOutput = false;
-            for (quint32 c = 0; c < fx->channels() && int(c) < v.size(); ++c)
+            if (desc.isSmoke)
             {
-                const QLCChannel *ch = fx->channel(c);
-                if (ch == NULL)
-                    continue;
-                const QString name = ch->name().toLower();
-                if (name.contains(QStringLiteral("fog")) ||
-                    name.contains(QStringLiteral("haze")) ||
-                    name.contains(QStringLiteral("output")) ||
-                    name.contains(QStringLiteral("pump")) ||
-                    name.contains(QStringLiteral("volume")))
+                fi.lightColor = color;
+                fi.lightIntensity = qBound(0.0, base->intensity, 1.0);
+            }
+        }
+        else if (desc.isSmoke)
+        {
+            fi.liveIntensity = 0.0;
+            fi.lightIntensity = 0.0;
+        }
+
+        if (desc.headCount > 1)
+        {
+            for (int h = 0; h < desc.headCount; ++h)
+            {
+                const preview3d::LightEmitter *headBase = nullptr;
+                for (const preview3d::LightEmitter &em : emitters)
                 {
-                    smokeIntensity = qMax(smokeIntensity, double(uchar(v.at(c))) / 255.0);
-                    foundOutput = true;
+                    if (em.headIndex == h && em.prismFaceIndex == 0)
+                    {
+                        headBase = &em;
+                        break;
+                    }
+                }
+                if (headBase == nullptr)
+                {
+                    for (const preview3d::LightEmitter &em : emitters)
+                    {
+                        if (em.headIndex == h)
+                        {
+                            headBase = &em;
+                            break;
+                        }
+                    }
+                }
+                if (headBase != nullptr)
+                {
+                    fi.liveHeads << srgbFromLinear(headBase->linearColor);
+                    fi.liveHeadIntensity << qBound(0.0, headBase->intensity, 1.0);
+                }
+                else
+                {
+                    fi.liveHeads << fi.color;
+                    fi.liveHeadIntensity << 0.0;
                 }
             }
-            fi.smokeIntensity = foundOutput ? smokeIntensity : inten;
         }
 
-        if (fi.model == FixtureModel::Smoke && fi.hasLight)
+        for (const preview3d::LightEmitter &em : emitters)
         {
-            QColor lightColor = computeHeadOutput(fx, 0, v, fi.color).color;
-            double lightIntensity = 0.0;
-            bool foundDimmer = false;
-            for (quint32 c = 0; c < fx->channels() && int(c) < v.size(); ++c)
+            if (em.animated)
             {
-                const QLCChannel *ch = fx->channel(c);
-                if (ch == NULL || ch->group() != QLCChannel::Intensity)
-                    continue;
-                const QString name = ch->name().toLower();
-                if (name.contains(QStringLiteral("fog")) ||
-                    name.contains(QStringLiteral("haze")) ||
-                    name.contains(QStringLiteral("output")) ||
-                    name.contains(QStringLiteral("pump")) ||
-                    name.contains(QStringLiteral("volume")) ||
-                    name.contains(QStringLiteral("fan")) ||
-                    name.contains(QStringLiteral("duration")) ||
-                    name.contains(QStringLiteral("interval")) ||
-                    name.contains(QStringLiteral("speed")))
-                    continue;
-                lightIntensity = qMax(lightIntensity, double(uchar(v.at(c))) / 255.0);
-                foundDimmer = true;
-            }
-            if (foundDimmer == false)
-            {
-                lightIntensity = qMax(lightColor.redF(),
-                                      qMax(lightColor.greenF(), lightColor.blueF()));
-            }
-            fi.lightColor = lightColor;
-            fi.lightIntensity = lightIntensity;
-            fi.liveColor = lightColor;
-        }
-
-        // Per-head colour/intensity (LED bars and matrices).
-        fi.liveHeads.clear();
-        fi.liveHeadIntensity.clear();
-        if (fx->heads() > 1)
-        {
-            for (int h = 0; h < fx->heads(); ++h)
-            {
-                const QLCFixtureHead head = fx->head(h);
-                const HeadOutput hout = computeHeadOutput(fx, h, v, out.color);
-                if (hout.wheelSpeed != 0.0)
-                    animate = true;
-                // Every head respects the fixture-level gates (master,
-                // shutter/strobe) and its own dimmer. For a single-head
-                // fixture the head dimmer was already applied above.
-                double hi = inten;
-                const quint32 hdim = head.channelNumber(QLCChannel::Intensity, QLCChannel::MSB);
-                if (hdim != QLCChannel::invalid() && int(hdim) < v.size())
-                {
-                    if (!(fx->heads() <= 1 && int(hdim) == lc.dimmer))
-                        hi *= uchar(v.at(hdim)) / 255.0;
-                }
-                fi.liveHeads << hout.color;
-                fi.liveHeadIntensity << hi;
+                animate = true;
+                break;
             }
         }
     }
@@ -1186,12 +623,12 @@ void FixtureScene::updateLive()
     if (animate != m_animating)
     {
         m_animating = animate;
-        if (animate == true)
+        if (animate)
             m_animTimer->start();
         else
             m_animTimer->stop();
     }
-    else if (animate == true && m_animTimer->isActive() == false)
+    else if (animate && !m_animTimer->isActive())
     {
         m_animTimer->start();
     }
@@ -1204,306 +641,141 @@ void FixtureScene::setLive(bool on)
     if (m_live == on)
         return;
     m_live = on;
-    if (on)
-    {
-        m_animClock.start();
-        m_animating = false;
-    }
-    else
-    {
-        m_animTimer->stop();
-        m_liveTimer->stop();
-        m_animating = false;
-    }
+    updateLiveTrackingState();
+}
 
-    // Smoke only simulates while running.
-    bool hasSmoke = false;
-    for (const FixtureInstance &fi : m_fixtures)
-    {
-        if (fi.model == FixtureModel::Smoke)
-        {
-            hasSmoke = true;
-            break;
-        }
-    }
-    if (on && hasSmoke)
-    {
-        m_smokeTimer->start();
-    }
-    else
-    {
-        m_smokeTimer->stop();
-        m_hazeLevel = 0.0;
-        m_fogLevel = 0.0;
-        if (!on)
-            m_smoke.clear();
-    }
-
-    updateLive();
+void FixtureScene::setLivePreview(bool on)
+{
+    if (m_livePreview == on)
+        return;
+    m_livePreview = on;
+    updateLiveTrackingState();
 }
 
 void FixtureScene::slotLiveTick()
 {
-    if (m_live)
+    if (liveTrackingActive())
         updateLive();
 }
 
 void FixtureScene::slotAnimTick()
 {
-    if (m_live)
+    if (liveTrackingActive())
         updateLive();
 }
 
 const QList<FixtureScene::SmokeParticle> &FixtureScene::smokeParticles(quint32 id) const
 {
-    auto it = m_smoke.constFind(id);
-    if (it != m_smoke.constEnd())
-        return it->particles;
-    return m_noSmoke;
+    return m_smokeSimulator.particles(id);
 }
 
 void FixtureScene::slotSmokeTick()
 {
-    updateSmoke(m_smokeTimer->interval() / 1000.0);
+    tickSmoke(m_smokeTimer->interval() / 1000.0);
     emit liveChanged();
 }
 
-void FixtureScene::updateSmoke(double dt)
+void FixtureScene::tickSmoke(double dt)
 {
     if (dt <= 0.0)
         return;
     dt = qBound(0.001, dt, 0.1);
 
-    StageGeom::Room room(0, 1, 0, 1, 0, 4);
-    double stageX = 0.0, stageY = 0.0;
+    preview3d::RoomBounds bounds;
     if (StageGeometry::instance() != NULL)
     {
-        room = StageGeometry::instance()->room();
+        const StageGeom::Room room = StageGeometry::instance()->room();
         const StageGeom::Stage stage = StageGeometry::instance()->stage();
-        stageX = stage.sx();
-        stageY = stage.sy();
+        bounds.minX = room.minX();
+        bounds.maxX = room.maxX();
+        bounds.minY = room.minY();
+        bounds.maxY = room.maxY();
+        bounds.minZ = room.minZ();
+        bounds.maxZ = room.maxZ();
+        bounds.stageX = stage.sx();
+        bounds.stageY = stage.sy();
     }
-    const double floorZ = room.minZ();
-    const double ceilingZ = room.maxZ();
+    m_smokeSimulator.setBounds(bounds);
 
-    auto rnd = []() { return QRandomGenerator::global()->generateDouble() - 0.5; };
-    auto noise = [](double seed, double age) {
-        return QVector3D(qSin(seed + age * 1.31),
-                         qCos(seed * 1.73 + age * 0.87),
-                         qSin(seed * 0.61 + age * 1.17) * 0.35);
-    };
-
-    double targetHaze = 0.0;
-    double targetFog = 0.0;
-
-    for (FixtureInstance &fi : m_fixtures)
+    const bool active = liveTrackingActive();
+    const preview3d::LiveSource source = active ? liveSource() : preview3d::LiveSource::None;
+    QList<quint32> ids;
+    for (const FixtureInstance &fi : m_fixtures)
     {
         if (fi.model != FixtureModel::Smoke)
             continue;
-
-        SmokeState &st = m_smoke[fi.id];
-        const bool hazer = fi.hazer;
-        const double inten = fi.live ? fi.smokeIntensity : 0.0;
-        if (hazer)
-            targetHaze = qMax(targetHaze, inten);
-        else
-            targetFog = qMax(targetFog, inten);
-
-        if (inten <= 0.005)
-            st.accum = 0.0;
-
-        const QQuaternion rot = QQuaternion::fromAxisAndAngle(QVector3D(0.0, 0.0, 1.0), fi.yaw)
-                              * QQuaternion::fromAxisAndAngle(QVector3D(1.0, 0.0, 0.0), fi.pitch);
-        const double sy = fi.size.y();
-        const double sz = fi.size.z();
-        const QVector3D nozzle = fi.pos + rot.rotatedVector(QVector3D(0.0, sy * 0.5 + sy * 0.16, sz * 0.26));
-        const QVector3D dir = rot.rotatedVector(QVector3D(0.0, 1.0, 0.0));
-
-        // Haze is a fine, nearly continuous atmospheric layer. Fog/smoke is
-        // emitted in much denser billows that fall and spread across the floor.
-        const double rate = (hazer ? 1.4 : 32.0) * inten;
-        const int maxParticles = qMax(1, int((hazer ? 22.0 : 110.0) * inten));
-        const double thrust = hazer ? (0.10 + 0.20 * inten)
-                                    : (0.80 + 4.60 * inten);
-        if (inten > 0.005)
+        const preview3d::FixtureDescriptor *desc = descriptor(fi.id);
+        if (desc == nullptr)
+            continue;
+        Fixture *fx = (m_doc != NULL) ? m_doc->fixture(fi.id) : NULL;
+        preview3d::FixtureLiveState live;
+        if (fx != NULL)
         {
-        st.accum += rate * dt;
-        while (st.accum >= 1.0)
-        {
-            st.accum -= 1.0;
-            if (st.particles.size() >= maxParticles)
-            {
-                st.accum = 0.0;
-                break;
-            }
-            SmokeParticle p;
-            p.pos = nozzle + QVector3D(rnd() * 0.045, rnd() * 0.045, rnd() * 0.045);
-            p.seed = QRandomGenerator::global()->generateDouble() * 20.0;
-            p.haze = hazer;
-            if (hazer)
-            {
-                p.color = QColor(176, 186, 199);
-                p.size = 0.7 + QRandomGenerator::global()->generateDouble() * 0.35;
-                p.life = 10.0 + QRandomGenerator::global()->generateDouble() * 6.0;
-                const double spread = 0.10;
-                p.vel = dir * thrust * (0.85 + QRandomGenerator::global()->generateDouble() * 0.3)
-                      + QVector3D(rnd() * spread, rnd() * spread, 0.025 + rnd() * 0.03);
-            }
-            else
-            {
-                p.color = QColor(174, 180, 187);
-                p.size = 0.12 + QRandomGenerator::global()->generateDouble() * 0.09;
-                p.life = 7.0 + QRandomGenerator::global()->generateDouble() * 4.0;
-                const double spread = 0.72;
-                p.vel = dir * thrust * (0.82 + QRandomGenerator::global()->generateDouble() * 0.36)
-                      + QVector3D(rnd() * spread, rnd() * spread, -0.08 + rnd() * 0.10);
-            }
-            st.particles << p;
+            live.values = fx->channelValues();
+            live.source = source;
         }
-        }
-
-        for (int i = st.particles.size() - 1; i >= 0; --i)
-        {
-            SmokeParticle &p = st.particles[i];
-            p.age += dt;
-            if (p.age >= p.life)
-            {
-                st.particles.removeAt(i);
-                continue;
-            }
-
-            const double u = qBound(0.0, p.age / p.life, 1.0);
-            const QVector3D turbulent = noise(p.seed, p.age);
-            if (p.haze)
-            {
-                p.size = 0.7 + 3.2 * (1.0 - qExp(-2.6 * u));
-                p.alpha = 0.042 * qPow(1.0 - u, 0.7);
-                p.vel += turbulent * (0.012 * dt);
-                p.vel.setZ(p.vel.z() + 0.018 * dt);
-                p.vel *= 0.997;
-            }
-            else
-            {
-                p.size = 0.14 + 1.55 * (1.0 - qExp(-2.2 * u));
-                p.alpha = 0.12 * qPow(1.0 - u, 1.05);
-                p.vel += turbulent * (0.72 * dt);
-                p.vel.setZ(p.vel.z() - 0.12 * dt);   // cool fog settles
-                p.vel *= 0.965;
-            }
-
-            p.pos += p.vel * dt;
-
-            // Contain the puff radius, not just its centre, so billboards do
-            // not leak through the room boundaries or the stage deck.
-            const double margin = qMax(0.03, p.size * 0.75);
-            const bool overStage = stageX > 0.0 && stageY > 0.0 &&
-                                   p.pos.x() >= 0.0 && p.pos.x() <= stageX &&
-                                   p.pos.y() >= 0.0 && p.pos.y() <= stageY;
-            const double ground = overStage ? 0.0 : floorZ;
-            if (p.pos.z() - margin < ground)
-            {
-                p.pos.setZ(float(ground + margin));
-                if (p.vel.z() < 0.0)
-                    p.vel.setZ(-p.vel.z() * 0.18);
-                p.vel.setX(p.vel.x() * 0.97);
-                p.vel.setY(p.vel.y() * 0.97);
-            }
-            if (p.pos.z() + margin > ceilingZ)
-            {
-                p.pos.setZ(float(ceilingZ - margin));
-                if (p.vel.z() > 0.0)
-                    p.vel.setZ(-p.vel.z() * 0.2);
-            }
-            if (p.pos.x() - margin < room.minX())
-            {
-                p.pos.setX(float(room.minX() + margin));
-                p.vel.setX(qAbs(p.vel.x()) * 0.25);
-            }
-            else if (p.pos.x() + margin > room.maxX())
-            {
-                p.pos.setX(float(room.maxX() - margin));
-                p.vel.setX(-qAbs(p.vel.x()) * 0.25);
-            }
-            if (p.pos.y() - margin < room.minY())
-            {
-                p.pos.setY(float(room.minY() + margin));
-                p.vel.setY(qAbs(p.vel.y()) * 0.25);
-            }
-            else if (p.pos.y() + margin > room.maxY())
-            {
-                p.pos.setY(float(room.maxY() - margin));
-                p.vel.setY(-qAbs(p.vel.y()) * 0.25);
-            }
-        }
+        const double smokeOut = (active && fx != NULL)
+                ? preview3d::SmokeSimulator::smokeOutputFor(*desc, live) : 0.0;
+        const preview3d::FixturePlacement placement = placementFromInstance(fi, *desc);
+        m_smokeSimulator.setEmission(fi.id, desc->isHazer, smokeOut, placement, *desc);
+        ids << fi.id;
     }
-
-    // Haze lingers and fills the volume; fog is denser and more local. Smooth
-    // both so switching a machine on/off does not pop the atmosphere.
-    const double smooth = qMin(1.0, dt * 0.35);
-    m_hazeLevel += (targetHaze - m_hazeLevel) * smooth;
-    m_fogLevel += (targetFog - m_fogLevel) * smooth;
-
-    // Drop states for fixtures that are no longer smoke machines.
-    for (auto it = m_smoke.begin(); it != m_smoke.end(); )
-    {
-        bool exists = false;
-        for (const FixtureInstance &fi : m_fixtures)
-        {
-            if (fi.id == it.key() && fi.model == FixtureModel::Smoke)
-            {
-                exists = true;
-                break;
-            }
-        }
-        if (exists)
-            ++it;
-        else
-            it = m_smoke.erase(it);
-    }
+    m_smokeSimulator.retainFixtures(ids);
+    m_smokeSimulator.advance(dt);
 }
 
 void FixtureScene::setPosition(quint32 id, const QVector3D &pos)
 {
-    FixtureInstance *fi = instance(id);
+    const int idx = indexOf(id);
+    if (idx < 0)
+        return;
+    setPosition(id, m_fixtures.at(idx).headIndex, m_fixtures.at(idx).linkedIndex, pos);
+}
+
+void FixtureScene::setPosition(quint32 id, int headIndex, int linkedIndex,
+                               const QVector3D &pos)
+{
+    FixtureInstance *fi = instance(id, headIndex, linkedIndex);
     if (fi == NULL)
         return;
 
-    const quint32 fid = fi->id;
     fi->pos = pos;
     m_extras[id].height = pos.z();
-    writePosition(fid, pos);
+    writePosition(id, headIndex, linkedIndex, pos);
     emit changed();
 }
 
 void FixtureScene::setOrientation(quint32 id, double yaw, double pitch)
 {
-    FixtureInstance *fi = instance(id);
-    if (fi == NULL)
+    const int idx = indexOf(id);
+    if (idx < 0)
         return;
-
-    const quint32 fid = fi->id;
-    fi->yaw = yaw;
-    fi->pitch = pitch;
+    FixtureInstance &fi = m_fixtures[idx];
+    fi.yaw = yaw;
+    fi.pitch = pitch;
     m_extras[id].pitch = pitch;
-    writeRotation(fid, yaw);
+    writeRotation(id, fi.headIndex, fi.linkedIndex, yaw);
     emit changed();
 }
 
 void FixtureScene::setHeight(quint32 id, double height)
 {
-    FixtureInstance *fi = instance(id);
-    if (fi == NULL)
+    const int idx = indexOf(id);
+    if (idx < 0)
         return;
-
+    for (FixtureInstance &fi : m_fixtures)
+    {
+        if (fi.id == id)
+            fi.pos.setZ(float(height));
+    }
     m_extras[id].height = height;
-    fi->pos.setZ(height);
     emit changed();
 }
 
 void FixtureScene::setVisible(quint32 id, bool visible)
 {
-    FixtureInstance *fi = instance(id);
-    if (fi == NULL)
+    const int idx = indexOf(id);
+    if (idx < 0)
         return;
 
     MonitorProperties *mp = (m_doc != NULL) ? m_doc->monitorProperties() : NULL;
@@ -1512,12 +784,16 @@ void FixtureScene::setVisible(quint32 id, bool visible)
     // (gel, name, flags, linked copies) intact; only an explicit remove action
     // deletes monitor data.
     m_extras[id].visible = visible;
-    fi->visible = visible;
+    for (FixtureInstance &fi : m_fixtures)
+    {
+        if (fi.id == id)
+            fi.visible = visible;
+    }
 
     if (visible && mp != NULL && !mp->containsFixture(id))
     {
         // Showing an unplaced fixture places it in the Fixture Monitor too.
-        writePosition(id, fi->pos);
+        writePosition(id, 0, 0, m_fixtures[idx].pos);
         mp->setFixtureFlags(id, 0, 0, 0);
     }
 
@@ -1526,6 +802,8 @@ void FixtureScene::setVisible(quint32 id, bool visible)
 
 bool FixtureScene::saveXML(QXmlStreamWriter *doc) const
 {
+    if (doc == NULL)
+        return false;
     if (m_extras.isEmpty())
         return true;
 
@@ -1561,7 +839,6 @@ bool FixtureScene::loadXML(QXmlStreamReader &root)
             ex.height = a.hasAttribute("Height") ? a.value("Height").toDouble() : 0.0;
             ex.pitch = a.hasAttribute("Pitch") ? a.value("Pitch").toDouble() : 0.0;
             ex.visible = (a.value("Visible") != "false");
-            // id 0 is a valid fixture id, so test for the attribute.
             if (a.hasAttribute("ID"))
                 m_extras[id] = ex;
         }
