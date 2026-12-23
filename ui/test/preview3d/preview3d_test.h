@@ -33,6 +33,7 @@ private slots:
     void livePreviewViewFlagRoundTrip();
     void desktopEditsUseCommandController();
     void fixtureRemoveUndoRestoresMonitor();
+    void preview3dSchemaV2RoundTrip();
 };
 
 #endif

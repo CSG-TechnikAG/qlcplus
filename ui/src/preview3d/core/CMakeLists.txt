@@ -13,6 +13,7 @@ add_library(${module_name} STATIC
     collision/collisionworld.cpp collision/collisionworld.h
     commands/editcontroller.cpp commands/editcontroller.h
     protocol/snapshotcodec.cpp protocol/snapshotcodec.h
+    persistence/preview3dschema.cpp persistence/preview3dschema.h
 )
 
 set_target_properties(${module_name} PROPERTIES POSITION_INDEPENDENT_CODE ON)

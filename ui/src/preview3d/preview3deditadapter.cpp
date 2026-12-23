@@ -200,6 +200,19 @@ void Preview3DCommands::updateOperateMode()
     m_controller.setOperateMode(m_doc != NULL && m_doc->mode() == Doc::Operate);
 }
 
+void Preview3DCommands::loadSceneExtensions(const LightingSettings &lighting,
+                                             const EnvironmentDesc &environment)
+{
+    Preview3DScene scene = m_controller.scene();
+    scene.lighting = lighting;
+    scene.environment = environment;
+    scene.revision = m_controller.scene().revision;
+    ++m_applying;
+    m_controller.setScene(scene);
+    --m_applying;
+    emit environmentOrLightingChanged();
+}
+
 void Preview3DCommands::markModified()
 {
     if (m_doc != NULL)

@@ -37,6 +37,10 @@ public:
     void rebuildSceneFromUi(bool clearHistory);
     void notifyExternalFromUi(bool clearAll = false, bool fixturesChanged = false);
     void updateOperateMode();
+    void loadSceneExtensions(const preview3d::LightingSettings &lighting,
+                             const preview3d::EnvironmentDesc &environment);
+    preview3d::LightingSettings lightingSettings() const { return m_controller.scene().lighting; }
+    preview3d::EnvironmentDesc environmentDesc() const { return m_controller.scene().environment; }
 
     int addTruss(const Truss &t);
     bool replaceTruss(const Truss &t);

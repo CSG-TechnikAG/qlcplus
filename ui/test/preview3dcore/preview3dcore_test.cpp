@@ -11,6 +11,9 @@
 #include "scene/coordinatesystem.h"
 #include "scene/trussgeometry.h"
 #include "protocol/snapshotcodec.h"
+#include "persistence/preview3dschema.h"
+#include <QXmlStreamWriter>
+#include <QXmlStreamReader>
 
 using namespace preview3d;
 
@@ -239,6 +242,82 @@ void Preview3DCore_Test::liveStateRoundTrip()
 
     QVERIFY(!SceneSnapshotCodec::decodeLiveState(data.left(10), decoded, &error));
     QVERIFY(!SceneSnapshotCodec::decodeLiveState(QByteArray("not-live"), decoded, &error));
+}
+
+void Preview3DCore_Test::preview3dSchemaV2Extensions()
+{
+    QXmlStreamAttributes attrs;
+    QCOMPARE(Preview3DSchema::readSchemaVersion(attrs), 1);
+    attrs.append("SchemaVersion", "2");
+    QCOMPARE(Preview3DSchema::readSchemaVersion(attrs), 2);
+    attrs.clear();
+    attrs.append("SchemaVersion", "99");
+    QCOMPARE(Preview3DSchema::readSchemaVersion(attrs), 99);
+    QVERIFY(Preview3DSchema::newerVersionWarning(99).contains("99"));
+    attrs.clear();
+    attrs.append("SchemaVersion", "bogus");
+    QCOMPARE(Preview3DSchema::readSchemaVersion(attrs), 1);
+
+    LightingSettings lighting;
+    lighting.ambientLevel = 0.42;
+    EnvironmentDesc env;
+    env.mode = EnvironmentMode::Imported;
+    env.name = "room.glb";
+    env.sourceHash = "sha256:abc";
+    env.linkedPath = "assets/room.glb";
+    env.embedded = false;
+    env.collision = true;
+    env.dimensions = QVector3D(10, 8, 4.5);
+    env.offset = QVector3D(0.5f, -0.25f, 0.1f);
+    env.yaw = 30.0;
+    QVERIFY(!Preview3DSchema::isDefaultLighting(lighting));
+    QVERIFY(!Preview3DSchema::isDefaultEnvironment(env));
+    QVERIFY(Preview3DSchema::isDefaultLighting(LightingSettings()));
+    QVERIFY(Preview3DSchema::isDefaultEnvironment(EnvironmentDesc()));
+
+    QString xml;
+    QXmlStreamWriter writer(&xml);
+    writer.writeStartDocument();
+    writer.writeStartElement("Preview3D");
+    Preview3DSchema::writeSchemaVersion(&writer);
+    Preview3DSchema::writeLighting(&writer, lighting);
+    Preview3DSchema::writeEnvironment(&writer, env);
+    writer.writeStartElement("FutureUnknown");
+    writer.writeAttribute("Value", "1");
+    writer.writeEndElement();
+    writer.writeEndElement();
+    writer.writeEndDocument();
+
+    QXmlStreamReader reader(xml);
+    QVERIFY(reader.readNextStartElement());
+    QCOMPARE(reader.name(), QString("Preview3D"));
+    QCOMPARE(Preview3DSchema::readSchemaVersion(reader.attributes()), 2);
+    LightingSettings outLighting;
+    EnvironmentDesc outEnv;
+    bool sawUnknown = false;
+    while (reader.readNextStartElement())
+    {
+        if (reader.name() == KXMLQLCPreview3DLighting)
+            QVERIFY(Preview3DSchema::readLighting(reader, outLighting));
+        else if (reader.name() == KXMLQLCPreview3DEnvironment)
+            QVERIFY(Preview3DSchema::readEnvironment(reader, outEnv));
+        else
+        {
+            sawUnknown = true;
+            reader.skipCurrentElement();
+        }
+    }
+    QVERIFY(sawUnknown);
+    QVERIFY(qAbs(outLighting.ambientLevel - 0.42) < 1e-6);
+    QCOMPARE(outEnv.mode, EnvironmentMode::Imported);
+    QCOMPARE(outEnv.name, env.name);
+    QCOMPARE(outEnv.sourceHash, env.sourceHash);
+    QCOMPARE(outEnv.linkedPath, env.linkedPath);
+    QCOMPARE(outEnv.embedded, false);
+    QCOMPARE(outEnv.collision, true);
+    QCOMPARE(outEnv.dimensions, env.dimensions);
+    QCOMPARE(outEnv.offset, env.offset);
+    QCOMPARE(outEnv.yaw, env.yaw);
 }
 
 QTEST_MAIN(Preview3DCore_Test)

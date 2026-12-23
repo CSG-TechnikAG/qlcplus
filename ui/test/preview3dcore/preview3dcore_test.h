@@ -19,6 +19,7 @@ private slots:
     void sceneSnapshotRoundTrip();
     void sceneSnapshotRejectsBadInput();
     void liveStateRoundTrip();
+    void preview3dSchemaV2Extensions();
 };
 
 #endif

@@ -33,6 +33,7 @@
 #include "trussscene.h"
 #include "preview3d.h"
 #include "preview3deditadapter.h"
+#include "persistence/preview3dschema.h"
 #include <QXmlStreamWriter>
 #include <QXmlStreamReader>
 #include "../../../engine/test/common/resource_paths.h"
@@ -1001,6 +1002,77 @@ void Preview3D_Test::fixtureRemoveUndoRestoresMonitor()
     QVERIFY(commands->undo());
     QVERIFY(mp->containsFixture(fid));
     QCOMPARE(mp->fixtureIDList(fid), ids);
+}
+
+void Preview3D_Test::preview3dSchemaV2RoundTrip()
+{
+    Doc doc(NULL);
+    QString xml;
+    {
+        Preview3D page(NULL, &doc);
+        QVERIFY(page.editCommands() != NULL);
+        QVERIFY(page.editCommands()->setAmbientLevel(0.42));
+        preview3d::EnvironmentDesc env;
+        env.mode = preview3d::EnvironmentMode::Imported;
+        env.name = "room.glb";
+        env.sourceHash = "sha256:test";
+        env.dimensions = QVector3D(10, 8, 4.5);
+        env.offset = QVector3D(0.5f, 0.25f, 0.0f);
+        env.yaw = 15.0;
+        QVERIFY(page.editCommands()->setEnvironment(env));
+        QXmlStreamWriter writer(&xml);
+        QVERIFY(page.saveXML(&writer));
+        QVERIFY(xml.contains("SchemaVersion=\"2\""));
+        QVERIFY(xml.contains("<Lighting"));
+        QVERIFY(xml.contains("<Environment"));
+    }
+    {
+        Preview3D page(NULL, &doc);
+        QXmlStreamReader reader(xml);
+        QVERIFY(reader.readNextStartElement());
+        QVERIFY(page.loadXML(reader));
+        QVERIFY(!page.loadHadNewerSchema());
+        QVERIFY(qAbs(page.editCommands()->lightingSettings().ambientLevel - 0.42) < 1e-6);
+        const preview3d::EnvironmentDesc env = page.editCommands()->environmentDesc();
+        QCOMPARE(env.mode, preview3d::EnvironmentMode::Imported);
+        QCOMPARE(env.name, QString("room.glb"));
+        QCOMPARE(env.dimensions, QVector3D(10, 8, 4.5));
+    }
+    {
+        // Defaults are omitted on save and old v1 files load with defaults.
+        Doc doc2(NULL);
+        Preview3D page(NULL, &doc2);
+        QString defaultXml;
+        QXmlStreamWriter writer(&defaultXml);
+        QVERIFY(page.saveXML(&writer));
+        QVERIFY(defaultXml.contains("SchemaVersion=\"2\""));
+        QVERIFY(!defaultXml.contains("<Lighting"));
+        QVERIFY(!defaultXml.contains("<Environment"));
+
+        const QString oldXml = "<Preview3D Yaw=\"0\" Pitch=\"0\" Dist=\"10\" Grid=\"true\"/>";
+        Preview3D oldPage(NULL, &doc2);
+        QXmlStreamReader oldReader(oldXml);
+        QVERIFY(oldReader.readNextStartElement());
+        QVERIFY(oldPage.loadXML(oldReader));
+        QVERIFY(qAbs(oldPage.editCommands()->lightingSettings().ambientLevel -
+                     preview3d::Preview3DSchema::kDefaultAmbient) < 1e-6);
+        QCOMPARE(oldPage.editCommands()->environmentDesc().mode,
+                 preview3d::EnvironmentMode::Cuboid);
+        QVERIFY(!oldPage.loadHadNewerSchema());
+
+        const QString newerXml =
+                "<Preview3D SchemaVersion=\"99\" Grid=\"true\">"
+                "<Lighting Ambient=\"0.5\"/>"
+                "<FutureElement><Nested/></FutureElement>"
+                "</Preview3D>";
+        Preview3D newerPage(NULL, &doc2);
+        QXmlStreamReader newerReader(newerXml);
+        QVERIFY(newerReader.readNextStartElement());
+        QVERIFY(newerPage.loadXML(newerReader));
+        QVERIFY(newerPage.loadHadNewerSchema());
+        QVERIFY(newerPage.schemaWarning().contains("99"));
+        QVERIFY(qAbs(newerPage.editCommands()->lightingSettings().ambientLevel - 0.5) < 1e-6);
+    }
 }
 
 QTEST_MAIN(Preview3D_Test)

@@ -35,6 +35,8 @@
 #include "fixturepanel.h"
 #include "fixturescene.h"
 #include "preview3deditadapter.h"
+#include "persistence/preview3dschema.h"
+#include <QMessageBox>
 #include "stagegeometry.h"
 #include "doc.h"
 
@@ -258,7 +260,15 @@ void Preview3D::clearContents()
         m_view->resetView();
     m_loading = false;
     if (m_editCommands != NULL)
+    {
         m_editCommands->rebuildSceneFromUi(true);
+        preview3d::LightingSettings lighting;
+        lighting.ambientLevel = preview3d::Preview3DSchema::kDefaultAmbient;
+        m_editCommands->loadSceneExtensions(lighting, preview3d::EnvironmentDesc());
+    }
+    m_newerSchema = false;
+    m_schemaWarning.clear();
+    m_allowNewerSchemaSave = false;
     updateUndoActions();
 }
 
@@ -420,6 +430,8 @@ void Preview3D::updateRenderStatus()
         if (m_doc != NULL && m_doc->mode() == Doc::Design &&
             m_fixtureScene != NULL && m_fixtureScene->isLivePreview())
             text += tr("  \u00b7  Live preview (Design)");
+        if (m_newerSchema)
+            text += tr("  \u00b7  Newer schema loaded");
     }
     m_renderStatusLabel->setText(text);
     m_renderStatusLabel->setToolTip(diagnosticsText());
@@ -515,7 +527,20 @@ void Preview3D::slotFixtureSceneChanged()
 
 bool Preview3D::saveXML(QXmlStreamWriter *doc) const
 {
+    if (m_newerSchema && !m_allowNewerSchemaSave)
+    {
+        const QMessageBox::StandardButton answer = QMessageBox::question(
+                    const_cast<Preview3D *>(this),
+                    tr("Newer 3D Preview schema"),
+                    tr("%1\n\nSave anyway?").arg(m_schemaWarning),
+                    QMessageBox::Yes | QMessageBox::No, QMessageBox::No);
+        if (answer != QMessageBox::Yes)
+            return false;
+        m_allowNewerSchemaSave = true;
+    }
+
     doc->writeStartElement(KXMLQLCPreview3D);
+    preview3d::Preview3DSchema::writeSchemaVersion(doc);
 
     double yaw = 0.0, pitch = 0.0, dist = 0.0;
     QVector3D target;
@@ -539,6 +564,16 @@ bool Preview3D::saveXML(QXmlStreamWriter *doc) const
     if (m_fixtureScene != NULL)
         m_fixtureScene->saveXML(doc);
 
+    if (m_editCommands != NULL)
+    {
+        const preview3d::LightingSettings lighting = m_editCommands->lightingSettings();
+        if (!preview3d::Preview3DSchema::isDefaultLighting(lighting))
+            preview3d::Preview3DSchema::writeLighting(doc, lighting);
+        const preview3d::EnvironmentDesc environment = m_editCommands->environmentDesc();
+        if (!preview3d::Preview3DSchema::isDefaultEnvironment(environment))
+            preview3d::Preview3DSchema::writeEnvironment(doc, environment);
+    }
+
     doc->writeEndElement(); // Preview3D
     return true;
 }
@@ -556,6 +591,13 @@ bool Preview3D::loadXML(QXmlStreamReader &root)
     const bool beamPreview = (a.value("BeamPreview") == "true");
     const bool livePreview = (a.value("LivePreview") == "true");
     const bool panel = (a.value("Panel") == "true");
+    const int schemaVersion = preview3d::Preview3DSchema::readSchemaVersion(a);
+    m_newerSchema = schemaVersion > preview3d::Preview3DSchema::kCurrentVersion;
+    m_schemaWarning = m_newerSchema
+            ? preview3d::Preview3DSchema::newerVersionWarning(schemaVersion) : QString();
+    m_allowNewerSchemaSave = false;
+    preview3d::LightingSettings lighting;
+    preview3d::EnvironmentDesc environment;
 
     m_loading = true;
 
@@ -580,6 +622,14 @@ bool Preview3D::loadXML(QXmlStreamReader &root)
                 m_fixtureScene->loadXML(root);
             else
                 root.skipCurrentElement();
+        }
+        else if (root.name() == KXMLQLCPreview3DLighting)
+        {
+            preview3d::Preview3DSchema::readLighting(root, lighting);
+        }
+        else if (root.name() == KXMLQLCPreview3DEnvironment)
+        {
+            preview3d::Preview3DSchema::readEnvironment(root, environment);
         }
         else
         {
@@ -615,8 +665,12 @@ bool Preview3D::loadXML(QXmlStreamReader &root)
 
     m_loading = false;
     if (m_editCommands != NULL)
+    {
         m_editCommands->rebuildSceneFromUi(true);
+        m_editCommands->loadSceneExtensions(lighting, environment);
+    }
     updateUndoActions();
+    updateRenderStatus();
     return true;
 }
 

@@ -11,7 +11,7 @@ tested, deferred, and decided during implementation.
 | Setup | done | Version bumped to 4.21 (4.21.0 project version). |
 | M0 — spikes/guardrails | in progress | Build gates/core skeleton done; OpenXR probe next. |
 | Pre-M1 P1/P2 | done | P1 (B1) and P2 (B5) fixed with regression tests. |
-| M1 — core/solver/collision/commands/schema | in progress | WP 1.1–1.4, 1.6 done; schema v2 next. |
+| M1 — core/solver/collision/commands/schema | done | WP 1.1–1.6 done; Gate 1 core tests pass. |
 | M2 — Vulkan engine v2 | pending | |
 | M3 — hybrid RT/tiers | pending | |
 | M4 — environment import | pending | |
@@ -51,6 +51,7 @@ test in the build), **pending** (deferred hardware validation).
 | M1.6 D2 Design Live preview | verified local + CI | `preview3d_test designLivePreviewToggle`, `livePreviewViewFlagRoundTrip` (default off, view flag round-trip, mode unchanged) |
 | M1.4 edit commands/undo core | verified local + CI | `preview3dedit_test` (all command types, gestures, operate lock, stale revisions, 1000 random commands undo/redo) |
 | M1.4 desktop UI routing | verified local | `preview3d_test desktopEditsUseCommandController`, `fixtureRemoveUndoRestoresMonitor`; toolbar undo/redo + shortcuts; Monitor capture/restore |
+| M1.5 schema v2 | verified local + CI | `preview3dcore_test preview3dSchemaV2Extensions`, `preview3d_test preview3dSchemaV2RoundTrip`; unknown elements skipped, newer schema warns and save asks confirmation |
 
 M1.3 beam collision differences vs legacy capsules: truss chords/braces use
 triangle prisms (slightly smaller radius than the old 30/18 mm capsules), so

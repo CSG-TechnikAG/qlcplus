@@ -63,6 +63,10 @@ public:
     bool undo();
     bool redo();
 
+    /** Warning set when a project with a newer Preview3D schema was loaded. */
+    QString schemaWarning() const { return m_schemaWarning; }
+    bool loadHadNewerSchema() const { return m_newerSchema; }
+
     /** Start from scratch. */
     void clearContents();
 
@@ -123,6 +127,9 @@ private:
     QAction *m_settingsAction;
     QComboBox *m_rendererCombo;
     Preview3DCommands *m_editCommands = NULL;
+    QString m_schemaWarning;
+    bool m_newerSchema = false;
+    mutable bool m_allowNewerSchemaSave = false;
     QAction *m_undoAction = NULL;
     QAction *m_redoAction = NULL;
     Preview3DRenderSettings m_renderSettings;
