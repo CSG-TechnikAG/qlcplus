@@ -3,7 +3,7 @@
 Status: proposed architecture  
 Date: 2026-12-23  
 Target: QLC+ 4 Qt Widgets UI (`ui/`), Qt 6 for VR, Windows and Linux  
-Related documents: [Baseline and feasibility](01-baseline-and-feasibility.md) · [Delivery plan](03-delivery-plan.md) · [Index](README.md)
+Related documents: [Baseline and feasibility](01-baseline-and-feasibility.md) · [Delivery plan](03-delivery-plan.md) · [Open points](04-open-points.md) · [Index](README.md)
 
 This document defines the system that should be built. It is written to be
 implementable in reviewable steps and to keep VR strictly optional and isolated
@@ -48,7 +48,7 @@ from the main application.
  │        │                                                             │
  │  Preview3D page (toolbar, panels, settings, VR status/controls)      │
  │        │                                                             │
- │  Preview3D core  (QtCore, no Widgets)                               │
+ │  Preview3D core  (QtCore + QtGui value types, no Widgets)           │
  │   • scene model + IDs + revisions    • fixture light solver          │
  │   • edit command/undo controller     • environment model/import      │
  │   • CPU BVH collision                • Preview3D XML schema          │
@@ -79,15 +79,14 @@ from the main application.
 All code is QLC+ 4 code under `ui/`; `qmlui/` is not touched.
 
 ```text
-ui/src/preview3d/core/        # qlcpluspreview3dcore: QtCore-only, C++17
+ui/src/preview3d/core/        # qlcpluspreview3dcore: QtCore + QtGui value types, C++17
     scene/                    # Preview3DScene, ids, revisions, snapshots
     lighting/                 # FixtureDescriptor, LightEmitter, solver, strobe/time
     collision/                # mesh sources, CPU BVH, ray queries, shapes
     environment/              # glTF/OBJ import, normalization, asset metadata
     commands/                 # edit transactions + undo/redo stack
     protocol/                 # IPC message types, framing, snapshot encoding
-    persistence/              # XML schema helpers (used by Preview3D)
-    xml/                      # compatibility XML for Preview3D
+    persistence/              # Preview3D XML schema: v1 compatibility + v2
 ui/src/preview3d/render/      # qlcpluspreview3drender (Qt6/C++17/Vulkan)
     device/                   # Vulkan instance/device/queues, shader cache
     scene/                    # GPU geometry, BLAS/TLAS, materials, LODs
@@ -98,7 +97,7 @@ ui/src/preview3d/render/      # qlcpluspreview3drender (Qt6/C++17/Vulkan)
     vr/                       # stereo render targets, OpenXR interop helpers
 ui/src/preview3d/vr/          # main-app VR settings, host supervisor, status UI
 ui/vrhost/                    # qlcplus-vr-host executable (QtCore/QtGui, no Widgets)
-    ipc/                      # client-side IPC thread
+    ipc/                      # host-side IPC thread (connects to the main app)
     xr/                       # OpenXR instance/session/actions/spaces/composition
     interaction/              # controller tools, gizmos, VR UI, edit gestures
     ui/                       # VR panel painter → textures, hit testing
@@ -119,6 +118,24 @@ External dependencies are kept narrow and license-reviewed:
 
 No new dependency is required for Qt 5 or macOS builds that do not enable VR.
 
+"QtCore + QtGui value types" means the core may use `QVector3D`, `QQuaternion`,
+`QColor`, and `QImage`, which live in QtGui. It must not use Widgets, `Doc`,
+`StageGeometry::instance()`, timers, or anything that needs a running
+`QGuiApplication`.
+
+Build rules:
+
+- `QLC_BUILD_PREVIEW3D_CORE` is always on for Qt 6. `QLC_BUILD_VULKAN` and
+  `QLC_BUILD_VR` are options that are ignored (with a status message) on Qt 5
+  and macOS. `QLC_BUILD_VR` requires `QLC_BUILD_VULKAN`.
+- The existing adapters keep compiling without the core on Qt 5. If maintaining
+  both paths becomes costly, build the core for Qt 5 too; it needs only C++17.
+- Windows CI uses MinGW. All libraries must be built from pinned sources with
+  the same toolchain, or used through a C interface (the OpenXR and Vulkan
+  loaders).
+- Qt must be built with Vulkan support for the Qt helper classes
+  (`QVulkanInstance`). Check `QT_CONFIG(vulkan)` at configure time.
+
 ---
 
 ## 3. Key decisions (ADRs)
@@ -127,14 +144,15 @@ No new dependency is required for Qt 5 or macOS builds that do not enable VR.
 |---|---|---|
 | ADR-1 | **Use a separate VR host executable**, not an in-process thread. | Crash/fault isolation, clean fallback, host can use its own QtCore/QtGui/Vulkan/OpenXR lifecycle. Cost: IPC and scene replication. |
 | ADR-2 | **New Vulkan renderer for Qt 6 Windows/Linux**; legacy OpenGL/software stay as fallbacks. | One cross-platform API with compute/ray queries; avoids two new backends. Normal view is a consumer, not the only target. |
-| ADR-3 | **Extract QtCore-only Preview3D core** and make UI models adapters. | Shared solver/collision/persistence across normal view, host, and tests. Host never links `qlcplusui` or `Doc`. |
-| ADR-4 | **One triangle/collision source** feeds CPU BVH (picking, previews, tests) and GPU BLAS/TLAS (RT, raster shadows). | Prevents visual/collision drift and duplicated geometry logic. |
+| ADR-3 | **Extract a Widgets-free Preview3D core** (QtCore + QtGui value types) and make UI models adapters. | Shared solver/collision/persistence across normal view, host, and tests. Host never links `qlcplusui` or `Doc`. |
+| ADR-4 | **One triangle/collision source** feeds CPU BVH (picking, previews, tests), GPU BLAS/TLAS (RT tiers), and shadow-map rendering (Raster tier). | Prevents visual/collision drift and duplicated geometry logic. |
 | ADR-5 | **Hybrid RT with explicit RT-HW / RT-Reduced / Raster tiers** and Auto selection. | Meets the mainstream GPU floor without lying about hardware capabilities. |
 | ADR-6 | **glTF 2.0/GLB + OBJ import, embed by default**, base cuboid + stage remain fallback. | Portable projects, common authoring formats, guaranteed fallback. |
 | ADR-7 | **Command transactions and revisions** with scoped 3D undo; VR hosts only propose edits. | No lost updates, undoable VR edits, single authority for project state. |
 | ADR-8 | **OpenXR only, PC VR only, Quest 3 first**, with runtime capability probes. | Avoids vendor/proprietary VR APIs and native Android port. |
-| ADR-9 | **Passthrough behind runtime capability detection** (`XR_FB_passthrough` path), disabled UI otherwise. | Reflects actual platform availability, especially Windows/Meta-only Quest passthrough. |
+| ADR-9 | **Passthrough behind runtime capability detection**: standard `ALPHA_BLEND` environment blend mode first, `XR_FB_passthrough` second, disabled UI otherwise. | The standard path covers WiVRn without vendor code. The Meta path works only for developer accounts over Link. |
 | ADR-10 | **VR UI is rendered by the host using Qt-painted textures + host hit testing**, not Qt Widgets. | No GUI toolkit mismatch; readable text/steppers/sliders without embedding a full QML app. |
+| ADR-11 | **The Raster tier must not need any ray tracing extension.** | The mainstream floor cards have no ray tracing hardware. Anything that only works with a TLAS is an enhancement, never a requirement. |
 
 ---
 
@@ -147,13 +165,21 @@ No new dependency is required for Qt 5 or macOS builds that do not enable VR.
 - QLC+ world: `+X` right, `+Y` forward, `+Z` up. The stage deck top is `z = 0`;
   the room floor is `z = -stageHeight` (`StageGeom::Room::minZ()`); ceiling is
   `z = roomHeight` (`maxZ()`).
+- The origin `(0, 0)` is a **corner of the stage**, not its center. The stage
+  covers `(0,0)..(sx,sy)`, and the room box is offset around it. Code that needs
+  "the middle of the room" must compute
+  `((minX + maxX) / 2, (minY + maxY) / 2)`.
+- The Fixture Monitor stores millimetres with Y pointing down and yaw running the
+  other way. Only the UI adapter converts these values; the core sees metres.
 - Fixtures, trusses, and emitters are stored in world space with stable IDs.
   The scene snapshot is immutable; revisions identify changes.
 
 ### 4.2 Renderer/OpenXR conversion
 
-Vulkan and OpenXR use a right-handed Y-up convention with `-Z` forward.
-A single module (`CoordinateSystem`) owns the conversion:
+OpenXR uses a right-handed, Y-up space with `-Z` forward, and the engine adopts
+the same convention. Vulkan has no world convention, but its clip space differs
+from OpenGL (Y points down, depth runs 0..1), so the projection matrices differ
+too. A single module (`CoordinateSystem`) owns the conversion:
 
 ```text
 QLC world (x, y, z)  ──►  engine space (x, z, -y)
@@ -192,6 +218,23 @@ engine space (x, y, z) ──►  QLC world (x, -z, y)
   phase, color-wheel rotation, gobo shake, prism rotation, and smoke simulation
   derive from deterministic state and the shared time base; the host does not
   guess DMX timing.
+- **Shared time base:** `std::chrono::steady_clock` reads one system-wide clock on
+  Linux and on Windows. The main app sends its animation epoch as a steady-clock
+  value in `welcome`, and again whenever live mode restarts. Both processes then
+  compute the same `timeSeconds`. A unit test plus a two-process test must
+  confirm this for the toolchains in use.
+- The host evaluates the solver at the frame's **predicted display time**, not at
+  the time the frame starts rendering. This needs a conversion from `XrTime`
+  (`XR_KHR_win32_convert_performance_counter_time` on Windows,
+  `XR_KHR_convert_timespec_time` on Linux). If the extension is missing, fall
+  back to "now plus one frame".
+- **Phase continuity:** today a phase is `time × frequency`, so changing the
+  speed makes the phase jump. The solver should keep an accumulated phase per
+  effect and reset it only when the effect starts.
+- **Smoke:** the simulation moves into the core with a fixed time step and a seed
+  derived from the fixture ID. Each process runs its own copy from the same
+  inputs. Puffs need to look equivalent, not identical, so particles are not
+  sent over IPC.
 - Rendering may run at 72/90 Hz while main-app input arrives at 30–60 Hz.
   Interpolation is allowed for visual smoothness (e.g., moving heads) only when
   bounded and documented; emitted light state stays faithful to the latest DMX
@@ -209,11 +252,12 @@ The core owns serializable, renderer-neutral structures:
 |---|---|
 | `Preview3DScene` | `revision`, room/stage bounds, environment descriptor, lighting settings, truss list, truss links, fixture placements, scene settings, ordered assets. |
 | `TrussPiece` / `TrussLink` | Existing fields (id, type, profile, length, width, height, bayLength, position, rotation, visible, color, ports/links) plus stable serialization. |
-| `FixturePlacement` | Fixture id/name/type/model, position, yaw, pitch, visible, 3D size/model info, optical descriptor reference. Mirrors monitor x/y/yaw; 3D-only height/pitch/visible extras remain compatible. |
-| `EnvironmentDesc` | Mode (`Cuboid`/`Imported`), source metadata, dimensions, anchor/offset/yaw, collision flag, embedded/linked flag, asset hash. |
+| `FixturePlacement` | Key `(fixtureId, headIndex, linkedIndex)`, name/type/model, position, yaw, pitch, placed flag, gel color, 3D size/model info, optical descriptor reference, optional Stage Geometry pan/tilt calibration. Mirrors monitor x/y/yaw; 3D-only height/pitch extras remain compatible. |
+| `EnvironmentDesc` | Mode (`Cuboid`/`Imported`), source metadata, dimensions, offset/yaw relative to the room center, collision flag, embedded/linked flag, asset hash. |
 | `LightingSettings` | `ambientLevel` (normalized, documented range), optional ambient color/exposure controls if added later, fog/haze source switches. |
 | `FixtureDescriptor` | Neutral optics metadata derived from a QLC+ fixture/mode: type, physical size/lens, head count, channels, presets/capabilities, color wheels, gobo resources, RGB/CMY/additive channel mapping, layout. |
 | `FixtureLiveState` | Per-fixture channel value array + timestamp/sequence + design/live mode. |
+| `AssetManifest` | Content-hashed files the scene needs: environment model, its textures, and gobo images. The host only reads files listed here. |
 | `VrSettings` (main app/QSettings, not project XML) | enabled flag, quality tier preference, render scale, passthrough blend (default 0), comfort/locomotion options, panel scale, recenter pose. |
 
 The core's `SceneLayout` is the serializable subset the host needs. Live state
@@ -231,6 +275,10 @@ working:
   fixture optical extraction moves into `FixtureLightSolver` using
   `FixtureDescriptor`. It publishes placements and raw live channel values to
   the core snapshot.
+- Adapters are the only code that reads `Doc`, `MonitorProperties`, and
+  `StageGeometry`. They copy room bounds and per-fixture calibration
+  (`panK/panT/tiltK/tiltT` and channel numbers) into the snapshot, because the
+  host has none of these objects.
 - `Preview3D` builds a `Preview3DScene` from `StageGeometry` + trusses +
   fixtures + environment + lighting settings.
 - `Preview3DSceneFrame` either becomes a thin view over the core snapshot or is
@@ -267,6 +315,7 @@ Design rules:
 Every row below is a required semantics decision with unit tests. The "behavior"
 column is the contract; where existing `FixtureScene` behavior differs, the
 solver implementation is adjusted and a regression test records the decision.
+Known differences are listed in the baseline document, section 2.5.
 
 | Domain | Edge case | Required contract |
 |---|---|---|
@@ -291,6 +340,7 @@ solver implementation is adjusted and a regression test records the decision.
 | Motion | Pan/tilt coarse/fine, limits, inverted/swapped | Combine coarse/fine, honor limits and inversion/swap metadata; fall back to existing centered mapping; clamp direction. |
 | Motion | Mounting yaw/pitch/inversion, moving head calibration | Compose fixture mounting transform with pan/tilt and Stage Geometry calibration exactly once; scanner mirror direction handled as a scanner emitter, not a moving-head body. |
 | Multi-head | Multiple heads sharing channels, per-head dimmer/color | Emit one emitter set per head; shared channels apply once; missing per-head data falls back to fixture-level value. |
+| Placement | Per-head monitor positions and linked copies | Each monitor item becomes its own placement with the same live channel data. Selecting or moving one copy does not move the others. |
 | Multi-head | Pixel/matrix layout, heads > fixture channels | Every pixel/head maps to its channel; missing pixel data clamps to zero/dark, never reads past the array. Limit emitter count with a documented performance cap and diagnostic. |
 | Geometry | Unknown fixture type/model | Deterministic generic fixture visual and optical fallback based on channel groups; fixture still renders and illuminates, never null. |
 | Geometry | Zero/negative/NaN physical size or missing document | Clamp to safe default dimensions; solver never crashes on null definition/fixture. |
@@ -325,9 +375,22 @@ head, scanner, strobe, laser, bar/matrix, smoke/hazer, and effect classes.
   and `Preview3D` extras (z/pitch/visible). If a command cannot be applied
   consistently to both, it fails before mutating and returns a reason.
 - `PlaceFixture`: only for an already-patched, renderable fixture that is not
-  currently placed; sets its placed position/orientation and visibility. No
+  currently placed (`MonitorProperties::containsFixture()` is false); sets its
+  position and orientation and adds it to the monitor. No
   universe/address/definition changes. `RemoveFixture` removes it from the 3D
   view and monitor placement but does not unpatch it from the project.
+- `MonitorProperties::removeFixture()` also deletes gel color, name, flags, and
+  linked copies. The inverse of `RemoveFixture` therefore stores **all** monitor
+  items of the fixture (`fixtureIDList()` / `fixtureItem()`) and restores them.
+- **Changes from outside the controller:** the Fixture Monitor, Stage Geometry,
+  and fixture patching can all change the same data without a command. The
+  adapter turns such changes into a new `SceneRevision` and drops undo entries
+  that touch the changed object. Undo must never overwrite an edit it does not
+  know about.
+- **Drag operations:** today a mouse drag calls `translate()` or `setPosition()`
+  for every mouse move. The controller offers `beginGesture()`,
+  `updateGesture()`, and `endGesture()`, so a drag gives live feedback but only
+  one undo entry.
 - In Operate mode, non-view commands are rejected with `operateMode`; the host
   displays a "view only" badge.
 
@@ -364,14 +427,17 @@ transparent, emissive lens, environment wall, truss, fixture body).
   and fallback calculations. Supports closest-hit, any-hit, and instance masking.
 - **GPU acceleration structures**: BLAS for static room/stage/environment and
   shared prototype meshes (truss kind/size, fixture model); TLAS instances for
-  each placed object with transform, mask, and custom ID. A single TLAS serves
-  ray queries and raster shadow/reference passes.
+  each placed object with transform, mask, and custom ID. These exist only on
+  devices with `VK_KHR_acceleration_structure` and are used by the RT tiers.
+- **Shadow-map path** for the Raster tier: the same meshes and instance
+  transforms, drawn into per-emitter depth maps. Beam clipping in this tier uses
+  the emitter's depth map per pixel and the CPU BVH for beam length.
 - Static geometry (environment, room, stage) uploads once per scene revision.
   Transform-only updates (moving/rotating a truss or fixture) update TLAS
   instance data, not geometry. Geometry edits rebuild only affected BLASes.
   Rebuilds are serialized through a small staging queue so a frame never waits
   for a full scene rebuild when avoidable.
-- Both representations are built from the same `CollisionMesh` data and are
+- All representations are built from the same `CollisionMesh` data and are
   checked against a shared intersection test corpus (ray vs triangles, capsules,
   boxes, alpha materials, masks).
 
@@ -463,9 +529,9 @@ setting, not shown by default.
 
 | Tier | Detection | RT effects | Fallback behavior |
 |---|---|---|---|
-| **RT-HW** | Vulkan ray-query extensions + hardware RT device features, benchmark passes | Full design ray budget: per-emitter shadow rays (prioritized active lights), half-res AO, roughness-scaled reflections, optional one-bounce diffuse sample; temporal accumulation + spatiotemporal denoise | Steps down automatically if frame time exceeds budget for a sustained window. |
-| **RT-Reduced** | Ray-query available without RT cores or lower perf budget, or compute-BVH path if M0 proves it | Reduced ray count/resolution, shorter history, smaller active light set, reflections optional | Steps down to Raster. |
-| **Raster** | Always available on Vulkan devices meeting engine baseline | Cached/clustered shadow maps (per active light or directional fallback), SSAO-style AO, screen-space/reflection probes or low-cost fallback, same PBR/volumetrics/collision scene | Normal 3D fallback; VR remains interactive on mainstream floor. |
+| **RT-HW** | `VK_KHR_acceleration_structure` + `VK_KHR_ray_query` features **and** a passing micro-benchmark (the extensions alone do not prove hardware support; RADV can emulate them) | Full design ray budget: per-emitter shadow rays (prioritized active lights), half-res AO, roughness-scaled reflections, optional one-bounce diffuse sample; temporal accumulation + spatiotemporal denoise | Steps down automatically if frame time exceeds budget for a sustained window. |
+| **RT-Reduced** | Ray query available but the benchmark misses the RT-HW budget, or a compute-BVH path if M0 proves it | Reduced ray count/resolution, shorter history, smaller active light set, reflections optional | Steps down to Raster. |
+| **Raster** | Always available on Vulkan devices meeting engine baseline; needs no ray tracing extension | Cached/clustered shadow maps (per active light or directional fallback), SSAO-style AO, screen-space/reflection probes or low-cost fallback, same PBR/volumetrics/collision scene | Normal 3D fallback; VR remains interactive on mainstream floor. |
 
 Acceleration structures and ray-query shaders are shared between RT-HW and
 RT-Reduced. Raster is not a separate scene implementation; it consumes the same
@@ -516,6 +582,20 @@ Sampling and denoising rules:
   readback when nothing changes.
 - The existing renderer-selection tests are extended with Vulkan capability,
   forced fallback, and deterministic image tests; legacy paths remain tested.
+- **Settings compatibility:** the stored renderer value `gpu` means OpenGL today,
+  and `opengl` is accepted as an alias. Add a new `vulkan` value and keep `gpu`
+  meaning OpenGL, so existing explicit choices do not change. `Auto` is the
+  default and picks up Vulkan by itself. An older QLC+ version reads the unknown
+  value `vulkan` as `Auto`, which is safe.
+- **Crash guard:** this renderer runs inside the main process, so the VR
+  isolation argument does not cover it. Write a "Vulkan starting" marker to
+  `QSettings` (and `sync()` it) before creating the instance, and clear it after
+  a number of good frames. If the marker is still set at the next launch, `Auto`
+  skips Vulkan once per driver version and the status strip explains why. Extend
+  `QLC_PREVIEW3D_DISABLE_GPU` to cover Vulkan as well.
+- **GPU sharing:** while VR runs, two processes render on the same GPU. The
+  desktop 3D view drops to a low frame rate (default 15 fps, configurable) unless
+  the user is dragging something in it.
 
 ### 7.6 Performance budgets
 
@@ -567,8 +647,11 @@ scope. Other formats can be exported to glTF/GLB (preferred) or OBJ.
   scaling. Source units/up-axis are normalized by the importer (glTF is metres,
   Y-up; OBJ uses a unit selector/default).
 - Anchor: bottom-center of the source bounding box maps to
-  `(OffsetX, OffsetY, roomFloorZ + OffsetZ)` with yaw; the normal workflow is
-  X=0, Y=0, Z=0, yaw aligned to the room. "Fit to cuboid" sets dimensions to
+  `(roomCenterX + OffsetX, roomCenterY + OffsetY, roomFloorZ + OffsetZ)` with
+  yaw. Offsets are relative to the **room center** because the world origin is a
+  stage corner; the normal workflow is therefore X=0, Y=0, Z=0, yaw aligned to
+  the room. If the user later resizes the StageGeometry room, the model moves
+  with its center. "Fit to cuboid" sets dimensions to
   the StageGeometry room and centers X/Y; "Reset" returns to cuboid mode.
 - The UI shows source bounds, resulting bounds, triangle count, materials, and
   asset size. Import is previewed before replacing the active environment; a
@@ -594,7 +677,9 @@ scope. Other formats can be exported to glTF/GLB (preferred) or OBJ.
    embedded asset payload, ≤ 4096 px texture edge, bounded node/material count.
    Warn above 250k triangles; large imports still produce LODs and can be
    rejected on low-memory systems rather than crashing.
-5. Decode images through Qt image plugins with dimension/pixel caps; never
+5. Reject external references (`.bin`, images, `.mtl`) that are absolute, use a
+   URL scheme, or leave the model's own folder.
+6. Decode images through Qt image plugins with dimension/pixel caps; never
    execute scripts/extensions from asset files. Asset extraction paths are
    content-addressed and confined to the session cache.
 
@@ -604,7 +689,10 @@ scope. Other formats can be exported to glTF/GLB (preferred) or OBJ.
   files load with defaults and older QLC+ versions safely skip unknown elements.
 - Environment default storage is **embedded** in the `.qxw` (compressed base64
   payload with name, original dimensions, hash, and metadata) so moving the
-  project keeps the room. An "Link external file" option stores a relative path
+  project keeps the room. A `.gltf` or `.obj` with side files is packed into a
+  single GLB or archive first, so there is one asset and one hash. Base64 adds
+  about a third to the size, and QLC+ also writes autosaves; warn above 50 MB
+  and suggest the linked option. An "Link external file" option stores a relative path
   and hash; missing/changed linked files show a broken-asset state and fall back
   to cuboid without losing the scene.
 - Example shape (names finalized in the XML implementation task):
@@ -624,6 +712,9 @@ scope. Other formats can be exported to glTF/GLB (preferred) or OBJ.
 </Preview3D>
 ```
 
+- Loading must also survive a project saved by a **newer** version, then opened
+  and saved by an older one: the older version silently drops the environment and
+  lighting elements. The release notes have to mention this.
 - The VR host never parses project XML. The main app writes the normalized asset
   to a session cache file (keyed by hash) and sends the hash/descriptor; the host
   verifies the hash before reading. Environment descriptors and dimensions are
@@ -693,6 +784,16 @@ Failed (reason shown; return to Available; manual retry only, no tight loop)
     local until release. Main app applies on its GUI thread.
   - `selection` (optional sync), `ui_event` (passthrough state change, recenter,
     user-facing non-fatal notices), `heartbeat`, `diagnostics`, `fatal`/`bye`.
+- **Heartbeat semantics:** the heartbeat carries the render thread's last frame
+  number. The IPC thread alone would keep answering while the render thread is
+  hung. "Alive but no new frames" for 5 s counts as a hang only while the session
+  is in a state that should render (`SYNCHRONIZED`, `VISIBLE`, or `FOCUSED`). A
+  headset lying on a desk must not trigger a kill.
+- **Lost main app:** if the socket closes or no `pong` arrives for 5 s, the host
+  ends its session and exits. It never outlives QLC+.
+- **Idempotent edits:** the main app remembers recent `transactionId` values. A
+  request repeated after a timeout returns the first result instead of applying
+  the edit twice.
 - **Authority/conflict rules:** host never writes project files or mutates
   monitor properties. Main app validates revision, IDs, ranges, entity types,
   and mode. If the base revision is stale or the object changed concurrently,
@@ -712,23 +813,43 @@ Failed (reason shown; return to Available; manual retry only, no tight loop)
 
 - **Startup:** create OpenXR instance with required extensions
   (`XR_KHR_vulkan_enable2`; optional `XR_EXT_local_floor`,
-  `XR_KHR_composition_layer_depth`, `XR_FB_passthrough`,
-  `XR_EXT_composition_layer_inverted_alpha` / blend capabilities when present).
+  `XR_KHR_composition_layer_depth`, `XR_KHR_visibility_mask`,
+  `XR_FB_display_refresh_rate`, `XR_META_touch_controller_plus`,
+  `XR_KHR_generic_controller`, `XR_FB_passthrough`, and the time conversion
+  extensions from section 4.4). Request API version 1.1 and retry with 1.0 if the
+  runtime refuses it. Local floor and the Touch Plus profile are core in 1.1 and
+  extensions in 1.0.
   Query graphics requirements, create Vulkan instance/device using runtime's
   required extensions, create session with Vulkan graphics binding, create
   reference spaces and swapchains. Check every XR result and report a structured
   failure code; never crash on a missing feature.
 - **Rendering loop:** dedicated render/interaction thread waits for frame via
   `xrWaitFrame`, locates views via `xrLocateViews`, renders both eyes into
-  swapchain images, submits via `xrEndFrame`. Session states are handled
-  (`READY`, `RUNNING`, `STOPSPENDING`, `STOPPING`, `LOSS_PENDING`, `EXITING`);
-  focus/visibility changes pause manipulation and avoid stale commits. Runtime
-  session loss triggers clean host shutdown with reason; main app unaffected.
+  swapchain images, submits via `xrEndFrame`. Runtime session loss triggers clean
+  host shutdown with reason; main app unaffected. Every OpenXR session state has
+  a defined reaction:
+
+  | State | Host behavior |
+  |---|---|
+  | `IDLE` | Wait for events; do not submit frames. |
+  | `READY` | Call `xrBeginSession` and start the frame loop. |
+  | `SYNCHRONIZED` | Run the frame loop, but skip rendering (`shouldRender` is false). |
+  | `VISIBLE` | Render. Input is not available (for example, the system menu is open): cancel active drags, hide pointers. |
+  | `FOCUSED` | Render and accept input. |
+  | `STOPPING` | Cancel drags, call `xrEndSession`, stop the frame loop. |
+  | `LOSS_PENDING` | Destroy the session, report the reason, exit. |
+  | `EXITING` | The user quit from the headset: exit normally, not as an error. |
+
 - **Actions:** action set(s) for aim/grip poses, trigger, squeeze, thumbstick,
-  primary/secondary buttons, menu; bind `/interaction_profiles/oculus/touch_controller`
-  and fall back to `khr/generic_controller`/KHR simple if needed; support
-  left/right handedness from runtime/user preference. Quest 3 Touch Plus is
-  covered through the runtime's binding/interaction profile; verify in M0/M5.
+  primary/secondary buttons, menu. Suggest bindings for
+  `/interaction_profiles/meta/touch_plus_controller` (the Quest 3 controllers),
+  `/interaction_profiles/oculus/touch_controller`,
+  `/interaction_profiles/khr/generic_controller`, and
+  `/interaction_profiles/khr/simple_controller`. Only suggest profiles whose
+  extension or API version is active, otherwise the call fails. Runtimes may
+  report Quest 3 controllers as plain Touch controllers; log the active profile
+  in diagnostics. Support left/right handedness from user preference; verify in
+  M0/M5.
   Haptic feedback uses core `xrApplyHapticFeedback` (intensity/duration
   clamped).
 - **Tracking:** action poses are relative to the local-floor space; track
@@ -844,20 +965,35 @@ Interaction rules:
   is transparent and the real camera view shows behind the virtual lighting rig.
   The exact linear alpha mapping and gamma/alpha convention are calibrated on
   hardware in M7.
-- Implementation: on Windows/Meta where `XR_FB_passthrough` and required
-  composition capabilities exist, create passthrough feature/layer, use a
-  compositor underlay for passthrough, and submit the projection layer with the
-  runtime's alpha-blend flags (inverted-alpha handling as required). If the
-  runtime exposes a standard alpha-blend environment mode instead, use that
-  path behind the same abstraction. Keep depth testing/occlusion between virtual
-  objects and passthrough sensible; fade environment geometry/materials without
-  fading beams/rig.
+- Implementation: a small `PassthroughProvider` interface with two
+  implementations, probed in this order:
+  1. **Blend mode:** `xrEnumerateEnvironmentBlendModes` lists `ALPHA_BLEND`.
+     Submit frames with that blend mode while the slider is above 0, and with
+     `OPAQUE` at 0. The projection layer needs
+     `XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT`. Used by WiVRn.
+  2. **`XR_FB_passthrough`:** create the passthrough feature and layer, submit
+     that layer first, and the projection layer above it with the same alpha
+     flag. The environment blend mode stays `OPAQUE`. Used by Meta Horizon Link with developer features on.
+- Alpha convention: the engine outputs **premultiplied** alpha, which is what
+  OpenXR assumes unless the unpremultiplied flag is set. Solid objects write
+  alpha 1. Beams and haze add color with little or no alpha, so they brighten the
+  camera image like real light instead of covering it with a gray film. Tone
+  mapping, bloom, and temporal filtering must all handle alpha.
+- **Light on real surfaces:** when the virtual room fades out, beams would
+  otherwise end in mid-air. Imported environment surfaces stay in the scene as
+  "light catchers": at 100% they output only the light they receive, with alpha
+  0, so a spot appears to land on the real wall. This needs a well-aligned model.
+- Fade environment materials only. Trusses, fixtures, beams, and UI never fade.
+  Virtual objects are not hidden by real ones; that needs scene depth and is out
+  of scope.
 - Capability reporting: probe extension list, blend modes, and runtime state at
   startup and on session changes. On unsupported runtime/platform, show slider
-  disabled with a short explanation ("Requires Windows + Meta Horizon Link
-  with Meta OpenXR runtime and Passthrough over Link enabled"). Changing
-  runtime settings mid-session or losing passthrough state resets to 0 and
-  notifies, never crashes. VR continues in opaque mode.
+  disabled with a short explanation that names the detected runtime, for example
+  "This OpenXR runtime (SteamVR) does not offer passthrough" or "Meta Horizon Link
+  offers passthrough to developer accounts only; see the setup guide". Changing
+  runtime settings mid-session or losing passthrough state sets the effective
+  value to 0 for the session (the stored preference stays) and notifies, never
+  crashes. VR continues in opaque mode.
 - Environment alignment in VR: the imported room model is anchored to the
   physical floor/local-floor origin with yaw/offset controls (desktop and a VR
   "Align environment" tool with floor/grid handles). This is what lets the
@@ -903,6 +1039,8 @@ Interaction rules:
 - Per user/machine (`QSettings`, not project): VR enabled flag (default false),
   passthrough blend (default 0), tier/render scale overrides, comfort/locomotion
   settings, panel scale, snap settings, VR origin/recenter preference.
+- The slider position is persisted, but a session on a runtime without
+  passthrough must not overwrite the stored value.
 - Saving while VR is active saves the main-app project as usual; a host is never
   asked to serialize project data. Loading/new project stops VR first to avoid
   stale references.
@@ -925,19 +1063,8 @@ Interaction rules:
 
 ---
 
-## 12. Open implementation details to settle during milestones
+## 12. Open implementation details
 
-These do not block starting M0; each has an owner milestone and acceptance
-criterion:
-
-| Topic | Settle in | Criterion |
-|---|---|---|
-| Exact Vulkan baseline/extension set and RT-Reduced viability on GTX 1660 / RX 580 | M0 | Benchmark report + supported feature matrix; either a tier passes or is documented as unavailable. |
-| Runtime bring-up (Meta Windows, WiVRn Linux, SteamVR) and Linux packaging/AppImage discovery | M0/M5/M7 | Reproducible launch steps and automated diagnostics; runtime matrix results recorded. |
-| Screen-space normal-view readback vs platform texture interop | M0/M2 | Normal view hits synchronization/performance budget without widget rewrite. |
-| RT denoiser parameters, ray budgets, render scales per tier | M0/M3 | Measured frame-time + visual-quality report on representative scenes/hardware. |
-| Default ambient value and visual parity mapping from old renderer | M2 | Side-by-side screenshots/golden tests; documented mapping. |
-| Environment import library/format edge cases (Draco/KTX2 support, texture caps, non-uniform scale rules) | M4 | Import/round-trip/limit tests; explicit error messages. |
-| Whether selection/camera mirroring desktop↔VR is desired in addition to selection sync | M6 | UX test result; non-blocking if omitted. |
-| Localization of VR panel strings and setup diagnostics | M6/M8 | New strings go through existing translation pipeline; English fallback tested. |
-| Hardware lab matrix and release support statement | M8 | Documented tested runtimes/GPUs/Quest 3 setups and known limitations. |
+All open points, including the technical details to settle during the milestones,
+are collected in [Open points](04-open-points.md). Only the decisions D4
+(hardware) and D5 (effort) have to be answered before M0 starts.

@@ -3,7 +3,7 @@
 Status: proposed delivery plan  
 Date: 2026-12-23  
 Target: QLC+ 4 Qt Widgets UI (`ui/`), Qt 6 VR on Windows and Linux; Qt 5/macOS non-VR builds unchanged  
-Related documents: [Baseline and feasibility](01-baseline-and-feasibility.md) · [Architecture](02-architecture.md) · [Index](README.md)
+Related documents: [Baseline and feasibility](01-baseline-and-feasibility.md) · [Architecture](02-architecture.md) · [Open points](04-open-points.md) · [Index](README.md)
 
 This plan turns the architecture into gated, reviewable milestones. It is
 designed so that each milestone leaves the repository in a working state, the
@@ -33,27 +33,29 @@ default until the final release gate.
 - **Single new graphics API:** Vulkan. D3D12/Metal are not in scope.
 - **Scope is fixed by the non-goals in the baseline document** (PC VR only, no
   path tracing, no native Quest app, no control-surface replacement, no VR
-  patching/definition editing, no Linux passthrough promise).
+  patching/definition editing, no passthrough promise before the M0 test).
 
 ### 1.1 Milestone summary
 
 | Milestone | Outcome | Estimate (EW) | Depends on | Gate |
-|---|---|---|---:|---|---|
+|---|---|---:|---|---|
 | **M0** | Feasibility spikes, hardware benchmarks, ADRs confirmed | 3–4 | — | Gate 0: runtime + performance + isolation credible |
 | **M1** | Headless Preview3D core, fixture solver contract, CPU collision, commands/undo, schema v2 | 8–10 | M0 | Gate 1: core tests + no normal 3D regression |
 | **M2** | Vulkan engine v2 (PBR, cached geometry, volumetrics, ambient) + normal 3D view migration | 12–15 | M1 | Gate 2: parity, performance, fallback |
 | **M3** | Hybrid RT lighting, collision-real-time beams, quality tiers, denoise/TAA | 12–16 | M2 | Gate 3: measured tier budgets; mainstream floor |
-| **M4** | Environment model import, dimensions/alignment, embedding, collision integration | 6–8 | M1 (renderer hook M2) | Gate 4: import, round-trip, limits, fallback |
+| **M4** | Environment model import, dimensions/alignment, embedding, collision integration | 6–8 | M1, M2 (WP 4.5 also needs WP 3.1) | Gate 4: import, round-trip, limits, fallback |
 | **M5** | Isolated OpenXR host, IPC, stereo, tracking/controllers, opt-in lifecycle | 8–11 | M1, M2 | Gate 5: tracking, live scene, kill/soak tests |
 | **M6** | VR navigation, selection/gizmos, truss/fixture creation and editing, properties, undo, comfort | 10–14 | M5 | Gate 6: task usability + edit correctness |
-| **M7** | Capability-gated passthrough with 0-default slider, VR environment alignment | 4–6 | M4, M5, M6 | Gate 7: Windows Meta path + clean unsupported state |
+| **M7** | Capability-gated passthrough with 0-default slider, VR environment alignment | 4–6 | M4, M5, M6 | Gate 7: tested passthrough path(s) + clean unsupported state |
 | **M8** | Hardening, packaging, CI, QA matrix, docs, beta/release | 8–11 | all | Gate 8: release checklist, stock default off |
-| **Total** | | **71–95 EW** (+25% buffer ≈ 89–119 EW) | | |
+| **Total** | | **71–95** (+25% buffer ≈ 89–119) | | |
 
-With two full-time engineers plus shared QA, the critical path is roughly
-9–12 months after M0 hardware access; a solo implementation is roughly
-1.5–2.5 years. M4 (environment) can run in parallel with M3/M5 after M1, and
-parts of M5 (host lifecycle/protocol/mock mode) can start once the core protocol
+With two full-time engineers plus shared QA, expect roughly 10–14 months after
+M0 hardware access (89–119 EW including the buffer, split over two people); a
+solo implementation is roughly 1.5–2.5 years. The ranges were made before the
+audit findings in the baseline document, section 2.5, and have not been
+recalculated. Review them at Gate 0. M4 import and persistence work (WP 4.1–4.4) can run in
+parallel with M3/M5, and parts of M5 (host lifecycle/protocol/mock mode) can start once the core protocol
 exists. This is a program plan, not a promise of a single release date.
 
 ### 1.2 Incremental releases
@@ -64,8 +66,8 @@ The milestones deliberately produce useful checkpoints before VR:
 |---|---|---|
 | **A. Engine foundation** | M1 + M2 | Normal 3D Preview gets the new renderer, better performance/quality, ambient light control, command undo; legacy fallback intact. No VR UI yet. |
 | **B. Environment preview** | M4 (can ship with A or after M3) | Desktop 3D Preview can import one room model with dimensions and see it lit. |
-| **C. VR alpha (internal)** | M3 + M5 | Head-tracked stereo VR from 3D Preview on Quest 3 PC VR, live lights and environment; navigation only. Opt-in developer setting. |
-| **D. VR beta (opt-in)** | M6 + M7 | VR creation/editing of trusses and fixtures, passthrough on supported Windows/Meta setups. Still default off. |
+| **C. VR alpha (internal)** | M3 + M4 + M5 | Head-tracked stereo VR from 3D Preview on Quest 3 PC VR, live lights and environment; navigation only. Opt-in developer setting. |
+| **D. VR beta (opt-in)** | M6 + M7 | VR creation/editing of trusses and fixtures, passthrough where the runtime offers it. Still default off. |
 | **E. Stable opt-in** | M8 | Packaged Windows/Linux builds, docs, tested matrix, release-gated; VR remains off by default. |
 
 ### 1.3 Commit policy for implementation
@@ -83,6 +85,25 @@ The user request to "commit each step" maps to this repository workflow:
 - New behavior is behind CMake (`QLC_BUILD_VR`) and/or runtime settings until its
   milestone gate; default behavior does not change in M0–M4 except the normal 3D
   engine migration at M2, which retains fallback and settings control.
+- `CONTRIBUTING.md` asks for `make check` before every pull request and for
+  discussion before changes to engine classes. This plan needs no engine change;
+  if a step turns out to need one, stop and discuss it first.
+
+### 1.4 How to read the implementation steps
+
+Each milestone below has a work package table (what and why) followed by
+**implementation steps** (how, in order). The rules are:
+
+- One step is about one commit or one small pull request. Every step leaves the
+  application building and the tests green.
+- Steps inside a work package are in order. "Order" lines say how the work
+  packages of a milestone depend on each other.
+- Steps are referenced as work package plus step number, so "step 1.2.4" is
+  step 4 of WP 1.2.
+- "Check" names the test or observation that proves the step is finished. A step
+  without a check is covered by the next one that has one.
+- File names are proposals that follow the layout in the architecture document,
+  section 2.1. Existing files are given with their current names.
 
 ---
 
@@ -100,6 +121,84 @@ committing to the full build-out.
 | 0.4 | Environment import spike: parse a real GLB/OBJ room, normalize W×D×H, build LOD + CPU BVH/TLAS, test a malformed file. | Asset path proof, limits/edge cases, library choice confirmed. |
 | 0.5 | Process/isolation spike: main shell launches/kills a mock host, startup timeout, crash recovery, IPC snapshot/live stream framing. | Automated test proving main app continues after host kill; protocol notes. |
 | 0.6 | Hardware setup and test-scene fixtures prepared (Quest 3, Windows/Linux PCs); ADRs updated with measurements. | Reproducible test scenes, scripts, documented runtime setup; Gate 0 decision record. |
+
+### Implementation steps
+
+Order: 0.6 (steps 1–2) first, then 0.1 and 0.5 in parallel with 0.2 and 0.3; 0.4
+can happen at any time. Spike code lives in `spikes/vr/` on its own branch and is
+**not** merged. Only the measurements and decisions move on.
+
+**0.1 OpenXR spike**
+
+1. Build the OpenXR loader from a pinned source release with the same toolchains
+   as CI: MinGW on Windows, GCC on Linux. Check: a program that lists runtime
+   name and extensions runs on both.
+2. Extend it into a probe that writes a JSON report: runtime and version, API
+   version, extensions, blend modes, recommended eye resolution, refresh rates,
+   Vulkan device chosen by the runtime. Keep this tool; WP 5.2 reuses it.
+3. Create a Vulkan session through `XR_KHR_vulkan_enable2` and clear each eye to a
+   different color. Check: seen in the headset on Meta Link and on WiVRn.
+4. Draw a floor grid and a cube with local-floor tracking. Check: the grid lies on
+   the real floor, and one metre in the scene is one metre in the room.
+5. Add aim and grip poses plus all buttons, and log the active interaction
+   profile. Check: complete input list for Touch Plus on both runtimes.
+6. Test session changes: take the headset off, open the system menu, quit from the
+   headset, stop the runtime, unplug the cable. Record the states received.
+7. Test passthrough both ways: `ALPHA_BLEND` on WiVRn (with each available video
+   codec, looking for dark areas that turn transparent) and `XR_FB_passthrough`
+   on Meta Link with a developer account, by cable and by Air Link.
+
+**0.2 Vulkan benchmark**
+
+1. Fix the reference scenes: S (room, stage, 20 fixtures, 10 trusses), M (100
+   fixtures), L (scene S plus a 250k-triangle room). Generate them from code so
+   they are identical everywhere.
+2. Render stereo offscreen at the eye resolution the runtime recommends for
+   Quest 3, and log CPU and GPU times per pass as CSV.
+3. Measure the raster baseline: PBR, 8 shadow maps, simple volumetric beams, at
+   100%, 80%, and 60% render scale, with and without multiview.
+4. Add ray-query shadows and AO. On cards that do not report `rayQuery`, record
+   that fact with driver version. If time allows, try a compute BVH.
+5. Repeat the best configurations while a runtime streams to the headset, because
+   video encoding uses the same GPU.
+6. Check the floor cards against Meta's current GPU list for Horizon Link. Write
+   the tier table with P50/P95/P99 numbers.
+
+**0.3 Normal view spike**
+
+1. Render offscreen at 1080p and read back through a ring of three staging
+   buffers without waiting on the current frame.
+2. Paint the `QImage` in a plain `QWidget` using the same path `Preview3DView`
+   uses. Check: latency and GUI-thread time per frame, also on a high-DPI screen.
+3. Kill the device on purpose (device lost) and time the switch to OpenGL.
+
+**0.4 Import spike**
+
+1. Load three real rooms (Blender GLB, SketchUp or CAD export, OBJ) with `cgltf`
+   and `tinyobjloader`, fit them to given dimensions, and print bounds and counts.
+2. Run `meshoptimizer` for LODs and build a CPU BVH; record time and memory at
+   250k and 2M triangles.
+3. Feed truncated and randomly changed files to the parsers with sanitizers on.
+   Check: every failure is an error message, never a crash.
+
+**0.5 Process isolation spike**
+
+1. Start a mock host with `QProcess`, connect through `QLocalSocket`, and exchange
+   a token and a version.
+2. Stream a scene snapshot and 60 Hz live data for 200 fixtures; measure bandwidth
+   and GUI-thread cost.
+3. Add mock failures: exit at start, hang before the handshake, hang while
+   running, crash while running, ignore the quit request. Check: the main window
+   keeps redrawing in every case and no process is left behind.
+
+**0.6 Hardware, scenes, decision**
+
+1. Write down the exact setup for each PC: OS build, GPU, driver, headset
+   firmware, runtime version, connection type.
+2. Follow the setup from scratch on a clean user account to find hidden steps
+   (developer mode, unknown sources, active runtime).
+3. Collect the results in `docs/vr/m0-results.md`, update the ADRs, tiers, and
+   estimates, and answer each Gate 0 item with yes, no, or changed.
 
 **Estimate:** 3–4 EW.  
 **Exit criteria (Gate 0):**
@@ -134,6 +233,109 @@ rendering the normal 3D Preview.
 | 1.5 | Add `Preview3D` schema v2 (lighting ambient, environment placeholder, schema version), defaults for old files, forward-compatible unknown-element skip, load/save round-trip tests. | `core/persistence/`, `preview3d.{h,cpp}`, tests. |
 | 1.6 | Make the old renderer consume the adapted scene/solver snapshot without changing visual behavior; keep the software/OpenGL tests green. | `preview3dsceneframe.h`, `preview3drenderbackend.*`, `preview3dview.cpp`. |
 
+### Implementation steps
+
+Order: 1.1 → 1.2 and 1.3 in parallel → 1.6 → 1.4 → 1.5. Do 1.6 before 1.4 so that
+the solver is proven in the visible application before editing changes too.
+
+**1.1 Core library and scene model**
+
+1. Add a Qt 5 configure-and-build job to CI **before** touching the code. Today no
+   job covers Qt 5, so a break would go unnoticed.
+2. Save reference images and `FixtureInstance` dumps of the current preview for 10
+   to 15 representative projects. They are the baseline for "no regression".
+3. Add the `qlcpluspreview3dcore` target with the CMake options from the
+   architecture document and an empty test `ui/test/preview3dcore`. Check: a CI
+   script fails if the target links Widgets or `qlcplusengine`.
+4. Add `CoordinateSystem` with tests for axes, rotations, and round-trips.
+5. Add `Preview3DScene`, `TrussPiece`, `TrussLink`, `FixturePlacement` (keyed by
+   fixture, head, and linked index), settings types, stable IDs, and
+   `SceneRevision`.
+6. Move the truss geometry functions (`segments()`, `localPorts()`, `xform()`)
+   into the core; `Truss` keeps its interface and calls them.
+7. Add snapshot encoding and decoding with a version number. Check: random scenes
+   survive a round-trip, truncated data returns an error.
+
+**1.2 Fixture descriptor and solver**
+
+1. Add `FixtureDescriptor` and an adapter in `ui/` that builds it from `Fixture`,
+   `QLCFixtureMode`, heads, channels, and capabilities. Check: the adapter runs
+   over every definition in `resources/fixtures` without crashing and reports
+   the classes it cannot describe.
+2. Move `shutterStateFor()`, `computeHeadOutput()`, the wheel, gobo, and prism
+   logic, and `beamDirection()` into the solver **unchanged**. Check: the output
+   equals the dumps from step 1.1.2.
+3. Emit `LightEmitter` records, first for single-head fixtures, then for multi-head
+   fixtures, bars, and matrices.
+4. Fix the known differences from the baseline document, section 2.5, one commit
+   each with a test: multiply per-head intensity with master and shutter; 16-bit
+   pan, tilt, and dimmer; accumulated phase instead of `time × frequency`.
+5. Copy Stage Geometry calibration into the descriptor and compose mounting and
+   pan/tilt exactly once. Check: directions match `fixtureAimData()` results.
+6. Add the optics that do not exist today, one commit each: zoom, iris, focus and
+   frost, framing shutters. Every one needs a fallback when channels are missing.
+7. Move the smoke simulation into the core with a fixed step and a seed.
+8. Go through the edge-case table (architecture 5.4) row by row. Name each test
+   after its row, and add a test that fails when a row has no test.
+9. Add rate-limited diagnostics and the emitter cap with prioritization.
+
+**1.3 Collision**
+
+1. Add `CollisionMesh` (triangles, material class, object key) and builders for
+   room, stage, truss, connectors, and each `FixtureModel` body.
+2. Write a brute-force ray test first and keep it as the reference.
+3. Add the BVH: one tree per mesh plus a top level over instances. Check: 100,000
+   random rays give the same hits as brute force, including grazing rays and rays
+   that start inside a mesh.
+4. Support instance updates without rebuilding meshes, and measure the cost for
+   scenes S and M.
+5. Add masks for self-occlusion and material rules (opaque, masked, blended).
+6. Replace `beamRay()` and `beamHit()` in `preview3dview.cpp` with BVH queries
+   behind a switch; compare with the old results. Differences are expected at
+   trusses (triangles instead of capsules); list them.
+
+**1.6 Old renderers on the new snapshot**
+
+1. Write an adapter that fills `Preview3DSceneFrame` from the core snapshot and
+   solver output.
+2. Switch the OpenGL backend, then the software renderer, to the adapter. Check:
+   reference images match within tolerance, except for the fixes listed in 1.2.4.
+3. Remove the duplicated live extraction from `FixtureScene`; keep its public
+   interface for the tutorials and Virtual Console users.
+
+**1.4 Commands and undo**
+
+1. Add `Preview3DEditController` with revision checks, a result type (`accepted`
+   or a reason), and an empty undo stack.
+2. Add the truss commands. Moving a linked truss moves its group, so the inverse
+   must store the transform of every moved piece.
+3. Route `trusspanel.cpp` and the truss drag in `preview3dview.cpp` through the
+   controller. Add the gesture functions so one drag is one undo entry.
+4. Add the fixture commands. Store the complete monitor items before a removal and
+   restore them on undo. Check: gel color, name, and linked copies survive
+   remove + undo.
+5. Route `fixturepanel.cpp` and the fixture drag through the controller. The panel
+   currently calls three setters per edit; make that one command.
+6. Handle outside changes: moving a fixture in the Fixture Monitor, a Stage
+   Geometry calibration, and deleting a patched fixture each create a revision and
+   drop affected undo entries.
+7. Reject edits in Operate mode, clear the stack on project load, and add
+   Undo/Redo buttons and shortcuts to the 3D Preview. Check: 1,000 random commands
+   followed by 1,000 undos give the original scene (raise the 100-entry limit for
+   this test).
+
+**1.5 Schema v2**
+
+1. Collect sample projects from older versions, including ones without a
+   `<Preview3D>` element.
+2. Write `SchemaVersion`, `<Lighting>`, and an `<Environment Mode="Cuboid">`
+   placeholder; read them with defaults. Omit them while they hold default values,
+   so untouched projects do not change.
+3. Define what happens with a higher `SchemaVersion`: load what is known, show a
+   warning, and do not overwrite the file without asking.
+4. Check: v1 → v2 → load round-trip, unknown elements are skipped, and the current
+   release opens a v2 file.
+
 **Estimate:** 8–10 EW.  
 **Exit criteria (Gate 1):**
 
@@ -164,6 +366,83 @@ Vulkan engine, keeping OpenGL/software fallback. This milestone delivers the
 | 2.4 | Normal 3D backend: async offscreen image presentation into `Preview3DView`, adaptive quality, `Auto` selection (Vulkan → OpenGL → Software), settings/diagnostics and fallback tests. | Normal 3D Preview uses Vulkan when available; explicit OpenGL/Software still work; context/device failure falls back without crash; UI interaction remains responsive. |
 | 2.5 | Performance and visual parity pass on normal view scenes; legacy behavior documented as fallback. | Performance report at 1080p on target hardware; no blocking stalls; existing renderer tests adapted/extended. |
 
+### Implementation steps
+
+Order: 2.1 → a thin version of 2.4 (steps 1–2) → 2.2 → 2.3 → rest of 2.4 → 2.5.
+Getting an empty Vulkan image into the widget early makes everything after it
+visible and testable.
+
+**2.1 Device and shaders**
+
+1. Add the `qlcpluspreview3drender` target and find or fetch the pinned Vulkan
+   headers. Check: configuring without them switches the feature off with a
+   message and does not fail.
+2. Create instance and device with a capability structure (API version, multiview,
+   ray query, memory, timestamps). Enable validation layers in debug builds.
+3. Set up shader compilation at build time, embed the SPIR-V in the binary, and
+   store the pipeline cache per driver version.
+4. Add memory allocation, a frame ring with deferred deletion, and timestamp
+   queries.
+5. Add a Lavapipe job to Linux CI that renders a triangle and compares the image.
+   Treat every validation error as a test failure.
+6. Handle device loss, out-of-memory, and missing features as return values. Add a
+   test hook that forces each one.
+
+**2.4 Normal view backend, part 1**
+
+1. Add `VulkanPreview3DRenderBackend` behind the existing
+   `Preview3DRenderBackend` interface, clearing the image to a color.
+2. Add the `vulkan` setting value and the environment switch. Keep `gpu` as
+   OpenGL. `Auto` does **not** choose Vulkan yet.
+
+**2.2 GPU scene**
+
+1. Upload meshes from the same `CollisionMesh` source as WP 1.3, plus normals and
+   material IDs.
+2. Draw room, stage, and trusses with instancing. Truss pieces of the same type and
+   size share a mesh.
+3. Build the procedural fixture library: one mesh set per `FixtureModel`, with
+   separate moving parts for yoke and head, and two or three LODs.
+4. Upload only changed instances. Check: a static scene uploads nothing, and one
+   moving head changes only its own transforms.
+5. Add frustum culling and LOD selection, with counters in the diagnostics.
+
+**2.3 Lighting and effects**
+
+1. Render to an HDR target in linear color, then add tone mapping. Alpha stays
+   intact through all passes (needed for passthrough later).
+2. Add PBR shading with the ambient term and its slider. Check: ambient 0 with no
+   light gives a completely black image.
+3. Add spot, point, and rectangular emitters with clustered culling, then colors,
+   gobo cookies, and framing.
+4. Add shadow maps for the most important emitters, with a cap and caching. This is
+   the final solution for the Raster tier, not a temporary one.
+5. Add volumetric beams with depth-aware blending, clipped by the emitter's shadow
+   map and the CPU beam length.
+6. Add haze and smoke, then anti-aliasing and the selection outline.
+7. After each step, add a golden image for one scene with fixed time and seed.
+
+**2.4 Normal view backend, part 2**
+
+3. Present through the staging ring from spike 0.3; never wait for the GPU on the
+   GUI thread.
+4. Redraw only on changes; add adaptive resolution. Check: an idle scene uses no
+   measurable GPU time.
+5. Add the crash guard (architecture 7.5). Check: a process killed during Vulkan
+   init starts with OpenGL next time and says why.
+6. Let `Auto` try Vulkan → OpenGL → Software, extend the settings dialog and
+   diagnostics, and extend the fallback tests.
+
+**2.5 Parity and performance**
+
+1. Compare the legacy and new renderers side by side for all reference projects;
+   choose the default ambient value from this comparison.
+2. Measure scenes S, M, and L at 1080p on the floor card and an integrated GPU.
+   Many users run QLC+ on laptops without a dedicated GPU, so define the result
+   there too, even if it is "use OpenGL".
+3. Have at least three users try it on their own shows before `Auto` changes in a
+   release.
+
 **Estimate:** 12–15 EW.  
 **Exit criteria (Gate 2):**
 
@@ -193,13 +472,82 @@ collision-accurate volumetric beams, with honest hardware tiers.
 | 3.4 | Collision-accurate volumetric beams and cookies: cone/rect/prism/gobo/barn-door emitters clipped by TLAS/BVH, per-fixture shadows in haze, surfaces lit by beams, smoke/haze integration without temporal trails; CPU footprint preview parity. | Image tests for beam blocking by truss/fixture/environment; moving beam has no stale collision; gobo/color/prism/framing tests. |
 | 3.5 | Performance hardening and quality presets; frame-time stability, shader occupancy, BVH build/refit costs, memory/VRAM measurement; normal-view and stereo budgets. | Frame-time percentile tables, memory reports, documented recommended settings per tier. |
 
+### Implementation steps
+
+Order: 3.1 → 3.2 and 3.4 in parallel → 3.3 → 3.5. The VR host does not exist yet, so
+stereo budgets are measured with an **offscreen stereo benchmark** that uses the eye
+resolution and view matrices recorded in M0. Gate 5 repeats the measurement in the
+headset.
+
+**3.1 Acceleration structures**
+
+1. Turn the M0 benchmark into a permanent tool (`preview3d_bench`) that writes CSV
+   and can compare two runs.
+2. Build one BLAS per mesh, with compaction for static ones. Skip everything when
+   the device lacks the extensions.
+3. Build the TLAS per frame from instance transforms, with masks and custom IDs that
+   match the CPU object keys.
+4. Queue BLAS builds so that a large mesh change is spread over several frames while
+   the old one stays in use.
+5. Compare GPU and CPU: run the ray corpus from WP 1.3 through a compute shader.
+   Check: identical objects, and distances within a small tolerance.
+
+**3.2 Ray-traced lighting**
+
+1. Replace shadow maps with one shadow ray per pixel for the selected emitters, with
+   the bias and self-exclusion rules from architecture 6.3. Check: no light leaks at
+   wall corners, and no fixture shadows its own beam.
+2. Sample the emitter's aperture for soft shadows.
+3. Add motion vectors and temporal accumulation with separate history per eye.
+4. Reject history on strobe edges, fast color changes, scene revisions, and
+   disocclusion. Check: one frame after a strobe closes, no light is left.
+5. Add ray-traced AO at half resolution, then the denoiser.
+6. Add reflections by roughness, then the optional diffuse bounce, each with its own
+   switch and measured cost.
+7. Write a slow reference renderer (many rays, no denoiser) for the tests and
+   compare the average error per scene.
+
+**3.4 Beams in haze**
+
+1. March beams with shadow rays per sample in the RT tiers; keep shadow maps in the
+   Raster tier. Both use the same scattering function.
+2. Apply gobo, color wheel sectors, prism, and framing inside the volume, not only
+   on surfaces.
+3. Drive density from the core smoke simulation.
+4. Check with image tests: a truss, a fixture, and an imported wall (test mesh) each
+   cut a beam, and a fast-moving beam leaves no trail.
+
+**3.3 Tiers**
+
+1. Detect candidates from the device features, then run a short micro-benchmark once
+   per driver version and store the result.
+2. Implement the reduction order: render scale first, then ray counts, then number
+   of shadowed emitters, then the tier. Going back up needs a longer stable period
+   than going down, so quality does not flicker.
+3. Prepare tier switches in the background so that they do not cause a visible
+   hitch.
+4. Show tier, scale, and the reason for the last change in diagnostics; add a manual
+   override.
+5. Decide on RT-Reduced from the M0 data. If no card needs it, remove the tier
+   instead of maintaining it untested.
+
+**3.5 Hardening**
+
+1. Run the benchmark on every lab GPU and record P50/P95/P99 and VRAM.
+2. Test the worst cases: 300 fixtures, one large pixel matrix, all strobes on, and
+   every beam aimed at the camera.
+3. Run validation layers and a one-hour soak per tier. Check: memory stays flat.
+4. Publish the recommended settings per tier.
+
 **Estimate:** 12–16 EW (hardware-dependent tuning can overlap M4/M5).  
 **Exit criteria (Gate 3):**
 
 - On declared RT-HW hardware, ray-traced lighting passes visual/quality review
-  and the VR frame budget at the tested tier/render scale.
-- On the mainstream floor, VR remains interactive at 72 Hz with Raster (or
-  approved RT-Reduced) within budget; no "RT required for VR" dependency.
+  and the stereo frame budget in the offscreen benchmark at the tested
+  tier/render scale.
+- On the mainstream floor, the offscreen stereo benchmark holds the 72 Hz budget
+  with Raster (or approved RT-Reduced); no "RT required for VR" dependency. Both
+  results are confirmed in the headset at Gate 5.
 - Ambient control composes correctly with fixture lighting and AO; zero ambient
   is truly fixture/emissive-only; no fireflies/NaN/temporal ghosting in
   automated stress scenes.
@@ -222,6 +570,73 @@ environment, with defined dimensions, alignment, collision, and cuboid fallback.
 | 4.3 | Persistence/asset delivery: embedded compressed XML asset (default) and linked relative path option, hash verification, session cache for the VR host, broken-asset fallback. | Save/load round-trip preserves environment and dimensions; moving project keeps embedded asset; linked missing file falls back safely; old projects unaffected. |
 | 4.4 | Desktop UI: settings/Environment section, preview-before-replace, fit-to-cuboid, reset/remove, asset statistics/warnings, collision toggle. | UI tests/manual checklist; replacing/removing environment keeps scene/trusses/fixtures valid. |
 | 4.5 | Renderer integration: environment materials/PBR/alpha, BLAS/TLAS and CPU BVH sharing, LODs; performance/VRAM validation. | 250k-triangle target environment within budget; 2M-triangle hard-limit behavior tested; no duplicate collision geometry drift. |
+
+### Implementation steps
+
+Order: 4.1 → 4.2 → 4.5 (raster part) → 4.3 → 4.4 → 4.5 (ray tracing part, after WP
+3.1).
+
+**4.1 Import library**
+
+1. Add `cgltf`, `tinyobjloader`, and `meshoptimizer` as pinned sources with their
+   license files, linked only into the core.
+2. Define `ImportedModel` (meshes, materials, images, bounds, warnings) and one error
+   type with texts a user can act on ("This file uses Draco compression. Export it
+   again without compression.").
+3. Write the GLB/glTF reader, then the OBJ/MTL reader. Validate every index, offset,
+   and count before use.
+4. Enforce the limits while reading, not afterwards. Restrict external files to the
+   model's folder.
+5. Run it on a worker thread with progress and cancel. Check: cancelling at any
+   point, or closing the application, leaves nothing running.
+6. Add a fuzz target and a corpus of valid and broken files to the tests.
+
+**4.2 Normalization**
+
+1. Bake node transforms, convert to QLC+ axes, and apply units (glTF is metres; OBJ
+   asks the user).
+2. Fit to width, depth, and height with uniform or free scaling, place relative to the
+   room center, and apply yaw. Check with an asymmetric L-shaped test room that
+   nothing is mirrored.
+3. Remove degenerate triangles; generate missing normals; fix winding for mirrored
+   transforms.
+4. Generate LODs and the collision mesh. Check: the LODs do not open gaps that let
+   light through.
+5. Map materials to opaque, masked, or blended.
+
+**4.5 Renderer, part 1**
+
+1. Draw the environment with textures, mipmaps, and alpha modes in the Vulkan engine.
+2. Use it instead of the room shell for the CPU BVH and shadow maps; keep the stage.
+3. Decide what the OpenGL and software renderers show. Proposal: a simplified
+   untextured mesh in OpenGL, and the cuboid with a notice in software.
+
+**4.3 Persistence**
+
+1. Pack multi-file models into one asset and hash it (SHA-256).
+2. Save and load the embedded form; stream the base64 data instead of holding several
+   copies in memory. Check: save time and autosave time with a 50 MB model.
+3. Add the linked form with a relative path and hash. Missing or changed files show a
+   notice, keep the settings, and use the cuboid.
+4. Add the session cache for the host, readable only by the current user, and delete
+   stale caches at startup.
+5. Test: move the project to another folder and to the other OS, open it with an
+   older version, and corrupt the payload.
+
+**4.4 Desktop UI**
+
+1. Add the Environment section with import, dimensions, aspect lock, offset, yaw, and
+   collision.
+2. Show the preview (bounds, triangle count, size, warnings) before replacing
+   anything.
+3. Send every change through `SetEnvironment`, so undo works. Undoing a replacement
+   needs the old asset, so keep it in the cache until the undo entry is gone.
+4. Add fit-to-room, reset, and remove; make all texts translatable.
+
+**4.5 Renderer, part 2**
+
+4. Add the environment BLAS and rerun the CPU/GPU ray comparison with it.
+5. Measure scene L and a 2M-triangle model, including VRAM and import time.
 
 **Estimate:** 6–8 EW after M1 (renderer hooks depend on M2/M3; UI can progress in
 parallel).  
@@ -250,6 +665,76 @@ tracking and live scene sync, isolated in a helper process and off by default.
 | 5.4 | OpenXR input/tracking: local-floor reference space, action sets/bindings, head + aim/grip poses, trigger/squeeze/stick/buttons/menu, haptics, tracking-loss and focus/visibility handling, hand/controller loss. | Controller input log/UI test on hardware; tracking-loss pauses interaction safely; runtime dashboard/focus transitions handled. |
 | 5.5 | End-to-end synchronization: scene revision snapshots after edits, coalesced live stream, settings/mode/recenter commands; stale revision probes; diagnostics and soak tests. | Start/stop ×30 soak, host kill during stream, project edits while VR runs; no stale scene after snapshot replacement; memory/Socket cleanup clean. |
 
+### Implementation steps
+
+Order: 5.1 → 5.2 with the mock host → 5.3 → 5.4 → 5.5. WP 5.1 and 5.2 need no headset
+and can start as soon as M1 is done.
+
+**5.1 Protocol**
+
+1. Write the message list and framing as a short specification in
+   `docs/vr/protocol.md`, including maximum sizes and who may send what in which
+   state.
+2. Implement framing and encoding in the core. Check: round-trip tests for each
+   message; oversized, truncated, and unknown messages are rejected.
+3. Add the handshake with token and version. A mismatch gives a clear message.
+4. Add bounded queues: latest wins for snapshots and live data, never drop edits or
+   results.
+5. Build `qlcplus-vr-host --mock`, with options for each failure from spike 0.5.
+6. Add the fuzz target for the decoder on both sides.
+
+**5.2 Main application side**
+
+1. Add `VrSettings` with VR **off** by default and the settings page.
+2. Implement the state machine from architecture 9.1 as a class without UI, so all
+   transitions can be tested.
+3. Add process start, timeouts, heartbeat, and the stop sequence (quit → terminate →
+   kill). On Windows, use a job object so the host also dies if QLC+ crashes; on Linux
+   use the parent-death signal.
+4. Add the toolbar button and status strip. Check: with VR off, there is no button, no
+   process, and no OpenXR call.
+5. Connect project load, new project, application exit, kiosk mode, and mode changes.
+6. Add the "check my setup" action that runs the probe from spike 0.1 in a separate
+   process and shows the result in plain words.
+7. Run the whole lifecycle suite against the mock host in CI, on Windows and Linux.
+
+**5.3 Host**
+
+1. Create the executable with an IPC thread and a render thread and no Widgets. Check:
+   it links neither `qlcplusui` nor `qlcplusengine`.
+2. Receive a snapshot, build the GPU scene in the background, and swap it in between
+   frames. Check: a large edit causes no visible freeze in the headset.
+3. Move the OpenXR code from the spike into `xr/`, cleaned up, with every result code
+   checked and every session state handled (architecture 9.3).
+4. Render stereo with multiview if available, using the hidden-area mask. Submit depth
+   when supported.
+5. Evaluate the solver at the predicted display time using the shared time base. Check:
+   a strobe looks the same in the headset and on the desktop.
+6. Load assets from the cache by hash; a wrong hash is an error, not a guess.
+7. Repeat the Gate 3 measurements in the headset, including encoder load.
+
+**5.4 Input**
+
+1. Add the action set and bindings for all profiles listed in the architecture.
+2. Draw simple controller models and the aim ray. Check: pointing at a marker one to
+   ten metres away feels exact.
+3. Add haptics, and handle lost tracking, a sleeping controller, focus loss, and
+   recentering.
+4. Add basic movement (stick move and snap turn), so the alpha is usable. Comfort work
+   follows in WP 6.2.
+
+**5.5 Synchronization and soak**
+
+1. Send a snapshot after each accepted command, merging bursts during a drag.
+2. Send live data at up to 60 Hz only when values changed; reduce the desktop 3D frame
+   rate while VR runs.
+3. Test desktop edits, patch changes, and Operate switches while VR is running.
+4. Automate 30 start/stop cycles and kill the host at random moments. Check: no
+   leftover process, socket, or cache.
+5. Run a one-hour session on both platforms while DMX output is active. Check: DMX
+   timing is not worse than without VR. This matters more than VR quality, because
+   QLC+ controls real shows.
+
 **Estimate:** 8–11 EW.  
 **Exit criteria (Gate 5):**
 
@@ -262,6 +747,8 @@ tracking and live scene sync, isolated in a helper process and off by default.
   startup/IPC failures produce a useful diagnostic.
 - Scene edits (from desktop in this milestone) appear in VR with correct
   revisions; environment/live DMX updates do not leak memory.
+- The Gate 3 frame budgets are confirmed in the headset on the declared hardware.
+- DMX output timing with VR running is not measurably worse than without it.
 
 ---
 
@@ -280,6 +767,85 @@ safety.
 | 6.5 | Fixture placement/editing: patched-but-unplaced fixture palette, surface/truss snapping, placement preview, property parity (X/Y/Z, yaw, pitch, visible), remove-from-3D/Monitor, read-only patch info. Creating a placed instance is supported; creating a new patch or editing fixture definitions is not. | Task test: place fixtures from patched list, orient/edit, remove, undo; verify MonitorProperties sync and project load/save. |
 | 6.6 | Undo/redo/mode/conflict UX: VR undo/redo buttons/chords wired to main stack, Operate mode read-only badge and tool disabling, rejection messages, synchronized selection where useful. | Operate-mode test; conflict/stale revision test; desktop/VR edit interleaving test. |
 | 6.7 | Usability study: at least 5 representative users (lighting/technical users if available) perform navigation, truss creation/link, fixture placement, property edit, undo; record completion time, errors, simulator sickness, SUS-style feedback; iterate before beta. | Report with issues triaged; blocker UX issues fixed; comfort defaults validated. |
+
+### Implementation steps
+
+Order: 6.1 → 6.2 → 6.3 → 6.6 (steps 1–2) → 6.4 → 6.5 → rest of 6.6 → 6.7. Do a short
+informal test with one or two people after 6.3 and after 6.4. Finding out in 6.7 that
+grabbing feels wrong is too late.
+
+**6.1 VR panels**
+
+1. Render a `QImage` panel into a texture and place it in the scene. Check: normal text
+   is readable at arm's length at 80% render scale.
+2. Add button, toggle, slider, stepper, list, and color swatch with hover, press, and
+   disabled states.
+3. Add ray hit testing. A press that starts on a panel must not select something behind
+   it.
+4. Add the wrist panel and the radial menu, both usable with either hand.
+5. Load translations in the host and test with a long language such as German.
+6. Allow driving the widgets with recorded input, so panel logic is tested in CI.
+
+**6.2 Movement**
+
+1. Implement the `VrOrigin` rig: physical movement and stick movement combine in one
+   place.
+2. Add speed, snap angle, smooth turning, vignette, seated offset, and the left-handed
+   layout.
+3. Add recenter and "go to front of stage" with a fade.
+4. Decide the behavior at walls and the stage edge. Proposal: no wall collision, and
+   stepping onto the stage is optional, because users want to inspect the rig from
+   anywhere.
+
+**6.3 Selection and moving**
+
+1. Add ray selection with an outline. Prefer small objects near the ray, because truss
+   braces are thin.
+2. Build the interaction state machine (idle, hover, selected, dragging, waiting for the
+   answer) without rendering, and test every transition, including lost tracking in
+   each state.
+3. Add direct grabbing with a local preview, then arrows, planes, and rotation rings.
+4. Add snapping to grid, angle, surface, and port, with a visible hint.
+5. Commit on release: send one request, show the preview until the answer, and restore
+   on rejection or after a timeout. Check with an artificially slow and a rejecting main
+   application.
+
+**6.6 Undo, mode, conflicts, part 1**
+
+1. Connect Undo and Redo to the main application's stack.
+2. Lock all editing in Operate mode and show why. Check: switching to Operate during a
+   drag cancels it cleanly.
+
+**6.4 Trusses**
+
+1. Add the palette with type, profile, and size, and a ghost on the pointer.
+2. Place on the floor, on the grid, or on a free port. Placing on a port creates truss and
+   link in **one** command, so one undo removes both.
+3. Add length handles and the property panel with the same limits as `trusspanel.cpp`.
+4. Add link and unlink tools and deletion, including linked groups.
+5. Go through the desktop panel field by field and tick off the parity list.
+
+**6.5 Fixtures**
+
+1. Send the list of patched but unplaced fixtures and keep it up to date.
+2. Place with snapping: hanging below a truss, or standing on floor or stage. Set yaw and
+   pitch sensibly for each case.
+3. Add the property panel (X, Y, Z, yaw, pitch) and the read-only patch information.
+4. Add removal with a text that says the patch is kept.
+5. Check: place, edit, remove, undo, save, reload. The Fixture Monitor shows the same
+   positions at every step.
+
+**6.6 Undo, mode, conflicts, part 2**
+
+3. Test conflicts: edit or delete the same object on the desktop during a VR drag.
+4. Add optional selection sync, if the informal tests show it is useful.
+
+**6.7 Usability study**
+
+1. Write the tasks and the success criteria before inviting anyone.
+2. Include at least one person who has never used VR and one lighting technician.
+3. Keep sessions under 30 minutes, and stop at the first sign of discomfort.
+4. Fix the blockers and repeat the failed tasks with new people.
 
 **Estimate:** 10–14 EW.  
 **Exit criteria (Gate 6):**
@@ -304,10 +870,56 @@ room model align with the physical space in VR.
 
 | WP | Work | Deliverable / evidence |
 |---|---|---|
-| 7.1 | Passthrough capability abstraction/probe: extensions, blend modes, composition flags, runtime/version detection; settings model and disabled-state explanations in desktop and VR UI; slider 0–100% default 0, persisted. | Supported/unsupported state matrix; controls disabled with clear reason on Linux/SteamVR/non-Meta setups; no crash. |
-| 7.2 | Supported path implementation (Windows + Meta Horizon Link + Meta OpenXR runtime): `XR_FB_passthrough` feature/layer, underlay + alpha projection composition with required inverted-alpha/alpha blend handling, alpha-preserving renderer output, slider mapping/calibration, session state/events (lost/reinit), transparency fade of environment backdrop vs rig/beams. | Hardware test on Quest 3: 0% opaque; intermediate blend; 100% virtual rig/beams over passthrough; runtime state loss returns to 0/opaque; GPU cost measured. |
+| 7.1 | Passthrough capability abstraction/probe: extensions, blend modes, composition flags, runtime/version detection; settings model and disabled-state explanations in desktop and VR UI; slider 0–100% default 0, persisted. | Supported/unsupported state matrix; controls disabled with clear reason on runtimes without either mechanism; no crash. |
+| 7.2 | Both passthrough paths behind one interface: (A) standard `ALPHA_BLEND` blend mode, used by WiVRn on Linux; (B) `XR_FB_passthrough` layer on Windows + Meta Horizon Link with a developer account. Alpha-preserving renderer output, slider mapping/calibration, session state/events (lost/reinit), transparency fade of environment backdrop vs rig/beams. | Hardware test on Quest 3 for each path: 0% opaque; intermediate blend; 100% virtual rig/beams over passthrough; runtime state loss returns to 0/opaque; GPU cost measured. |
 | 7.3 | VR environment alignment: align imported model floor/origin/yaw to local-floor/physical room; desktop and in-VR controls/handles, preview, commit via command, recenter, persist alignment. | Real-room alignment test with passthrough and with virtual-only view; changes undoable and saved. |
 | 7.4 | Cross-feature settings: ambient/passthrough/render tier/comfort synchronization between desktop and VR; documentation/setup wizard text for Meta developer passthrough requirements; diagnostics. | Settings round-trip/live update tests; setup docs verified on clean Windows install. |
+
+### Implementation steps
+
+Order: 7.1 → 7.2 path A → 7.3 → 7.2 path B → 7.4. Alignment (7.3) is useful without
+passthrough too, so it is not blocked if a path fails.
+
+**7.1 Probe**
+
+1. Add the `PassthroughProvider` interface with `none`, `blend mode`, and `FB layer`.
+2. Probe at session start and report the result with a reason code in `hello`.
+3. Map each reason to one plain sentence for desktop and VR. Check: the mock host can
+   report every reason, and the UI shows the right text.
+
+**7.2 Passthrough**
+
+1. Verify alpha through the whole renderer with a test image: room 0, solid objects 1,
+   beams add color without covering.
+2. Path A: switch between `OPAQUE` and `ALPHA_BLEND` with the slider. Test on WiVRn with
+   each codec and document the ones that damage dark areas.
+3. Fade only the environment materials, and show their received light as "light
+   catchers" at high slider values.
+4. Tune the slider curve on hardware so that 50% also looks like half.
+5. Path B: create and destroy the passthrough layer, handle its state events, and pause
+   it at 0 to save power.
+6. Handle loss during a session: fade back to opaque, notify, and keep the stored slider
+   value.
+7. Measure GPU cost and check the result with ambient light at 0 and at maximum.
+
+**7.3 Alignment**
+
+1. Add coarse alignment: grab the model by the floor, with yaw and height locked by
+   default.
+2. Add two-point alignment: mark two real corners with the controller, and pick the same
+   two in the model. This gives position and yaw without fiddling.
+3. Commit through `SetEnvironment`, so it can be undone and is saved with the project.
+4. Check: after restarting VR and recentering, a marked real corner is within 5 cm of the
+   virtual one. If the runtime's floor origin moves between sessions, offer a quick
+   re-align step instead of promising persistence.
+
+**7.4 Settings and setup guide**
+
+1. Synchronize ambient, passthrough, tier, and comfort settings in both directions, with
+   the last change winning.
+2. Write the setup guides per platform. The Windows guide has to say that Meta limits
+   this feature to developer accounts.
+3. Let someone else follow each guide on a clean machine.
 
 **Estimate:** 4–6 EW.  
 **Exit criteria (Gate 7):**
@@ -315,7 +927,9 @@ room model align with the physical space in VR.
 - Slider defaults to 0 and has no effect until the capability is confirmed; at
   supported setup it visibly blends passthrough as specified and can return to
   opaque.
-- On Linux and unsupported runtimes, passthrough is disabled with an accurate
+- WiVRn passthrough works through the standard blend mode, or the reason why it
+  does not is documented and the control is disabled there.
+- On runtimes with neither mechanism, passthrough is disabled with an accurate
   explanation while VR works normally.
 - Runtime/extension/composition failure never crashes; VR drops to opaque and
   notifies.
@@ -337,6 +951,67 @@ the default experience and without regressing Qt 5, macOS, or QLC+ 5.
 | 8.5 | Docs and diagnostics: user setup guide per OS/runtime, Quest Link/WiVRn steps, passthrough developer settings, supported hardware, troubleshooting, diagnostics export, architecture/ADRs and limitation statements. | Docs published/installed; diagnostics copy/save includes runtime, GPU, tier, IPC/errors, no sensitive data beyond local paths (reviewed). |
 | 8.6 | Beta and release gate: opt-in beta feedback, fix blockers, default-off release notes, final sign-off against requirement traceability. | Release checklist signed; VR flag default false; rollback = disable setting/remove helper without affecting normal app. |
 
+### Implementation steps
+
+Order: 8.3 and 8.2 first, because packages are needed for every other test, then 8.1 and
+8.4 in parallel, then 8.5 and 8.6. Basic CI jobs already exist from WP 1.1, 2.1, and 5.2;
+this milestone completes them.
+
+**8.1 Stability**
+
+1. Repeat the one-hour soak per platform and tier while a real show file runs.
+2. Test 300 fixtures, the largest allowed model, and constant editing. Record memory,
+   handles, and VRAM over time.
+3. Tune the tier switching from recorded frame times. Publish minimum and recommended
+   hardware from measurements only.
+
+**8.2 Packaging**
+
+1. Windows: add the host, OpenXR loader, and licenses to `qlcplus4Qt6.nsi`; add the host to
+   the `windeployqt` call in `build.yml`. Do not ship the Vulkan loader; it belongs to the
+   driver.
+2. Linux: install the host in the AppImage, `debian/`, and `qlcplus.spec`. Keep the system
+   Vulkan loader out of the AppImage.
+3. Test the AppImage with WiVRn as a native install and as a Flatpak, because the runtime
+   library is loaded into our process.
+4. Test uninstall and update, and start on a clean machine without Vulkan, without OpenXR,
+   and without a GPU.
+
+**8.3 CI**
+
+1. Build with VR on for Windows (MinGW) and Linux, and with VR off once per platform.
+2. Run core, protocol, mock-host, and Lavapipe tests. Print a list of skipped hardware
+   tests in the summary.
+3. Extend the existing "Verify GPU 3D preview is enabled" step so that a release cannot
+   lose Vulkan or VR unnoticed.
+4. Check package contents automatically. Add nightly fuzzing.
+5. Keep the Qt 5, macOS, and QLC+ 5 jobs green, and confirm they contain no VR files.
+
+**8.4 QA and security**
+
+1. Turn the failure table (architecture 11.3) into a checklist and run it on both
+   platforms.
+2. Review the IPC endpoint: other users of the same computer cannot connect, a wrong token
+   is refused, and the host cannot make the main application open files.
+3. Run the complete manual plan from section 11.3 and record the versions used.
+4. Check translations, left-handed use, seated use, and color-blind readability.
+
+**8.5 Documentation**
+
+1. Write one setup guide per platform, a troubleshooting table based on real failures from
+   M0 to M7, and a page with known limits.
+2. Submit the user documentation to the `qlcplus-docs` repository, as `CONTRIBUTING.md`
+   asks for new options.
+3. Review the diagnostics export for personal data (user names in paths, network names).
+
+**8.6 Release**
+
+1. Publish a beta with VR off by default, and collect feedback for a fixed time.
+2. Fix P0 and P1 issues, and write down the accepted P2 issues.
+3. Go through section 12 and link the evidence for every row.
+4. Test the way back: turn VR off, delete the host file, and install the previous version.
+   The normal application and the projects must still work.
+
 **Estimate:** 8–11 EW.  
 **Exit criteria (Gate 8 / Definition of Done):**
 
@@ -346,8 +1021,8 @@ the default experience and without regressing Qt 5, macOS, or QLC+ 5.
   unavailable/disabled cleanly.
 - Real Quest 3 validation is recorded for Windows/Meta and Linux/WiVRn; optional
   runtimes are labeled experimental/tested.
-- Passthrough acceptance is recorded only for the supported Windows/Meta path;
-  unsupported platforms show disabled UI and docs.
+- Passthrough acceptance is recorded per tested path (WiVRn blend mode; Meta Link
+  with a developer account); other runtimes show disabled UI and docs.
 - Performance budgets are measured and documented; mainstream floor remains
   usable; RT tiers are accurately labeled.
 - Qt 5, macOS, and QLC+ 5 builds/tests pass unchanged; VR is off by default.
@@ -375,9 +1050,9 @@ the default experience and without regressing Qt 5, macOS, or QLC+ 5.
   benchmark/fuzz job separately.
 - Add a CMake build matrix for Qt 6 Linux/Windows that finds or fetches pinned
   OpenXR/Vulkan headers/loader and shader tooling, builds the helper and core,
-  runs unit/mock tests, and verifies packaged artifacts. Keep existing Qt 5 and
-  macOS jobs building the normal app; verify they do not include VR sources or
-  require new libraries.
+  runs unit/mock tests, and verifies packaged artifacts. The Windows job uses
+  MinGW. Keep the existing macOS jobs, and **add** a Qt 5 job (none exists
+  today); verify that neither includes VR sources or requires new libraries.
 - CI does not claim hardware validation. Store hardware lab results with
   date/runtime/driver/GPU/headset/firmware and a reproducible scene/benchmark
   script; link them in milestone gate records.
@@ -412,14 +1087,21 @@ the default experience and without regressing Qt 5, macOS, or QLC+ 5.
 9. **VR interaction:** build linked truss rig, place/orient patched fixture,
    edit properties, undo/redo, delete/unlink; verify desktop and saved project
    match.
-10. **Passthrough:** supported Windows/Meta setup 0/intermediate/100% behavior;
-    Linux/unsupported runtime disabled explanation; runtime state loss resets to
+10. **Passthrough:** 0/intermediate/100% behavior on WiVRn (blend mode) and on
+    Meta Link with a developer account; Meta Link without a developer account and
+    unsupported runtimes show the right explanation; runtime state loss resets to
     opaque without crash; slider persists but defaults to 0 on first run.
 11. **Platform build regression:** Qt 5 and macOS configure/build/test unchanged;
     QLC+ 5 job unaffected; packaging includes helper only where built.
 12. **Performance:** declared tiers meet budgets on their hardware; mainstream
     floor runs interactive VR via fallback/tier; normal view meets budget;
     diagnostics report actual tier/resolution/frame times.
+13. **DMX first:** with VR running at full load, DMX output timing, audio, and the
+    Virtual Console behave as they do without VR.
+14. **Renderer crash guard:** kill QLC+ during Vulkan start; the next launch uses
+    OpenGL and explains why.
+15. **Fixture Monitor sync:** remove a fixture with gel color and linked copies in
+    VR, undo, and find the Fixture Monitor unchanged.
 
 ---
 
@@ -438,7 +1120,7 @@ the default experience and without regressing Qt 5, macOS, or QLC+ 5.
 | VR construct/move/change trusses and fixtures with intuitive controls | M6; property parity/tools (section 10.3) | Task/usability tests; create/link/edit/delete fixtures/trusses; undo/redo; conflict rollback. |
 | VR runs alongside normal app, not default, can be enabled | M5; supervisor/settings (sections 9, 11) | Default-off setting; host process isolation; normal app responsive and usable during VR; lifecycle tests. |
 | Meta Quest 3 on Windows and Linux | M0/M5/M7/M8; platform matrix (baseline section 4.10) | Recorded Quest 3 Windows Meta Link + Linux WiVRn sessions; docs/installers; runtime diagnostics. |
-| Optional passthrough with slider, default 0 | M7; passthrough (section 10.4) | Supported Windows/Meta path test (0/intermediate/100%); default 0; disabled state elsewhere; state-loss tests. |
+| Optional passthrough with slider, default 0 | M7; passthrough (section 10.4) | WiVRn blend-mode test and Meta Link developer test (0/intermediate/100%); default 0; disabled state elsewhere; state-loss tests. |
 | VR only replaces 3D view, not control surface | Scope guard (baseline section 3.2, architecture section 10) | No Virtual Console/Function/patch/audio UI in VR; operate-mode lock; no mode switching from VR. |
 | Graceful fallback, never crash main app when possible | M1/M5/M8; failure matrix (architecture section 11.3) | Mock + hardware kill/hang/lifecycle tests; runtime/device/readback/passthrough failures; diagnostics; no crash. |
 | Implemented for QLC+ 4 (`ui/`, not `qmlui/`) | Source layout (architecture section 2.1) | New modules/executable under `ui/`; Qt 5/macOS gates; QLC+ 5 untouched. |
@@ -450,16 +1132,16 @@ the default experience and without regressing Qt 5, macOS, or QLC+ 5.
 
 - [ ] M0–M8 gates recorded with evidence; any deferred item explicitly accepted
       and documented.
-- [ ] VR potentially enabled only by explicit user opt-in; stock install has VR
+- [ ] VR enabled only by explicit user opt-in; stock install has VR
       disabled and no OpenXR process/runtime access.
 - [ ] Sidecar process lifecycle and failure isolation verified; main app never
       blocks on VR startup/rendering/IPC.
 - [ ] Quest 3 PC VR verified on Windows/Meta Horizon Link and Linux/WiVRn;
       secondary Linux runtimes documented as tested/experimental.
-- [ ] Passthrough verified with slider 0/intermediate/100% only on the supported
-      Windows/Meta path; unsupported platforms show accurate disabled UI.
+- [ ] Passthrough verified with slider 0/intermediate/100% on each path that is
+      announced as supported; all others show accurate disabled UI.
 - [ ] Fixture edge-case matrix, collision, environment import, commands/undo,
-      envelope and performance test suites pass.
+      protocol, and performance test suites pass.
 - [ ] Normal 3D Preview meets quality/performance budgets and falls back to
       OpenGL/software safely; legacy settings/tests preserved.
 - [ ] Qt 5, macOS, and QLC+ 5 builds/tests remain green; packages contain the
@@ -470,24 +1152,11 @@ the default experience and without regressing Qt 5, macOS, or QLC+ 5.
 
 ---
 
-## 14. Open questions carried into execution (non-blocking)
+## 14. Open questions
 
-These are intentionally left for measurement or small design decisions inside
-the listed milestone; none invalidates the plan:
-
-1. **RT-Reduced path:** ray-query scaling vs compute-BVH on non-RT cards — M0
-   benchmark decides; Raster remains the guaranteed fallback.
-2. **Normal-view presentation:** async readback vs platform texture interop — M0
-   spike/M2 implementation decides; QWidget stack stays.
-3. **Exact RT/denoise/render-scale budgets** per tier — M0/M3 benchmarks.
-4. **Environment compression/texture formats** beyond core glTF/OBJ — M4;
-   unsupported formats produce explicit conversion guidance.
-5. **Desktop↔VR selection/camera mirroring** — optional convenience, decided
-   after M6 usability feedback.
-6. **Linux secondary runtimes** (ALVR/SteamVR) promotion from experimental to
-   tested — M8 based on hardware lab effort.
-7. **Localization languages and VR panel localization coverage** — M6/M8 using
-   the existing translation pipeline.
+Decisions, unverified facts, and technical details that are still open are collected
+in [Open points](04-open-points.md), each with the milestone that has to settle it.
+Gate reviews go through that list and close or move every point that is due.
 
 The next step after this plan is approval to start **Milestone 0** on a branch,
 with the first commits adding benchmark scenes, runtime probe scripts, and the
