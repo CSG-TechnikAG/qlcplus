@@ -153,6 +153,9 @@ Build rules:
 | ADR-9 | **Passthrough behind runtime capability detection**: standard `ALPHA_BLEND` environment blend mode first, `XR_FB_passthrough` second, disabled UI otherwise. | The standard path covers WiVRn without vendor code. The Meta path works only for developer accounts over Link. |
 | ADR-10 | **VR UI is rendered by the host using Qt-painted textures + host hit testing**, not Qt Widgets. | No GUI toolkit mismatch; readable text/steppers/sliders without embedding a full QML app. |
 | ADR-11 | **The Raster tier must not need any ray tracing extension.** | The mainstream floor cards have no ray tracing hardware. Anything that only works with a TLAS is an enhancement, never a requirement. |
+| ADR-12 | **Design-mode live lighting is an explicit `Live preview` toggle, default off** (D2). | Live values can be viewed while editing remains enabled, without changing `Doc::mode`; the live stream carries a source flag so Operate and Design-preview data are unambiguous. |
+| ADR-13 | **VR movement has no virtual wall collision and allows stepping onto the stage** (D7). | Users can inspect the rig from anywhere; room/stage height transitions are handled, while the runtime guardian is still respected. |
+| ADR-14 | **Imported environments degrade by renderer** (D6): OpenGL gets a simplified untextured mesh, software gets the cuboid with a notice. | Preserves the project asset/settings while keeping legacy fallbacks simple and honest about what they display. |
 
 ---
 
@@ -208,7 +211,10 @@ engine space (x, y, z) ──►  QLC world (x, -z, y)
   with "Recenter" and the environment alignment tool. The transform is persisted
   as a user preference, not as scene geometry.
 - Local-floor room-scale movement is 1:1; artificial locomotion moves the same
-  origin (or the user rig) with floor collision and comfort options.
+  origin (or the user rig) with room-floor/stage-height handling and comfort
+  options. Per ADR-13 there is **no virtual wall collision**; moving from the
+  room floor onto/off the stage updates the rig floor height to the stage deck.
+  Runtime guardian/boundary rules still apply to physical movement.
 
 ### 4.4 Time and determinism
 
@@ -250,13 +256,13 @@ The core owns serializable, renderer-neutral structures:
 
 | Structure | Contents |
 |---|---|
-| `Preview3DScene` | `revision`, room/stage bounds, environment descriptor, lighting settings, truss list, truss links, fixture placements, scene settings, ordered assets. |
+| `Preview3DScene` | `revision`, room/stage bounds, environment descriptor, lighting settings, truss list, truss links, fixture placements, view flags (grid, beam preview, **Design live preview**), ordered assets. |
 | `TrussPiece` / `TrussLink` | Existing fields (id, type, profile, length, width, height, bayLength, position, rotation, visible, color, ports/links) plus stable serialization. |
 | `FixturePlacement` | Key `(fixtureId, headIndex, linkedIndex)`, name/type/model, position, yaw, pitch, placed flag, gel color, 3D size/model info, optical descriptor reference, optional Stage Geometry pan/tilt calibration. Mirrors monitor x/y/yaw; 3D-only height/pitch extras remain compatible. |
 | `EnvironmentDesc` | Mode (`Cuboid`/`Imported`), source metadata, dimensions, offset/yaw relative to the room center, collision flag, embedded/linked flag, asset hash. |
 | `LightingSettings` | `ambientLevel` (normalized, documented range), optional ambient color/exposure controls if added later, fog/haze source switches. |
 | `FixtureDescriptor` | Neutral optics metadata derived from a QLC+ fixture/mode: type, physical size/lens, head count, channels, presets/capabilities, color wheels, gobo resources, RGB/CMY/additive channel mapping, layout. |
-| `FixtureLiveState` | Per-fixture channel value array + timestamp/sequence + design/live mode. |
+| `FixtureLiveState` | Per-fixture channel value array + timestamp/sequence + source (`Operate` or `Design live preview`). |
 | `AssetManifest` | Content-hashed files the scene needs: environment model, its textures, and gobo images. The host only reads files listed here. |
 | `VrSettings` (main app/QSettings, not project XML) | enabled flag, quality tier preference, render scale, passthrough blend (default 0), comfort/locomotion options, panel scale, recenter pose. |
 
@@ -274,7 +280,9 @@ working:
 - `FixtureScene` keeps monitor synchronization and smoke simulation, but its
   fixture optical extraction moves into `FixtureLightSolver` using
   `FixtureDescriptor`. It publishes placements and raw live channel values to
-  the core snapshot.
+  the core snapshot. In Design mode, live channel values are published only when
+  the explicit **Live preview** view toggle is on (D2); Operate mode always
+  publishes live values. `Doc::mode` is not changed by the toggle.
 - Adapters are the only code that reads `Doc`, `MonitorProperties`, and
   `StageGeometry`. They copy room bounds and per-fixture calibration
   (`panK/panT/tiltK/tiltT` and channel numbers) into the snapshot, because the
@@ -392,7 +400,9 @@ head, scanner, strobe, laser, bar/matrix, smoke/hazer, and effect classes.
   `updateGesture()`, and `endGesture()`, so a drag gives live feedback but only
   one undo entry.
 - In Operate mode, non-view commands are rejected with `operateMode`; the host
-  displays a "view only" badge.
+  displays a "view only" badge. The Design-mode **Live preview** toggle (D2)
+  changes which values are rendered, not the editing rules: Design editing stays
+  enabled while preview is on, and Operate editing stays rejected.
 
 ---
 
@@ -624,6 +634,15 @@ test scenes and reported in diagnostics.
 Exactly one environment model per project, replacing the visible/collision room
 shell when imported. The base room cuboid (from `StageGeometry`) and the stage
 remain present as bounds, stage deck, and fallback.
+
+Per D6/ADR-14, the legacy renderers remain reduced-capability fallbacks:
+- **OpenGL fallback:** shows the imported environment as a simplified untextured
+  mesh using the imported geometry/bounds (no PBR textures).
+- **Software fallback:** shows the cuboid and a visible notice that the imported
+  environment needs a GPU renderer; its preview uses cuboid-only bounds and it
+  does not claim to render the imported room. The imported asset, dimensions,
+  and settings remain saved in the project and are used again when a GPU
+  renderer is selected.
 
 Supported formats in v1:
 
@@ -882,6 +901,11 @@ Failed (reason shown; return to Available; manual retry only, no tight loop)
   availability. Failures show reasons and links to setup notes, not a crash.
 - VR starts into the current scene with an independent VR camera; the desktop
   camera is not hijacked. Both views show the same scene and live lights.
+- In Design mode, a **Live preview** toggle (default off, D2) is available on
+  the desktop 3D Preview and in VR's wrist/radial panel. When on, both views
+  render live DMX/Simple Desk values while remaining in Design and keeping edit
+  tools enabled. A visible status badge distinguishes live preview from the
+  normal Operate live state.
 - In VR, a compact status/overlay shows mode (Design/Operate), tier, and any
   non-fatal warnings. Desktop continues to work; VR never presents modal dialogs
   in the main app.
@@ -894,11 +918,11 @@ Failed (reason shown; return to Available; manual retry only, no tight loop)
 | Input | Default behavior | Notes |
 |---|---|---|
 | Physical head/body movement | 1:1 room-scale tracking in local floor | Head/controller tracking via OpenXR; respect runtime guardian/boundary and show floor marker. |
-| Left thumbstick | Smooth move in pointer/head yaw direction on the floor plane | Comfort vignette during artificial motion; speed and vignette adjustable. |
+| Left thumbstick | Smooth move in pointer/head yaw direction; follows room floor and stage height | Comfort vignette during artificial motion; speed and vignette adjustable. No virtual wall collision; crossing the stage boundary steps up/down onto the stage deck (D7/ADR-13). |
 | Right thumbstick left/right | Snap turn (30° default; 15/30/45/off in settings) | Optional smooth turn; snap default for comfort. |
 | Right thumbstick click | Open radial tool/menu palette | Recenter/undo/properties/create/settings shortcuts. |
 | Left grip or menu shortcut | Wrist panel (palm-up reveals, palm-down hides) | Tools, undo/redo, snapping, settings, passthrough, lighting/ambient. |
-| Fit/Recenter button | Place VR origin in front of stage aligned to current view / re-enter room | Uses saved/physical floor height; never teleports instantly without fade. |
+| Fit/Recenter button | Place VR origin in front of stage aligned to current view / re-enter room | Uses saved/physical floor height; never teleports instantly without fade. Room wall boundaries do not block movement; runtime guardian events are still respected. |
 | Seated/standing toggle | Applies a vertical rig offset | Useful for seated editing; persisted. |
 
 ### 10.3 Controller actions and editing tools
@@ -952,7 +976,9 @@ Interaction rules:
   QLC+ modes (scope guard).
 - **Safety:** runtime boundary/guardian events are respected; no forced jumps;
   invalid tracking pauses interaction; no editing while the runtime overlay
-  (system menu) has focus; heavy panels can be hidden.
+  (system menu) has focus; heavy panels can be hidden. Virtual wall geometry
+  does not block locomotion (D7), including imported room walls; only floor/
+  stage height transitions and the runtime guardian affect movement.
 
 ### 10.4 Passthrough design
 
@@ -967,13 +993,16 @@ Interaction rules:
   hardware in M7.
 - Implementation: a small `PassthroughProvider` interface with two
   implementations, probed in this order:
-  1. **Blend mode:** `xrEnumerateEnvironmentBlendModes` lists `ALPHA_BLEND`.
-     Submit frames with that blend mode while the slider is above 0, and with
-     `OPAQUE` at 0. The projection layer needs
+  1. **Blend mode (path A, built first per D1):** `xrEnumerateEnvironmentBlendModes`
+     lists `ALPHA_BLEND`. Submit frames with that blend mode while the slider is
+     above 0, and with `OPAQUE` at 0. The projection layer needs
      `XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT`. Used by WiVRn.
-  2. **`XR_FB_passthrough`:** create the passthrough feature and layer, submit
-     that layer first, and the projection layer above it with the same alpha
-     flag. The environment blend mode stays `OPAQUE`. Used by Meta Horizon Link with developer features on.
+  2. **`XR_FB_passthrough` (path B, decided at Gate 0 per D1):** create the
+     passthrough feature and layer, submit that layer first, and the projection
+     layer above it with the same alpha flag. The environment blend mode stays
+     `OPAQUE`. Used by Meta Horizon Link with developer features on. If Gate 0
+     drops path B, it is not built; if kept, it remains capability-gated and its
+     acceptance is deferred until the requester can test Windows/Meta Link (D4).
 - Alpha convention: the engine outputs **premultiplied** alpha, which is what
   OpenXR assumes unless the unpremultiplied flag is set. Solid objects write
   alpha 1. Beams and haze add color with little or no alpha, so they brighten the
@@ -1011,10 +1040,12 @@ Interaction rules:
     preference, render scale, shadows/volumetrics/haze, diagnostics (GPU, tier,
     frame times, fallback reasons).
   - **Lighting:** Ambient light slider/level, reset default, maybe preview
-    quality note.
+    quality note, and the Design-mode **Live preview** toggle (default off; also
+    available from the 3D Preview toolbar and VR wrist/radial panel).
   - **Environment:** Cuboid/Imported switch, Import model, dimensions W/D/H,
     aspect lock, anchor/offset/yaw, collision toggle, replace/remove, asset
-    details, fallback status.
+    details, fallback status (including which legacy renderer is active and what
+    it displays per D6).
   - **VR:** Enable VR mode (off by default), runtime status/probe results,
     passthrough blend slider (0 default, disabled if unsupported), quality tier,
     comfort/locomotion settings, Start/Stop VR and diagnostics.
@@ -1031,11 +1062,15 @@ Interaction rules:
 
 - Per project (`.qxw`/`Preview3D`): environment (embedded asset + transform/
   dimensions/collision), Lighting ambient, existing truss/link/fixture data,
-  camera, grid/beam preview. Unknown older/newer schema handled as:
+  camera, grid/beam preview, and the Design **Live preview** view flag (default
+  false; D2). Unknown older/newer schema handled as:
   - new keys optional with defaults;
   - older QLC+ skips unknown elements;
   - future schema versions reject/backup rather than silently corrupt (fail-safe
     load policy documented in implementation).
+- The live stream carries `source = Operate | DesignLivePreview` so the host and
+  renderer never confuse live preview with actual Operate mode. The toggle is
+  persisted as a view flag, not as a scene edit, and never changes `Doc::mode`.
 - Per user/machine (`QSettings`, not project): VR enabled flag (default false),
   passthrough blend (default 0), tier/render scale overrides, comfort/locomotion
   settings, panel scale, snap settings, VR origin/recenter preference.
@@ -1055,6 +1090,7 @@ Interaction rules:
 | Host crash/kill/hang | Normal | Dead/terminated by supervisor | Status shows failure; socket/cache cleaned; retry available. |
 | Vulkan init/device lost | Normal | Attempts clean exit; no main-process impact | Error/diagnostics; restart VR manually. |
 | GPU tier/RT unsupported | Normal | Selects Raster/RT-Reduced, reports tier | Quality tier shown; normal lighting/collision works. |
+| Imported environment with legacy fallback renderer | Normal | OpenGL: simplified untextured model; software: cuboid + notice (D6) | Project asset/settings remain intact; selected Vulkan/OpenGL renderer shows the room; software never silently misrepresents collision bounds. |
 | Frame time over budget | Normal | Dynamic scale then tier down; warns | No hang; diagnostics show downgrade. |
 | Edit rejected/conflict | Authoritative state unchanged | Rolls back ghost, resyncs | Brief in-VR notice; no data loss. |
 | Tracking lost/controller disconnect | Normal | Pauses edits, shows warning | No stuck drags; resume when valid. |
@@ -1065,6 +1101,9 @@ Interaction rules:
 
 ## 12. Open implementation details
 
-All open points, including the technical details to settle during the milestones,
-are collected in [Open points](04-open-points.md). Only the decisions D4
-(hardware) and D5 (effort) have to be answered before M0 starts.
+All decisions D1–D7 are settled and recorded in
+[Open points](04-open-points.md). That document is now the single list of
+remaining verification facts (V), technical details (T), and existing preview
+bugs (B); none of the people-decisions blocks M0. Local live testing is limited
+to the Linux/RTX 4090/Quest 3 setup (D4); deferred targets are labeled
+unverified until the requester validates them.

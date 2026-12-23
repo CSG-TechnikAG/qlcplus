@@ -36,8 +36,14 @@ The recommended route is:
    any runtime that reports the standard `ALPHA_BLEND` environment blend mode
    (WiVRn on Linux does this for headsets with passthrough), and Windows + Meta
    Horizon Link through `XR_FB_passthrough`, which Meta restricts to developer
-   accounts. The slider defaults to 0; runtimes with neither disable it with an
-   explanation.
+   accounts. The standard path is built first; the Meta path stays behind the
+   same probe and is decided at Gate 0 (D1). The slider defaults to 0; runtimes
+   with neither disable it with an explanation.
+
+Local live testing is limited to this Linux PC with an RTX 4090 and a Quest 3;
+the requester will validate Windows/Meta Link, floor GPUs, and remaining hardware
+later (D4). The plan covers every specified target behind capability checks and
+labels locally verified, requester-verified, and untested claims separately.
 
 ### 1.1 Feasibility summary
 
@@ -53,7 +59,7 @@ The recommended route is:
 | Environment import: one model with defined dimensions | **Feasible — high** | glTF 2.0/GLB first, OBJ second; fit source bounds to W×D×H, alignment controls, collision/LOD generation, embedded asset storage. Base cuboid and stage remain the fallback. |
 | VR construction/editing of trusses and fixtures | **Feasible — medium/high** | Create/remove trusses, add already-patched fixtures as placed instances, edit all 3D view properties. Patching/fixture-definition editing stays in the desktop UI. Editing is locked in Operate mode. |
 | Runs alongside normal app, disabled by default | **Feasible — high** | Separate probeable helper; main app remains responsive; runtime failure kills only the helper. Default setting off. |
-| Meta Quest 3 on Windows and Linux | **Feasible for PC VR — medium/high** | Windows: Meta Horizon Link (wired/Air Link) with Meta OpenXR runtime. Linux: WiVRn/Monado (recommended), ALVR/SteamVR as secondary. No native standalone Quest build. |
+| Meta Quest 3 on Windows and Linux | **Feasible for PC VR — medium/high** | Windows: Meta Horizon Link (wired/Air Link) with Meta OpenXR runtime. Linux: WiVRn/Monado (recommended), ALVR/SteamVR as secondary. No native standalone Quest build. Local live testing is Linux + Quest 3 + RTX 4090; Windows/Meta validation is deferred to the requester (D4). |
 | Passthrough with 0–100% slider, default 0 | **Feasible where the runtime offers it — medium** | Linux/WiVRn: standard `ALPHA_BLEND` blend mode, no developer account. Windows/Meta Link: `XR_FB_passthrough`, documented by Meta as a developer-only feature, so ordinary Windows users will normally see it disabled. Everything else gets disabled UI, not a crash or false promise. See section 4.8. |
 | VR is only the 3D view, not a control-surface replacement | **Feasible — scope guard** | VR contains view/navigation and 3D scene editing tools only. Functions, Virtual Console, patching, audio, and project management stay on desktop. |
 | Graceful fallback, never take down main app when possible | **Feasible — high** | Process isolation, startup timeouts, heartbeat, bounded queues, kill/restart policy, and explicit fallback to normal 3D view. |
@@ -158,13 +164,13 @@ target contract. Each needs a deliberate decision and a regression test.
 
 | Finding | Where | Consequence for this program |
 |---|---|---|
-| Per-head intensity **replaces** the combined intensity instead of multiplying it. | `FixtureScene::updateLive()`, per-head loop | A multi-head fixture with head dimmers ignores the master dimmer, a closed shutter, and strobe gating. The contract multiplies all gates; this is a visible bug fix. |
+| Per-head intensity **replaces** the combined intensity instead of multiplying it. | `FixtureScene::updateLive()`, per-head loop | A multi-head fixture with head dimmers ignores the master dimmer, a closed shutter, and strobe gating. The contract multiplies all gates; this is bug B1, fixed separately before M1 (D3). |
 | Pan, tilt, dimmer, and master use the 8-bit MSB only. | `buildLiveCache()`, `updateLive()` | Slow 16-bit moves step visibly, which is much more noticeable in a headset. The solver must combine MSB/LSB. |
 | The beam angle is always the maximum lens angle; zoom, focus, iris, frost, and framing channels are ignored. | `updateModel()` | These are new features, not a port. Estimate them separately from the refactor. |
 | Only Fixture Monitor item (head 0, linked 0) is read and written, although `MonitorProperties` supports per-head positions and linked copies. | `readFromMonitor()`, `writePosition()` | Linked copies of a fixture are missing in 3D. Placement identity must be `(fixtureId, headIndex, linkedIndex)`. |
-| "Visible" means "present in the Fixture Monitor". Hiding a fixture calls `MonitorProperties::removeFixture()`, which also drops its gel color, name, flags, and linked copies. | `setVisible()` | "Placed" and "visible" are one state today. Undo must capture and restore the complete monitor item set, not just a flag. |
+| "Visible" means "present in the Fixture Monitor". Hiding a fixture calls `MonitorProperties::removeFixture()`, which also drops its gel color, name, flags, and linked copies. | `setVisible()` | This is bug B5, fixed separately before M1 (D3). "Placed" and "visible" must become distinct states; removal commands still capture/restore the complete monitor item set. |
 | Every renderable patched fixture always has a `FixtureInstance`; unplaced ones are only marked invisible. `isRenderable()` drops some types, such as most `Effect` fixtures. | `rebuild()`, `isRenderable()` | "Patched but not placed" is `!containsFixture(id)`. The contract's "never null" rule for unknown types changes which fixtures appear. |
-| Live values exist only in Operate mode. Design mode shows static colors. | `setLive()` | VR editing (Design only) and live lighting (Operate only) are never active together. This must be stated in the UI, or live preview in Design becomes a separate decision. |
+| Live values exist only in Operate mode. Design mode shows static colors. | `setLive()` | D2 settles this: add an explicit **Live preview** toggle (default off) that streams live DMX/Simple Desk values while remaining in Design, so editing and live lighting can be active together without changing document mode. |
 | Moving-head direction and fixture positions depend on the `StageGeometry::instance()` widget singleton. | `updateLive()`, `readFromMonitor()` | The core cannot call it. Calibration constants and room bounds must be copied into the snapshot. |
 | Smoke uses `QRandomGenerator::global()` and a wall-clock timer. | `updateSmoke()` | It is not reproducible, and two processes would show different smoke. It needs a seeded, fixed-step simulation. |
 | The world origin is a **corner of the stage**; the stage spans `(0,0)..(sx,sy)` and the room is offset around it. | `StageGeom::Stage`, `StageGeom::Room` | An imported model placed at `(0,0)` would be centered on the stage corner. Anchors must be relative to the room center. |
@@ -183,6 +189,12 @@ Answers to the planning questions are treated as requirements:
 | Passthrough outside the supported path | **Capability-gated with clear UI.** Slider defaults to 0. If the runtime cannot do it, the control is disabled and explains why. (The decision is unchanged, but the set of capable runtimes is different from what was first assumed; see section 4.8.) |
 | "Construct fixtures" | **Add placed instances of already-patched fixtures** and edit all 3D view properties. Fixture patching, fixture definitions, and address editing remain desktop-only. |
 | Platforms/builds | **Qt 6 + OpenXR on Windows/Linux** is the VR feature; Qt 5 and macOS continue to build as non-VR QLC+ 4. macOS has no VR support promised. |
+| Passthrough order | **Standard `ALPHA_BLEND` path first (WiVRn on Linux); Windows/Meta `XR_FB_passthrough` path decided at Gate 0** behind the same probe. Until validated by the requester, the Windows/Meta path is not advertised as supported (D1, D4). |
+| Live lighting while editing | **Explicit "Live preview" toggle in Design mode, default off.** Available in desktop 3D Preview and VR; live DMX/Simple Desk values are shown while editing stays enabled. The live-state format carries a source flag; the toggle is a view setting, not a document-mode change (D2). |
+| Existing preview bugs | **B1 and B5 fixed separately before M1** (multi-head gate bug and Fixture Monitor data-loss bug); **B2–B4 and B6 handled in M1** (D3). |
+| Hardware and team | **Full program approved with two full-time engineers.** All specified target platforms/accounts are code-complete in scope; local live testing is limited to this Linux PC + RTX 4090 + Quest 3, and the requester validates Windows/Meta and floor GPUs later (D4, D5). |
+| Imported environment on fallback renderers | **OpenGL shows the imported model as a simplified untextured mesh; software shows the cuboid with a visible notice** (D6). |
+| Movement in VR | **No virtual wall collision; users can walk through walls and step up onto the stage.** Runtime guardian/boundary rules are still respected (D7). |
 
 ### 3.1 In scope
 
@@ -341,7 +353,10 @@ yaw/offset calibration. The importer generates render LODs and a collision mesh,
 uses the same mesh for ray tracing/occlusion, and keeps the original project
 cuboid/stage as the base geometry and fallback. Asset files are embedded in the
 project by default (with a link option) so a `.qxw` remains portable; see the
-architecture document for format limits and security rules.
+architecture document for format limits and security rules. Per D6, the legacy
+fallbacks show a simplified untextured environment mesh in OpenGL, and the
+cuboid with a visible notice in software (the imported asset/settings stay intact
+so a GPU renderer can use them again).
 
 ### 4.6 OpenXR runtime and Quest 3 connectivity
 
@@ -381,8 +396,11 @@ consistent tool model: pointer selection, direct grab, axis/plane handles,
 snapping, a wrist/radial palette, and a floating property panel with steppers and
 sliders rendered into VR textures. VR edits are optimistic previews on the host
 but only become authoritative when the main app accepts a command transaction
-(and they are undoable). Operate mode is view-only. Usability tests are a gate
-before beta.
+(and they are undoable). Operate mode is view-only. In Design mode the explicit
+**Live preview** toggle lets editors see live DMX lighting while editing (D2).
+Per D7, VR locomotion has no virtual wall collision and allows stepping onto the
+stage; the runtime guardian/boundary is still respected. Usability tests are a
+gate before beta.
 
 ### 4.8 Passthrough
 
@@ -412,6 +430,13 @@ available, enable the slider (0% = fully virtual, 100% = virtual rig/lights over
 the passthrough view, with the virtual environment backdrop fading out as the
 slider rises); if unavailable, disable the control with a concrete reason. An
 external camera pseudo-passthrough is explicitly not part of v1.
+
+Per D1, **path A (standard `ALPHA_BLEND`, used by WiVRn) is built first**. Path B
+(`XR_FB_passthrough`) stays behind the same interface and is decided at Gate 0.
+Because local testing covers only Linux/Quest 3/WiVRn (D4), a Gate-0 decision to
+keep path B means implementing it behind the capability probe and deferring
+Windows/Meta acceptance to the requester's later test; it is not advertised as
+supported beforehand.
 
 ### 4.9 Running alongside the normal app and graceful fallback
 
@@ -444,6 +469,14 @@ runtime discovery diagnostics; GPU driver checks; and CI build/test coverage tha
 does not require a headset. The Qt 6 requirement is consistent with existing CI
 and the current GPU 3D code; Qt 5 users keep the current experience.
 
+**Test policy (D4):** local live hardware is an RTX 4090 PC with Quest 3 on
+Linux. Linux/WiVRn, RT-HW rendering, and local packaging are validated directly
+here. Windows/Meta Link, the Meta developer-account setup, RX 580/GTX 1660-class
+floor GPUs, and any additional hardware are implemented and tested as far as CI
+and software tests allow, with scripts/checklists prepared for the requester to
+validate later. Support labels and gates distinguish **locally verified**,
+**requester-verified**, and **not yet verified**.
+
 **AppImage note:** the OpenXR loader loads the runtime's shared library into the
 host process. An AppImage that puts its own `libstdc++` or other bundled
 libraries on `LD_LIBRARY_PATH` can break that library, or the Vulkan driver. The
@@ -469,7 +502,8 @@ host must be tested from the AppImage specifically, not only from a local build.
 | Risk | Likelihood / impact | Mitigation / gate |
 |---|---|---|
 | Mainstream GPU cannot sustain hybrid RT at 72 Hz | High / High | Tiered renderer and measured budgets; Raster/RT-Reduced fallbacks; Milestone 0 benchmark gate before promising quality tiers. |
-| OpenXR runtime differences (Meta, WiVRn, SteamVR) cause startup/swapchain failure | Medium / High | Capability probes; single Vulkan binding with runtime checks; helper isolation; Milestone 0 proof on Windows + Linux; runtime matrix. |
+| OpenXR runtime differences (Meta, WiVRn, SteamVR) cause startup/swapchain failure | Medium / High | Capability probes; single Vulkan binding with runtime checks; helper isolation; local Linux/WiVRn proof in M0; Windows/Meta proof deferred to requester validation; runtime matrix with verified/pending labels. |
+| Windows/Meta and floor-GPU behavior cannot be validated on local hardware (D4) | High / Medium | Implement all specified paths behind probes; test local Linux/RTX 4090/Quest 3 thoroughly; prepare scripts and checklists for the requester; never advertise deferred targets as verified until tests are recorded. |
 | Passthrough unavailable to ordinary Windows users because Meta keeps it developer-only | High / Medium | Implement the standard blend-mode path first; explicit capability check, disabled UI with guidance, default 0, no failure path to main app; no end-user passthrough claim on Windows. |
 | Video compression corrupts alpha, so dark areas turn transparent | Medium / Medium | M0 hardware test on WiVRn with each codec; document the required codec or disable passthrough for affected setups. |
 | A Vulkan driver crash in the **normal** 3D view takes down QLC+ (this renderer runs in-process, unlike VR) | Medium / High | Crash guard: record "Vulkan starting" before init and clear it after the first good frames; if it is still set at next launch, `Auto` skips Vulkan (architecture, section 7.5). |
@@ -486,26 +520,37 @@ host must be tested from the AppImage specifically, not only from a local build.
 ### 6.1 Go/no-go checkpoints
 
 - **Gate 0 (end of M0):** sidecar OpenXR tracking/stereo works on Quest 3 with
-  Windows (Meta runtime) and Linux (WiVRn or SteamVR); measured Vulkan/RT frame
-  budgets on target hardware are credible; kill-isolation works. If Linux runtime
-  bring-up fails, Windows can proceed while Linux remains a documented gap.
+  the local Linux runtime (WiVRn), and the Windows/Meta probe/build path is
+  prepared for the requester's later validation (D4); measured Vulkan/RT frame
+  budgets on the local RTX 4090 are credible and floor-card benchmark scripts
+  are ready with the floor numbers explicitly marked deferred; kill-isolation
+  works. If Windows/Meta or floor hardware cannot be tested yet, those items
+  remain open **deferred validation** items, not blockers to starting
+  implementation.
 - **Gate 1 (end of M1):** core solver/collision tests and compatibility fixtures
   pass; normal 3D Preview has no functional regression.
 - **Gate 2 (end of M2):** engine v2 renders normal 3D with PBR/cached geometry
   and meets normal-view performance; Auto fallback to existing renderers works.
 - **Gate 3 (end of M3):** RT tiers meet budget on their declared hardware in the
-  offscreen stereo benchmark, or the tier is not advertised; Raster tier holds
-  the mainstream floor. Gate 5 repeats the measurement in the headset.
+  offscreen stereo benchmark, or the tier is not advertised; locally, RT-HW is
+  measured on the RTX 4090 and Raster meets the local floor over the reference
+  scenes. Mainstream-floor hardware acceptance is recorded when the requester
+  validates it later; unverified floor claims stay labeled pending. Gate 5
+  repeats the measurement in the headset.
 - **Gate 4 (end of M4):** environment import/dimension/persistence round-trip and
   collision integration pass.
 - **Gate 5 (end of M5):** host lifecycle, IPC, and OpenXR session recovery pass
   soak/kill tests.
 - **Gate 6 (end of M6):** users can create/edit trusses and fixtures in VR and
   recover with undo; operate-mode lock works.
-- **Gate 7 (end of M7):** passthrough works on the supported path and degrades
-  cleanly elsewhere.
+- **Gate 7 (end of M7):** standard path A passthrough works on local WiVRn or its
+  limitation is documented, and unsupported runtimes degrade cleanly. Path B
+  (Windows/Meta) is included only if Gate 0 kept it in scope; its acceptance is
+  recorded from the requester's Windows/Meta test, otherwise it is disabled by
+  probe and not advertised.
 - **Gate 8 (end of M8):** packaging/CI/QA complete; feature remains off by
-  default and opt-in.
+  default and opt-in; requester validation for deferred Windows/Meta and
+  floor-GPU targets is recorded before those targets are labeled tested.
 
 ---
 
@@ -520,9 +565,10 @@ with explicit engineering discipline:
 - **Treat mainstream GPU support and hardware raytracing as separate claims.**
   Ship a solid raster/RT-reduced VR floor and make RT-HW quality adaptive and
   honest about hardware.
-- **Let the runtime decide about passthrough.** Use the standard blend mode where
-  it exists (WiVRn on Linux), treat Meta Link passthrough as a developer-only
-  extra, and disable the control clearly everywhere else.
+- **Let the runtime decide about passthrough.** Build the standard blend mode
+  path first (WiVRn on Linux); decide on Meta Link passthrough at Gate 0, treat
+  it as a developer-only extra if kept, and disable the control clearly
+  everywhere else.
 - **Keep VR isolated and optional.** Sidecar process, explicit opt-in, 3D-view
   scope, and immutable snapshots are the safety mechanisms that make "never
   crash the main app when possible" credible.
