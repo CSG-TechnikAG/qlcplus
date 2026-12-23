@@ -209,6 +209,7 @@ target_include_directories(${module_name} PUBLIC
     showmanager
     stagegeometry
     preview3d
+    preview3d/core
     virtualconsole
 )
 
@@ -225,6 +226,10 @@ target_link_libraries(${module_name} PUBLIC
     Qt${QT_MAJOR_VERSION}::Svg
     qlcplusengine
 )
+
+if(TARGET qlcpluspreview3dcore)
+    target_link_libraries(${module_name} PUBLIC qlcpluspreview3dcore)
+endif()
 
 # The GPU 3D preview is a first-class part of QLC+ 4. Qt's OpenGL module is
 # required above, so an OpenGL-less Qt installation fails the configure step

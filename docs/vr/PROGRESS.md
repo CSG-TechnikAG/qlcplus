@@ -1,6 +1,6 @@
 # VR Mode Implementation Progress
 
-Single progress log for the VR implementation (branches `feat/vr-mode`, version
+Single progress log for the VR implementation (branch `feat/vr-mode`, version
 4.21). Planning documents stay unchanged; this file records what is done,
 tested, deferred, and decided during implementation.
 
@@ -9,9 +9,9 @@ tested, deferred, and decided during implementation.
 | Milestone | Status | Notes |
 |---|---|---|
 | Setup | done | Version bumped to 4.21 (4.21.0 project version). |
-| M0 — spikes/guardrails | pending | |
+| M0 — spikes/guardrails | in progress | Build gates/core skeleton done; OpenXR probe next. |
 | Pre-M1 P1/P2 | done | P1 (B1) and P2 (B5) fixed with regression tests. |
-| M1 — core/solver/collision/commands/schema | pending | |
+| M1 — core/solver/collision/commands/schema | in progress | WP 1.1 done (core target, coordinates, scene model, truss geometry, snapshot codec, Qt 5 CI job). |
 | M2 — Vulkan engine v2 | pending | |
 | M3 — hybrid RT/tiers | pending | |
 | M4 — environment import | pending | |
@@ -40,13 +40,18 @@ test in the build), **pending** (deferred hardware validation).
 | Version 4.21 | verified local | `variables.cmake`, `CMakeLists.txt` |
 | P1 B1 multi-head gates | verified local + CI | `preview3d_test multiHeadRespectsMasterAndShutter` |
 | P2 B5 hide preserves monitor data | verified local + CI | `preview3d_test hidingFixturePreservesMonitorData` |
+| M1.1 core target/deps | verified local | `preview3dcore_link_check` (no Widgets/engine) |
+| M1.1 coordinates/truss/scene snapshot | verified local + CI | `preview3dcore_test` (8 tests) |
+| M1.1 Qt 5 build job | CI | `.github/workflows/build.yml` `build-linux-qt5` |
 
 ## Build and test notes
 
-- Core tests: target `qlcpluspreview3dcore_test` (or `ctest`/`make check`).
-- Full build keeps Qt 5/macOS building without new VR dependencies.
-- Local machine has Qt 6.12.1 and Qt 5.15.19, Ninja/Make, glslc/glslangValidator,
-  Vulkan runtime/headers (fetched if needed), OpenXR loader/headers.
+- Core tests: `preview3dcore_test`; legacy tests: `preview3d_test`.
+- Features: `QLC_BUILD_PREVIEW3D_CORE` (always on), `QLC_BUILD_VULKAN`,
+  `QLC_BUILD_VR`; Vulkan headers and OpenXR SDK are found or fetched pinned.
+- Local machine: Qt 6.12.1 and Qt 5.15.19, glslc/glslangValidator, OpenXR
+  headers/loader, Vulkan runtime; `Qt6SerialPort` extracted to
+  `/tmp/opencode/qt6extra` for local configure.
 
 ## Deferred validation checklist
 

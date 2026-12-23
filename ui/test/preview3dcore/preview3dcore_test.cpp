@@ -1,0 +1,244 @@
+/*
+  Q Light Controller Plus
+  preview3dcore_test.cpp
+*/
+
+#include <QtTest>
+#include <QQuaternion>
+#include <QVector3D>
+
+#include "preview3dcore_test.h"
+#include "scene/coordinatesystem.h"
+#include "scene/trussgeometry.h"
+#include "protocol/snapshotcodec.h"
+
+using namespace preview3d;
+
+void Preview3DCore_Test::coordinateAxesAndRoundTrip()
+{
+    QCOMPARE(CoordinateSystem::toEngine(QVector3D(1, 0, 0)), QVector3D(1, 0, 0));
+    QCOMPARE(CoordinateSystem::toEngine(QVector3D(0, 1, 0)), QVector3D(0, 0, -1));
+    QCOMPARE(CoordinateSystem::toEngine(QVector3D(0, 0, 1)), QVector3D(0, 1, 0));
+    QCOMPARE(CoordinateSystem::toQlc(QVector3D(1, 0, 0)), QVector3D(1, 0, 0));
+    QCOMPARE(CoordinateSystem::toQlc(QVector3D(0, 1, 0)), QVector3D(0, 0, 1));
+    QCOMPARE(CoordinateSystem::toQlc(QVector3D(0, 0, -1)), QVector3D(0, 1, 0));
+
+    const QVector3D v(1.25f, -3.5f, 4.75f);
+    QVERIFY((CoordinateSystem::toQlc(CoordinateSystem::toEngine(v)) - v).length() < 1e-6f);
+}
+
+void Preview3DCore_Test::coordinateQuaternionRoundTrip()
+{
+    const QVector3D axis = QVector3D(0.3f, -0.7f, 0.4f).normalized();
+    const QQuaternion q = QQuaternion::fromAxisAndAngle(axis, 37.0f);
+    const QQuaternion e = CoordinateSystem::toEngine(q);
+    const QQuaternion back = CoordinateSystem::toQlc(e);
+    QVERIFY((back.scalar() - q.scalar()) < 1e-5f || (back.scalar() + q.scalar()) < 1e-5f);
+
+    const QVector3D v(2.0f, -1.0f, 0.5f);
+    const QVector3D rotatedQlc = q.rotatedVector(v);
+    const QVector3D rotatedEngine = e.rotatedVector(CoordinateSystem::toEngine(v));
+    QVERIFY((CoordinateSystem::toEngine(rotatedQlc) - rotatedEngine).length() < 1e-5f);
+}
+
+void Preview3DCore_Test::trussGeometryPortsAndSegments()
+{
+    const QList<TrussPortData> ports =
+        trussLocalPorts(TrussType::Box, 4.0, 0.3, 0.3);
+    QCOMPARE(ports.size(), 2);
+    QVERIFY((ports.at(0).localPos - QVector3D(-2, 0, 0)).length() < 1e-6f);
+    QVERIFY((ports.at(1).localPos - QVector3D(2, 0, 0)).length() < 1e-6f);
+    QVERIFY((ports.at(1).localDir - QVector3D(1, 0, 0)).length() < 1e-6f);
+
+    const QList<TrussSegmentData> segments =
+        trussSegments(TrussType::Box, TrussType::Box, 4.0, 0.3, 0.3, 0.5,
+                      QQuaternion(), QVector3D(1.0f, 2.0f, 3.0f));
+    QCOMPARE(segments.size(), 44);
+    QVERIFY(!segments.isEmpty());
+    // Every segment is translated by the piece position.
+    QVERIFY(segments.at(0).a.z() > 2.8f && segments.at(0).a.z() < 3.2f);
+
+    const QList<TrussPortData> corner =
+        trussLocalPorts(TrussType::Corner, 1.0, 0.4, 0.4);
+    QCOMPARE(corner.size(), 2);
+    QCOMPARE(trussTypeFromId(trussTypeId(TrussType::Cross6)), TrussType::Cross6);
+    QVERIFY(trussIsJunction(TrussType::Tee));
+}
+
+namespace
+{
+FixturePlacement makePlacement(quint32 id, int head, int linked)
+{
+    FixturePlacement p;
+    p.key.fixtureId = id;
+    p.key.headIndex = head;
+    p.key.linkedIndex = linked;
+    p.name = QStringLiteral("Fixture %1").arg(id);
+    p.typeName = QStringLiteral("Moving Head");
+    p.modelName = QStringLiteral("Test Model");
+    p.pos = QVector3D(1.2f, -0.4f, 2.8f);
+    p.yaw = 35.0;
+    p.pitch = -15.0;
+    p.placed = true;
+    p.visible = true;
+    p.gelColor = QColor(255, 128, 16);
+    p.size = QVector3D(0.3f, 0.3f, 0.45f);
+    p.beamDeg = 18.0;
+    p.visualType = FixtureVisualType::MovingHead;
+    p.ledCols = 4;
+    p.ledRows = 2;
+    p.hazer = false;
+    p.hasLight = true;
+    p.smokeIntensity = 0.75;
+    p.calibration.valid = true;
+    p.calibration.panK = 1.5;
+    p.calibration.panT = 0.25;
+    p.calibration.tiltK = 2.0;
+    p.calibration.tiltT = -0.5;
+    p.calibration.panChannel = 2;
+    p.calibration.tiltChannel = 3;
+    p.calibration.dimmerChannel = 0;
+    p.calibration.position = QVector3D(1.0f, 2.0f, 3.0f);
+    return p;
+}
+}
+
+void Preview3DCore_Test::sceneSnapshotRoundTrip()
+{
+    Preview3DScene scene;
+    scene.revision = 42;
+    scene.room = RoomBounds{ -4, 6, -3, 5, -0.5, 3.5, 3.0, 2.5 };
+    scene.environment.mode = EnvironmentMode::Imported;
+    scene.environment.name = QStringLiteral("room.glb");
+    scene.environment.sourceHash = QStringLiteral("sha256:abc123");
+    scene.environment.linkedPath = QStringLiteral("assets/room.glb");
+    scene.environment.embedded = false;
+    scene.environment.collision = true;
+    scene.environment.dimensions = QVector3D(10, 8, 3.5);
+    scene.environment.offset = QVector3D(0.25f, -0.5f, 0.1f);
+    scene.environment.yaw = 12.5;
+    scene.lighting.ambientLevel = 0.42;
+    scene.gridVisible = false;
+    scene.beamPreview = true;
+    scene.livePreview = true;
+
+    TrussPiece t;
+    t.id = 7;
+    t.type = TrussType::Tee;
+    t.profile = TrussType::Triangle;
+    t.length = 3.0;
+    t.width = 0.29;
+    t.height = 0.31;
+    t.bayLength = 0.5;
+    t.pos = QVector3D(0.5f, 1.5f, 3.0f);
+    t.rot = QQuaternion::fromAxisAndAngle(QVector3D(0, 1, 0), 30.0f);
+    t.visible = false;
+    t.color = QColor(120, 130, 140);
+    scene.trusses << t;
+
+    TrussLinkData link;
+    link.a = 7; link.aPort = 1; link.b = 8; link.bPort = 0;
+    link.relRot = QQuaternion::fromAxisAndAngle(QVector3D(0, 0, 1), 90.0f);
+    link.relT = QVector3D(2.0f, 0.0f, 0.0f);
+    scene.links << link;
+
+    scene.placements << makePlacement(1, 0, 0);
+    scene.placements << makePlacement(1, 1, 2);
+    scene.assetHashes << QStringLiteral("sha256:one") << QStringLiteral("sha256:two");
+
+    const QByteArray encoded = SceneSnapshotCodec::encode(scene);
+    Preview3DScene decoded;
+    QString error;
+    QVERIFY2(SceneSnapshotCodec::decode(encoded, decoded, &error), qPrintable(error));
+
+    QCOMPARE(decoded.revision, scene.revision);
+    QCOMPARE(decoded.room.minX, scene.room.minX);
+    QCOMPARE(decoded.room.stageY, scene.room.stageY);
+    QCOMPARE(decoded.environment.mode, scene.environment.mode);
+    QCOMPARE(decoded.environment.name, scene.environment.name);
+    QCOMPARE(decoded.environment.sourceHash, scene.environment.sourceHash);
+    QCOMPARE(decoded.environment.embedded, false);
+    QCOMPARE(decoded.environment.collision, true);
+    QCOMPARE(decoded.environment.dimensions, scene.environment.dimensions);
+    QCOMPARE(decoded.environment.offset, scene.environment.offset);
+    QCOMPARE(decoded.environment.yaw, scene.environment.yaw);
+    QCOMPARE(decoded.lighting.ambientLevel, scene.lighting.ambientLevel);
+    QCOMPARE(decoded.gridVisible, false);
+    QCOMPARE(decoded.beamPreview, true);
+    QCOMPARE(decoded.livePreview, true);
+    QCOMPARE(decoded.trusses.size(), 1);
+    QCOMPARE(decoded.trusses.at(0).id, 7);
+    QCOMPARE(decoded.trusses.at(0).type, TrussType::Tee);
+    QCOMPARE(decoded.trusses.at(0).profile, TrussType::Triangle);
+    QCOMPARE(decoded.trusses.at(0).visible, false);
+    QCOMPARE(decoded.trusses.at(0).pos, scene.trusses.at(0).pos);
+    QCOMPARE(decoded.links.size(), 1);
+    QCOMPARE(decoded.links.at(0).b, 8);
+    QCOMPARE(decoded.placements.size(), 2);
+    const FixturePlacement &p = decoded.placements.at(1);
+    QCOMPARE(p.key.fixtureId, quint32(1));
+    QCOMPARE(p.key.headIndex, 1);
+    QCOMPARE(p.key.linkedIndex, 2);
+    QCOMPARE(p.name, QStringLiteral("Fixture 1"));
+    QCOMPARE(p.placed, true);
+    QCOMPARE(p.gelColor, QColor(255, 128, 16));
+    QCOMPARE(p.visualType, FixtureVisualType::MovingHead);
+    QCOMPARE(p.ledCols, 4);
+    QCOMPARE(p.ledRows, 2);
+    QCOMPARE(p.smokeIntensity, 0.75);
+    QCOMPARE(p.calibration.valid, true);
+    QCOMPARE(p.calibration.panK, 1.5);
+    QCOMPARE(p.calibration.dimmerChannel, 0);
+    QCOMPARE(decoded.assetHashes, scene.assetHashes);
+
+    // Re-encoding the decoded snapshot must be deterministic.
+    QCOMPARE(SceneSnapshotCodec::encode(decoded), encoded);
+}
+
+void Preview3DCore_Test::sceneSnapshotRejectsBadInput()
+{
+    Preview3DScene scene;
+    scene.placements << makePlacement(1, 0, 0);
+    const QByteArray encoded = SceneSnapshotCodec::encode(scene);
+    Preview3DScene out;
+    QString error;
+
+    QVERIFY(!SceneSnapshotCodec::decode(QByteArray(), out, &error));
+    QVERIFY(!SceneSnapshotCodec::decode(QByteArray("XXXX12345678"), out, &error));
+    QVERIFY(!SceneSnapshotCodec::decode(encoded.left(encoded.size() / 2), out, &error));
+    QVERIFY(!SceneSnapshotCodec::decode(encoded + QByteArray(4, '\0'), out, &error));
+
+    QByteArray badVersion = encoded;
+    badVersion[4] = 99;
+    QVERIFY(!SceneSnapshotCodec::decode(badVersion, out, &error));
+}
+
+void Preview3DCore_Test::liveStateRoundTrip()
+{
+    SceneLiveState live;
+    live.sequence = 12;
+    live.source = LiveSource::DesignLivePreview;
+    live.timeSeconds = 123.5;
+    FixtureLiveState f;
+    f.values = QByteArray::fromHex("00ff80");
+    f.sequence = 11;
+    f.timestampSeconds = 123.4;
+    f.source = LiveSource::DesignLivePreview;
+    live.fixtures[3] = f;
+
+    const QByteArray data = SceneSnapshotCodec::encodeLiveState(live);
+    SceneLiveState decoded;
+    QString error;
+    QVERIFY2(SceneSnapshotCodec::decodeLiveState(data, decoded, &error), qPrintable(error));
+    QCOMPARE(decoded.sequence, quint64(12));
+    QCOMPARE(decoded.source, LiveSource::DesignLivePreview);
+    QCOMPARE(decoded.timeSeconds, 123.5);
+    QCOMPARE(decoded.fixtures.size(), 1);
+    QCOMPARE(decoded.fixtures.value(3).values, QByteArray::fromHex("00ff80"));
+    QCOMPARE(decoded.fixtures.value(3).source, LiveSource::DesignLivePreview);
+
+    QVERIFY(!SceneSnapshotCodec::decodeLiveState(data.left(10), decoded, &error));
+    QVERIFY(!SceneSnapshotCodec::decodeLiveState(QByteArray("not-live"), decoded, &error));
+}
+
+QTEST_MAIN(Preview3DCore_Test)

@@ -58,6 +58,7 @@ find_package(PkgConfig REQUIRED)
 
 include(./variables.cmake)
 include(./coverage.cmake)
+include(./cmake/Preview3DFeatures.cmake)
 
 if((((QT_VERSION_MAJOR LESS 5)) AND (APPLE)))
     pkg_check_modules(PORTAUDIO_2 IMPORTED_TARGET portaudio-2.0)

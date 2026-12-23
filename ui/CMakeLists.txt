@@ -1,4 +1,10 @@
 project(ui)
 
+if(QLC_PREVIEW3D_CORE_ENABLED)
+    add_subdirectory(src/preview3d/core)
+endif()
 add_subdirectory(src)
+if(QLC_BUILD_VR)
+    add_subdirectory(vrhost)
+endif()
 add_subdirectory(test)

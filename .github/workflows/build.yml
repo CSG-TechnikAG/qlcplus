@@ -316,6 +316,43 @@ jobs:
           name: build-v5-AppImage
           path: ${{ env.APPIMAGE }}
 
+  build-linux-qt5:
+    runs-on: ubuntu-22.04
+    name: QLCplus Linux v4 Qt 5 build
+    env:
+      CC: gcc
+      CXX: g++
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          submodules: false
+
+      - name: Install packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            gdb pkg-config libasound2-dev libusb-1.0-0-dev libftdi1-dev \
+            shared-mime-info libudev-dev libmad0-dev libsndfile1-dev \
+            liblo-dev libfftw3-dev libgl1-mesa-dev libxml2-utils xvfb \
+            chrpath libfuse2 wget \
+            qtbase5-dev qt5-qmake qtdeclarative5-dev qtmultimedia5-dev \
+            libqt5websockets5-dev libqt5svg5-dev qttools5-dev \
+            qttools5-dev-tools libqt5opengl5-dev
+
+      - name: Configure for Qt 5
+        run: |
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DINSTALL_ROOT=$PWD/install_root
+
+      - name: Build for Qt 5
+        run: cmake --build build --parallel $(nproc)
+
+      - name: Run Preview3D core test on Qt 5
+        run: |
+          cd build
+          QT_QPA_PLATFORM=offscreen LD_LIBRARY_PATH=ui/src:engine/src \
+            ./ui/test/preview3dcore/preview3dcore_test
+
   build-windows:
     runs-on: windows-latest
     name: QLCplus Windows ${{matrix.task}}

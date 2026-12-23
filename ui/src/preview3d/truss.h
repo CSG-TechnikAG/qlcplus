@@ -24,33 +24,11 @@
 #include <QColor>
 #include <QString>
 
-/**
- * One line segment of a truss. Chords are drawn thicker than braces.
- */
-struct TrussSegment
-{
-    QVector3D a;
-    QVector3D b;
-    bool chord;
-};
+#include "scene/trussgeometry.h"
 
-/** An attachment point on a truss, in the piece's local coordinates. */
-struct TrussPort
-{
-    QVector3D localPos;
-    QVector3D localDir;   // outward unit direction
-};
-
-/** A full 3D rigid transform: rotation + translation. */
-struct TrussXform
-{
-    QQuaternion rot;
-    QVector3D t;
-
-    QVector3D apply(const QVector3D &p) const;
-    TrussXform compose(const TrussXform &other) const;   // this * other
-    TrussXform inverse() const;
-};
+using TrussSegment = preview3d::TrussSegmentData;
+using TrussPort = preview3d::TrussPortData;
+using TrussXform = preview3d::TrussXformData;
 
 /**
  * A truss piece, centred on its position and running along its local X axis
@@ -104,6 +82,9 @@ public:
 
     TrussXform xform() const;
     void setXform(const TrussXform &x);
+
+private:
+    static preview3d::TrussType coreType(Type t);
 };
 
 #endif // TRUSS_H
