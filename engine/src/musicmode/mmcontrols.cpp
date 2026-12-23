@@ -15,6 +15,8 @@
 #include <cmath>
 
 #include "mmdirector.h"
+#include "mmpaths.h"
+#include "mmstyles.h"
 
 namespace MusicMode
 {
@@ -102,7 +104,7 @@ void ShowDirector::updateControls(const MusicalState &s, int genre, double confi
     case SecBuild:      r = { 0.50, 0.45, lerp(0.50, 0.78, build), 0.70, 0.50, build < 0.6 ? 0.50 : 0.70, build < 0.6 ? 0.45 : 0.60 }; break;
     case SecDrop:       r = { 0.70, 0.65, 1.00, 0.90, 0.48, 0.72, 0.58 }; break;
     case SecChorus:     r = { 0.55, 0.60, 0.92, 0.80, 0.40, 0.58, 0.55 }; break;
-    case SecGroove:     r = { 0.50, 0.50, 0.70, 0.82, 0.50, 0.50, 0.50 }; break;
+    case SecGroove:     r = { 0.50, 0.50, 0.58, 0.82, 0.50, 0.50, 0.50 }; break;
     case SecBreakdown:  r = { 0.30, 0.35, 0.24, 0.30, 0.60, 0.20, 0.18 }; break;
     case SecBridge:     r = { 0.45, 0.55, 0.42, 0.50, 0.55, 0.40, 0.35 }; break;
     case SecSolo:       r = { 0.50, 0.55, 0.66, 0.65, 0.50, 0.50, 0.50 }; break;
@@ -120,12 +122,35 @@ void ShowDirector::updateControls(const MusicalState &s, int genre, double confi
         r.pulse *= 0.25;
     r.speed += mood + 0.15 * (g.moveSpeed - 1.0) - (s.halfTime ? 0.2 : 0.0)
             + (s.bpm > 155.0 ? -0.12 : (s.bpm < 85.0 ? 0.10 : 0.0));
-    r.leds += mood + 0.15 * (g.strobe - 0.5) - (calm ? 0.15 : 0.0);
+    // the LED bars get restless long before the lamps do
+    r.leds += (mood > 0.0 ? 0.25 : 1.0) * mood + 0.15 * (g.strobe - 0.5) - (calm ? 0.15 : 0.0);
+
+    // the light style of the song
+    const StyleTraits &style = styleTraits(styleOf(s));
+    r.patterns += style.patterns;
+    r.colours += style.colours;
+    r.pulse *= style.pulse;
+    r.darkness += style.darkness;
+    r.speed += style.speed;
+    r.leds += style.leds;
+    r.leds = qMin(r.leds, 0.70);    // more is the choice of the operator
+    // a drop that is not the last one keeps something back
+    if (reserved(s))
+    {
+        r.patterns -= 0.10;
+        r.leds *= lerp(0.6, 1.0, s.power);
+        r.darkness += 0.02;
+    }
 
     // the part of the song leads, how loud it is fills in the rest
-    const double part = s.planned ? 0.65 : 0.35;
+    if (s.strength >= 0.0 && isPeakSection(s.section) == false && s.section != SecBuild)
+        r.energy = lerp(r.energy, 0.10 + 0.50 * s.strength, 0.70);
+    if (isPeakSection(s.section) && s.planned && s.dropRole == DropFinal && s.song.powers.size() > 1)
+        r.energy = 1.08;
+    const double part = s.planned ? (s.strength >= 0.0 ? 0.75 : 0.65) : 0.35;
     const double energy = clamp01(part * r.energy + (1.0 - part) * s.energy
-                                  + 0.10 * (m_settings.energyBias + s.annotations.energyBias) + 0.5 * mood);
+                                  + 0.10 * (m_settings.energyBias + s.annotations.energyBias) + 0.5 * mood)
+            * (isPeakSection(s.section) ? lerp(1.0, s.power, s.power > 0.7 ? 0.5 : 1.0) : 1.0) * lerp(0.60, 1.0, smooth01((s.fullness - 0.50) / 0.38));
     const double k = 1.0 - std::exp(-qMax(0.0, s.dt) / 0.4);
     m_autoControls[CtlEnergy] = m_controlSection < 0 || s.sectionChanged || s.trackChanged
             ? energy : lerp(m_autoControls[CtlEnergy], energy, k);
@@ -303,11 +328,14 @@ void ShowDirector::applyColourVariance(const MusicalState &s)
 }
 
 /** Loud parts get the full power, calm ones much less of it. */
-void ShowDirector::applyContrast()
+void ShowDirector::applyContrast(const MusicalState &s)
 {
     ShowPlan &p = m_plan;
     const double e = showEnergy();
-    const double gain = qMin(1.0, lerp(0.35, 1.05, std::pow(e, 0.85)));
+    double gain = qMin(1.0, lerp(0.27, 1.06, std::pow(e, 1.05)));
+    // soft styles have no strobes and no darkness to set the final chorus apart
+    if (isPeakSection(s.section) && s.planned)
+        gain *= 1.0 - (0.12 + 0.88 * styleTraits(styleOf(s)).softness) * (1.0 - s.power);
     for (int r = 0; r < RoleCount; r++)
     {
         if (r != RoleStrobe && r != RoleBlinder && r != RoleAtmos)
@@ -363,10 +391,14 @@ void ShowDirector::applyRests(const MusicalState &s, const Rig &rig)
     case LookBuild: share = finale(s) >= 0.0 ? 0.0 : 0.7 * (1.0 - clamp01(1.3 * prog)); fadeBeats = 1.0; bars = 4; break;
     case LookSolo: share = 0.6; fadeBeats = 1.0; break;
     case LookGroove: case LookRetroDisco: share = 0.32; fadeBeats = 0.5; break;
-    case LookChorus: share = 0.25; fadeBeats = 0.25; break;
-    case LookDrop: share = 0.18; fadeBeats = 0.25; bars = 4; break;
+    case LookChorus: share = reserved(s) ? 0.30 : (s.dropRole == DropFinal && s.planned ? 0.05 : 0.25); fadeBeats = 0.25; break;
+    case LookDrop: share = reserved(s) ? (s.dropRole == DropFake ? 0.40 : 0.20) : (s.dropRole == DropFinal && s.planned ? 0.05 : 0.18); fadeBeats = 0.25; bars = 4; break;
     default: break;
     }
+    // the biggest verse of a song is no time to rest, the smallest one is
+    if (s.strength >= 0.0 && isPeakSection(s.section) == false && p.look != LookOutro && p.look != LookIntro)
+        share *= lerp(1.15, 0.35, smooth01((s.strength - 0.35) / 0.60));
+    fadeBeats *= 1.0 + 3.0 * styleTraits(styleOf(s)).softness;
     const double barsIn = groupBars(s, GroupLamps);
     bars = patternBars(bars);
     const int slot = int(barsIn / bars + 1e-6) + m_pickBump;
@@ -383,9 +415,25 @@ void ShowDirector::applyRests(const MusicalState &s, const Rig &rig)
                 && hashUnit(hashMix(h, quint32(s.phraseIndex + 77))) < 0.7 * dark)
             count = there.size() - 1;
         count = qMin(count, int(there.size()) - 1);
+        // beams that sweep through the crowd get dark whenever they stand: they never play alone
+        if (p.move.zone == ZoneCrowd && p.move.path != PathNone)
+            count = 0;
         const int first = int((h >> 5) % quint32(there.size()));
         for (int i = 0; i < count; i++)
             rests[there.at((first + slot + i) % there.size())] = true;
+        // the lamps play the melody: something else rests
+        if (rests[GroupLamps] && p.hook.depth > 0.0)
+        {
+            rests[GroupLamps] = false;
+            for (int g : there)
+            {
+                if (g != GroupLamps && rests[g] == false && count < int(there.size()) - 1)
+                {
+                    rests[g] = true;
+                    break;
+                }
+            }
+        }
     }
     const double step = fadeBeats <= 0.0 ? 1.0 : s.dt / qMax(0.02, fadeBeats * s.beatSec);
     for (int g = 0; g < LightGroupCount; g++)

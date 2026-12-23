@@ -31,6 +31,16 @@ enum StagePath
     PathSway,           //!< parallel beams swing from side to side
     PathCorners,        //!< the spots walk from corner to corner
     PathJump,           //!< half of the heads light a picture, the others move on in the dark
+    PathFan,            //!< a fan of beams opens and closes
+    PathSearch,         //!< every head wanders on its own, like searchlights
+    PathSpiral,         //!< the ring winds up to the centre and opens again
+    PathPoses,          //!< all heads walk from picture to picture and stay for a while
+    PathTwist,          //!< the line of beams turns like a propeller
+    PathPendulum,       //!< neighbours swing against each other
+    PathLift,           //!< the beams rise one after the other and sink together
+    PathScissor,        //!< even heads go up while odd ones go down
+    PathCircles,        //!< every head draws a small circle at its own place
+    PathDrift,          //!< a wide picture that hardly moves
     PathCount
 };
 QString pathName(int path);
@@ -38,7 +48,13 @@ QString pathName(int path);
 enum StageZone
 {
     ZoneStage = 0,      //!< spots on the stage floor
-    ZoneAudience        //!< beams above the heads of the audience
+    ZoneAudience,       //!< beams above the heads of the audience
+    ZoneSky,            //!< steep beams towards the ceiling
+    ZoneRoom,           //!< anywhere in the room above the heads: ceiling and back wall
+    ZoneSides,          //!< the walls left and right, crossing above the audience
+    ZoneSplit,          //!< even heads on the stage, odd ones over the audience
+    ZoneCrowd,          //!< moving beams through the crowd, for short moments
+    ZoneCount
 };
 
 struct PathPoint
@@ -48,6 +64,8 @@ struct PathPoint
     double b;           //!< -1 back / low .. 1 front / high
     double gate;        //!< 0 dark (the head is on its way) .. 1 lit
 };
+
+QString zoneName(int zone);
 
 /** True if the path goes from position to position instead of moving all the time. */
 bool isStepPath(int path);

@@ -222,7 +222,8 @@ void VCLiveMusicProperties::buildShowPage()
     m_paletteCombo->setToolTip(tr("Auto: every part of a song (verse, build, drop, ...) gets its own colours, all of them "
                                   "match the song. A fixed palette is used for the whole song."));
     form->addRow(tr("Colours"), m_paletteCombo);
-    m_harmonicCheck = new QCheckBox(tr("Choose the colours from the musical key"), conceptBox);
+    m_harmonicCheck = new QCheckBox(tr("Prefer colours that match the musical key"), conceptBox);
+    m_harmonicCheck->setToolTip(tr("The mood and the genre still decide which colours are possible"));
     form->addRow(QString(), m_harmonicCheck);
     m_varietyCheck = new QCheckBox(tr("A different show every time a song is played"), conceptBox);
     form->addRow(QString(), m_varietyCheck);
@@ -1001,7 +1002,8 @@ void VCLiveMusicProperties::fillFixtureTree()
                 roleText = QString("%1 · %2").arg(MusicMode::roleName(role), roleText);
         }
         else if (VCLiveMusicPreset::isShowFixture(fixture) == false)
-            roleText = tr("%1 (dimmer or no definition: only by hand)").arg(roleText);
+            roleText = fixture->type() == QLCFixtureDef::Dimmer ? tr("%1 · tick it if real bulbs are connected").arg(roleText)
+                                                                : tr("%1 (no definition: only by hand)").arg(roleText);
         fixtureItem->setText(KColumnRole, roleText);
 
         const QList<LiveMusic::ChannelInfo> infos = engine.channelInfos(fixture->id());

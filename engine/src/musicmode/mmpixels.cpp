@@ -19,6 +19,7 @@ QString pixelShowName(int show)
     static const char *names[] = { "NONE", "AURORA", "GRADIENT", "BREATH", "TWINKLE", "SWELL", "WEAVE", "WIPE", "CURTAIN",
                                    "COMET", "CROSSING", "SCANNER", "BLOCKS", "THEATRE", "RIPPLE", "METER", "STEMS", "STACK",
                                    "PISTON", "STEPS", "BURST", "METEORS", "WARP", "GLITCH", "DISSOLVE", "FIRE", "RAINBOW",
+                                   "NOTES", "CANDLES", "DUET", "TIDE",
                                    "RISE", "SWARM" };
     return show >= 0 && show < ShowCount ? QString::fromLatin1(names[show]) : QString();
 }
@@ -458,6 +459,61 @@ PixelLight pixelShow(const PixelCard &card, const PixelPlace &place, const Pixel
         out.level = 0.10 + 0.90 * heat * heat;
         out.colour = 2.0 * clamp01(1.25 * heat - 0.15);
         out.white = 0.6 * smooth01((heat - 0.88) / 0.12);
+        break;
+    }
+    case ShowNotes:
+    {
+        out.level = 0.10;
+        const double width = place.cells >= 48 ? 0.085 : 0.13;
+        QVector<PixelMusic::Note> notes = music.notes;
+        if (notes.isEmpty())
+        {
+            // no melody known: one note per beat
+            for (int k = 0; k < 3; k++)
+                notes << PixelMusic::Note{ frac(beat) + k, noise(seed, int(std::floor(beat)) - k), 1.0, 0.6 };
+        }
+        for (const PixelMusic::Note &note : notes)
+        {
+            const double ring = std::exp(-note.since / qMax(0.35, 1.1 * note.length));
+            if (ring < 0.03)
+                continue;
+            // wide rows show every note twice, mirrored
+            const double at = place.cells >= 48 ? 0.5 + 0.47 * note.place : 0.08 + 0.84 * note.place;
+            const double reach = width * (1.0 + 0.6 * (1.0 - ring));
+            double v = bump(x - at, reach);
+            if (place.cells >= 48)
+                v = qMax(v, bump(x - (1.0 - at), reach));
+            add(out, (0.10 + 0.90 * v) * (0.15 + 0.85 * ring * (0.6 + 0.4 * note.strength)), 2.0 * note.place, 0.5 * v * smooth01((ring - 0.7) / 0.3));
+        }
+        break;
+    }
+    case ShowCandles:
+    {
+        const double spots = qMax(3.0, place.cells / 9.0);
+        const double at = x * spots + 0.10 * run;      // they wander very slowly
+        const int k = int(std::floor(at));
+        const double local = qAbs(2.0 * frac(at) - 1.0);
+        const double flicker = 0.62 + 0.38 * flow(seed + quint32(k) * 13u, 2.2 * run + 5.0 * k, row);
+        out.level = 0.06 + 0.86 * flicker * (1.0 - smooth01((local - 0.25) / 0.65));
+        out.colour = (k % 3 == 0 ? 1.0 : 0.0) + 0.3 * (1.0 - flicker);
+        break;
+    }
+    case ShowDuet:
+    {
+        const bool left = x < 0.5;
+        const double v = 0.5 + (left ? 0.5 : -0.5) * std::sin(2.0 * M_PI * run);
+        const double inner = 1.0 - 2.0 * middle * (1.0 - v) * 0.5;
+        out.level = (0.10 + 0.90 * smooth01(v)) * clamp01(inner);
+        out.colour = left ? 0.0 : 1.0;
+        break;
+    }
+    case ShowTide:
+    {
+        const double high = 0.12 + 0.85 * clamp01(music.bass * 0.7 + 0.45 * kick);
+        const double edge = middle - (1.0 - 1.1 * high);
+        out.level = 0.08 + 0.92 * smooth01(edge / 0.16 + 0.5) * (0.55 + 0.45 * high);
+        out.colour = clamp01(1.0 - middle);
+        out.white = 0.35 * (1.0 - smooth01(qAbs(edge) / 0.06));
         break;
     }
     case ShowRainbow:

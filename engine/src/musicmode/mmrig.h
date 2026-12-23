@@ -221,6 +221,8 @@ struct RigFixture
     bool isPixel;
     bool isTungsten;
     bool isSmartBulb;
+    bool bulbs;             //!< real bulbs on dimmers: one head for every channel
+    int bulbIndex;          //!< of its first bulb
     bool noDimmerChannel;   //!< dimmed by scaling colour channels (8% floor)
     int panMax, tiltMax;
     double beamDeg;
@@ -279,6 +281,8 @@ public:
     bool onBothSides(int role) const;
     int count() const { return m_fixtures.size(); }
     int moverCount() const { return m_moverCount; }
+    /** Real bulbs on dimmers. */
+    int bulbCount() const { return m_bulbCount; }
     int lampCount() const { return m_lampCount; }
     /** Rows and matrices of LED bars, the largest first. */
     const QList<PixelField> &pixelFields() const { return m_fields; }
@@ -335,6 +339,7 @@ private:
     double m_extent;
     double m_stageWidth, m_stageDepth;
     int m_moverCount, m_lampCount;
+    int m_bulbCount = 0;
     QList<PixelField> m_fields;
     QStringList m_warnings;
 };

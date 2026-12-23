@@ -239,7 +239,11 @@ in the same object.
       { "startSec": 91.77, "endSec": 107.13, "id": "A", "variant": 1, "similarity": 0.88, "confidence": 0.86 }
     ],
     "drums": [], "bass": [], "vocals": [], "other": []
-  }
+  },
+  "hooks": [
+    { "layer": "other", "id": "h1", "startSec": 61.05, "endSec": 76.41, "prominence": 0.86, "confidence": 0.9,
+      "notes": [ { "sec": 61.05, "lengthSec": 0.21, "pitch": 69, "strength": 0.9 } ] }
+  ]
 }
 ```
 
@@ -271,6 +275,10 @@ Field notes:
   per stem. Spans with the same `id` get the same light; `variant` only
   changes the colours. All rules: `docs/music-mode/LIGHTSHOW-PACKAGE.md`,
   section 3.2.1.
+* `sections[].intensity` (0..1) and `sections[].role` (`FAKE`, `FIRST`,
+  `MAIN`, `FINAL`), `hooks[]`, `character.families`, `character.valencePct`,
+  `character.arousalPct` and `character.warmth` are optional as well: sections
+  3.2.2 to 3.2.4 of the same document. QLC++ estimates what is missing.
 * `character.genreFamily` uses the families of the concept: `HOUSE`, `TECHNO`,
   `TRANCE`, `EDM`, `BASS`, `DNB`, `HARD`, `HIPHOP`, `RNB_SOUL`, `POP`, `ROCK`,
   `METAL`, `LATIN_AFRO`, `PARTY`, `BALLAD`, `AMBIENT`, `ORCHESTRAL`,
@@ -376,7 +384,7 @@ messages; its decks fade out of the mix.
 | `ack` | `{ "id": "<your id>" }` |
 | `error` | `{ "id": "<your id, if the message had one>", "error": "<human readable reason, e.g. unknown message type: foo>" }` |
 | `analysis.request` | `{ "trackId": "…", "deck": 1, "wants": ["beatGrid", "phrases", "energy", "events"] }` – sent when a loaded track has no analysis and the source announced `analysis.onDemand` |
-| `show.state` | sent ~5 Hz to clients that subscribed with `{ "type": "subscribe", "events": ["show.state"] }`: `{ "tier": 2, "section": "DROP", "energyBand": 5, "look": "DROP_DRIVE", "palette": { "id": "UV_NIGHT", "colors": ["#3a00ff", …] }, "lightingMaster": 1, "bpm": 126.5, "pattern": "A", "controls": { "energy": { "value": 0.8, "auto": 0.8, "max": 1, "manual": false }, … } }` – lets DJ software display what the lights do. Only sent while a Live Music widget runs the Music Mode engine (otherwise `GET /api/music/v1/state` returns an empty `show`) |
+| `show.state` | sent ~5 Hz to clients that subscribed with `{ "type": "subscribe", "events": ["show.state"] }`: `{ "tier": 2, "section": "DROP", "energyBand": 5, "look": "DROP_DRIVE", "palette": { "id": "UV_NIGHT", "colors": ["#3a00ff", …] }, "lightingMaster": 1, "bpm": 126.5, "pattern": "A", "style": "CLUB", "power": 0.82, "controls": { "energy": { "value": 0.8, "auto": 0.8, "max": 1, "manual": false }, … } }` – lets DJ software display what the lights do. Only sent while a Live Music widget runs the Music Mode engine (otherwise `GET /api/music/v1/state` returns an empty `show`) |
 
 ---
 

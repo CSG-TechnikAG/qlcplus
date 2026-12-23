@@ -36,6 +36,7 @@ MusicalState::MusicalState()
     , energy(0), energyFast(0), energyTrend(0), energyBand(0), lowPresence(0)
     , brightness(0.5), density(0), vocalPresence(0), bassEnvelope(0)
     , melody(-1), riser(-1), downlifter(-1)
+    , power(1), dropRole(DropMain), strength(-1), fullness(1), hook(-1), hookSince(99), hookPlace(0), hookStrength(0), hookLength(0.25)
     , arousal(0.5), valence(0.5), aggressiveness(0.3), mode(-1), genre(GenreUniversal)
     , genreConfidence(0), metal(false), halfTime(false), rbBank(-1)
     , transitionState(TransNone), transitionProgress(-1), masterSwitched(false)
@@ -424,6 +425,7 @@ const MusicalState &StateBuilder::update(const SourceRegistry &registry, qint64 
     applyForced();
     computeEvents(decks, master, rhythm, live, liveNorm, events);
     computeCharacter(master);
+    computeSong();
 
     if (s.section != m_prevSection)
     {
@@ -1623,7 +1625,9 @@ void StateBuilder::computeCharacter(const DeckCalc *master)
     else if (c.genre >= 0)
     {
         genre = c.genre;
-        conf = qMax(0.5, c.genreConfidence);
+        // the shares of all families decide how clear the genre is: with 400
+        // styles in the model even a certain one only gets a third of the total
+        conf = qBound(0.5, qMax(c.genreConfidence, 0.35 + 0.8 * s.song.families[c.genre]), 0.95);
         metal = c.metal;
     }
     else
@@ -1655,11 +1659,62 @@ void StateBuilder::computeCharacter(const DeckCalc *master)
     }
     s.genreConfidence = conf;
     s.metal = metal;
-    s.halfTime = c.halfTime == 1 || (c.halfTime < 0 && s.genre == GenreBass);
+    // a ballad counted at 135 is felt at 67
+    s.halfTime = c.halfTime == 1 || (c.halfTime < 0 && (s.genre == GenreBass
+                 || (s.song.valid && s.song.style == StyleCalm && s.song.arousal < 0.4 && s.bpm > 110.0)));
     // feel tempo folding (4.2): > 150 BPM halved, < 80 BPM doubled
     s.feelBpm = s.bpm > 150.0 ? s.bpm / 2.0 : (s.bpm < 80.0 && s.hasClock ? s.bpm * 2.0 : s.bpm);
     if (s.halfTime && s.feelBpm > 100.0)
         s.feelBpm = s.feelBpm / 2.0;
+}
+
+/** The song as a whole: worked out once, looked up in every frame. */
+void StateBuilder::computeSong()
+{
+    MusicalState &s = m_state;
+    const TrackAnalysis &a = s.analysis;
+    const Character &c = a.character;
+    bool known = c.genre >= 0;
+    for (double v : c.families)
+        known = known || v > 0.0;
+    const int genre = s.annotations.genre >= 0 ? s.annotations.genre : (known ? -1 : s.genre);
+    const bool analysed = a.hasStructure() || known;
+    const QString key = QStringLiteral("%1|%2|%3|%4|%5|%6|%7").arg(s.trackId).arg(genre).arg(a.sections.size())
+            .arg(a.energy.values.size()).arg(a.hooks.size()).arg(analysed).arg(analysed ? 0 : int(s.bpm / 16.0));
+    if (key != m_songKey)
+    {
+        m_songKey = key;
+        s.song = analysed ? profileSong(a, genre) : profileGenre(s.genre, s.bpm);
+    }
+
+    s.power = s.planned ? s.song.powerAt(s.positionSec, &s.dropRole) : 1.0;
+    s.strength = s.planned ? s.song.strengthAt(s.positionSec) : -1.0;
+    if (s.planned == false)
+        s.dropRole = DropMain;
+    const double level = s.planned ? s.song.levelAt(s.positionSec) : 1.0;
+    s.fullness += (level - s.fullness) * (1.0 - std::exp(-s.dt / (level < s.fullness ? 0.5 : 0.15)));
+
+    // the note of the hook that sounds now
+    s.hook = -1;
+    s.hookSince = 99.0;
+    if (s.planned && s.playing)
+    {
+        for (int i = 0; i < s.song.hooks.size() && s.hook < 0; i++)
+            if (s.beat >= s.song.hooks.at(i).start && s.beat < s.song.hooks.at(i).end)
+                s.hook = i;
+        if (s.hook >= 0)
+        {
+            for (const HookSpan::Note &note : s.song.hooks.at(s.hook).notes)
+            {
+                if (note.beat > s.beat)
+                    break;
+                s.hookSince = s.beat - note.beat;
+                s.hookPlace = note.place;
+                s.hookStrength = note.strength;
+                s.hookLength = note.length;
+            }
+        }
+    }
 }
 
 } // namespace MusicMode

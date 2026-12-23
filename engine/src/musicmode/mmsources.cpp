@@ -491,11 +491,18 @@ void TrackAnalysis::finalizeSections()
     QList<SectionSpan> merged;
     for (const SectionSpan &s : sections)
     {
-        if (merged.isEmpty() == false && merged.last().type == s.type
+        // a second drop right after the first one stays a drop of its own
+        // and so does a part that is clearly bigger or smaller than its neighbour
+        const bool own = merged.isEmpty() == false
+                && ((s.role >= 0 && merged.last().role >= 0 && s.role != merged.last().role)
+                    || (s.intensity >= 0.0 && merged.last().intensity >= 0.0 && qAbs(s.intensity - merged.last().intensity) > 0.15));
+        if (merged.isEmpty() == false && merged.last().type == s.type && own == false
                 && qAbs(merged.last().end - s.start) < 0.75)
         {
             SectionSpan &m = merged.last();
             m.end = qMax(m.end, s.end);
+            m.intensity = qMax(m.intensity, s.intensity);
+            m.role = qMax(m.role, s.role);
             if (s.hasFill)
             {
                 m.hasFill = true;
@@ -822,11 +829,22 @@ TrackAnalysis SourceRegistry::parseAnalysis(const QJsonObject &o)
             s.label = str(p, "label");
         s.type = sectionFromLabel(s.label);
         s.confidence = num(p, "confidence", 0.85);
-        // explicit sections replace phrases at the same start
+        s.intensity = p.contains("intensity") ? clamp01(num(p, "intensity", 0.5)) : -1.0;
+        s.role = dropRoleFromName(str(p, "role"));
+        // explicit sections replace the phrases inside them: a phrase knows neither
+        // size nor role and would cut the section in two
         for (int i = a.sections.size() - 1; i >= 0; i--)
         {
-            if (qAbs(a.sections.at(i).start - s.start) < 0.25)
-                a.sections.removeAt(i);
+            const SectionSpan &old = a.sections.at(i);
+            const bool inside = s.end > s.start && old.start > s.start - 0.25 && old.start < s.end - 0.25;
+            if (inside == false && qAbs(old.start - s.start) >= 0.25)
+                continue;
+            if (old.hasFill && s.hasFill == false && qAbs(old.end - s.end) < 0.5)
+            {
+                s.hasFill = true;
+                s.fillStart = old.fillStart;
+            }
+            a.sections.removeAt(i);
         }
         a.sections.append(s);
     }
@@ -853,6 +871,32 @@ TrackAnalysis SourceRegistry::parseAnalysis(const QJsonObject &o)
         {
             return x.start < y.start;
         });
+    }
+
+    for (const QJsonValue &v : o.value("hooks").toArray())
+    {
+        const QJsonObject h = v.toObject();
+        HookInfo hook;
+        hook.start = num2(h, "startSec", "start", 0.0);
+        hook.end = num2(h, "endSec", "end", 0.0);
+        hook.vocals = str(h, "layer").toLower() == "vocals";
+        hook.prominence = clamp01(num(h, "prominence", 0.7));
+        for (const QJsonValue &nv : h.value("notes").toArray())
+        {
+            const QJsonObject n = nv.toObject();
+            HookInfo::Note note;
+            note.sec = num2(n, "sec", "time", 0.0);
+            note.length = qBound(0.02, num(n, "lengthSec", 0.2), 20.0);
+            note.pitch = num(n, "pitch", -1.0);
+            note.strength = clamp01(num(n, "strength", 1.0));
+            hook.notes.append(note);
+        }
+        std::sort(hook.notes.begin(), hook.notes.end(), [](const HookInfo::Note &x, const HookInfo::Note &y)
+        {
+            return x.sec < y.sec;
+        });
+        if (num(h, "confidence", 0.8) >= 0.4 && hook.end > hook.start && hook.notes.isEmpty() == false)
+            a.hooks.append(hook);
     }
 
     for (const QJsonValue &v : o.value("cues").toArray())
@@ -944,7 +988,17 @@ TrackAnalysis SourceRegistry::parseAnalysis(const QJsonObject &o)
         a.character.valence = num(ch, "valence", -1.0);
         a.character.aggressiveness = num(ch, "aggressiveness", -1.0);
         a.character.danceability = num(ch, "danceability", -1.0);
-        if (ch.contains("halfTime"))
+        a.character.valencePct = num(ch, "valencePct", -1.0);
+        a.character.arousalPct = num(ch, "arousalPct", -1.0);
+        a.character.warmth = num(ch, "warmth", -1.0);
+        const QJsonObject families = ch.value("families").toObject();
+        for (QJsonObject::const_iterator it = families.constBegin(); it != families.constEnd(); ++it)
+        {
+            const int g = genreFromText(it.key());
+            if (g >= 0)
+                a.character.families[g] += clamp01(it.value().toDouble());
+        }
+        if (ch.contains("halfTime") && ch.value("halfTime").isNull() == false)
             a.character.halfTime = flag(ch, "halfTime", false) ? 1 : 0;
         bool metal = false;
         const QString fam = str(ch, "genreFamily");
@@ -959,6 +1013,7 @@ TrackAnalysis SourceRegistry::parseAnalysis(const QJsonObject &o)
             const QString name = v.isObject() ? str(v.toObject(), "name") : v.toString();
             const double conf = v.isObject() ? num(v.toObject(), "confidence", 0.6) : 0.6;
             a.character.genres << name;
+            a.character.genreShares << conf;
             if (a.character.genre < 0)
             {
                 const int gg = genreFromText(name, &metal);
@@ -1448,7 +1503,16 @@ void SourceRegistry::rebuildMerged(const QString &trackId)
             ch.genreConfidence = a.character.genreConfidence;
             ch.metal = a.character.metal;
         }
-        if (ch.genres.isEmpty()) ch.genres = a.character.genres;
+        if (ch.genres.isEmpty())
+        {
+            ch.genres = a.character.genres;
+            ch.genreShares = a.character.genreShares;
+            std::copy(a.character.families, a.character.families + GenreCount, ch.families);
+        }
+        if (ch.valencePct < 0) ch.valencePct = a.character.valencePct;
+        if (ch.arousalPct < 0) ch.arousalPct = a.character.arousalPct;
+        if (ch.warmth < 0) ch.warmth = a.character.warmth;
+        if (m.hooks.isEmpty()) m.hooks = a.hooks;
         if (ch.moods.isEmpty()) ch.moods = a.character.moods;
         // events: union, de-duplicated per type within 50 ms
         for (const TimedEvent &e : a.events)

@@ -96,6 +96,32 @@ const QList<Palette> &paletteLibrary()
         lib << rb;
         lib << mk("MIDNIGHT_ROSE", C(345, .8), C(260, .7), C(220, .7), C::white(3200), .35, .30,
                   { GenreBallad, GenreRnbSoul, GenreHipHop });
+
+        // warm and deep ones
+        lib << mk("EMBER", C(8, 1), C(24, 1), C(352, 1), C::white(2700), .45, .55, { GenreHouse, GenreRock, GenreHipHop });
+        lib << mk("CANDLELIGHT", C::white(2400), C(28, .75), C(16, .9), C::white(2700), .65, .15, { GenreBallad, GenreAmbient });
+        lib << mk("WHISKEY", C(32, .9), C(14, 1), C(345, .8), C::white(3000), .55, .40, { GenreHipHop, GenreRock, GenreRnbSoul });
+        lib << mk("WINE", C(352, 1), C(28, .9), C(318, .8), C::white(3000), .35, .35, { GenreRnbSoul, GenreBallad });
+        lib << mk("VELVET", C(285, .95), C(345, .9), C(30, .85), C::white(3200), .45, .50, { GenreHouse, GenreRnbSoul });
+        lib << mk("COPPER_TEAL", C(22, .95), C(180, .9), C(36, .8), C::white(3200), .60, .55, { GenreHouse, GenrePop, GenreRock });
+        lib << mk("AMBER_SKY", C(36, .95), C(212, .85), C(18, .9), C::white(3200), .70, .50, { GenreRock, GenrePop, GenreTrance });
+        lib << mk("TUNGSTEN_BLUE", C::white(3000), C(222, 1), C(36, .8), C::white(3200), .50, .45, { GenreRock, GenreBallad });
+        lib << mk("ROCK_STAGE", C(2, 1), C(38, .95), C(222, 1), C::white(3200), .50, .80, { GenreRock });
+        lib << mk("CONCERT_WHITE", C::white(3200), C(4, 1), C(215, .9), C::white(5600), .50, .70, { GenreRock });
+        lib << mk("DESERT", C(26, .9), C(48, .8), C(340, .7), C::white(3000), .70, .40, { GenreLatinAfro, GenreBallad });
+        lib << mk("TERRACOTTA", C(14, .85), C(42, .75), C(165, .6), C::white(3000), .65, .45, { GenreLatinAfro, GenreHipHop });
+        lib << mk("INDIGO_GOLD", C(240, 1), C(42, .95), C(270, .9), C::white(3000), .50, .50, { GenreHipHop, GenreHouse, GenrePop });
+        lib << mk("MOONLIGHT", C(215, .55), C(235, .9), C::white(4000), C::white(4000), .35, .20, { GenreBallad, GenreAmbient });
+        lib << mk("EMERALD_NIGHT", C(150, 1), C(48, .9), C(200, .9), C::white(3200), .50, .50, { GenreHipHop, GenreHouse });
+        lib << mk("BLOOD_MOON", C(0, 1), C(240, 1), C(14, 1), C::white(2700), .20, .65, { GenreTechno, GenreRock, GenreHipHop });
+        lib << mk("LAVENDER", C(262, .6), C(330, .55), C(215, .6), C::white(4000), .55, .25, { GenrePop, GenreBallad, GenreTrance });
+        lib << mk("HONEY", C(44, .85), C(28, .9), C(10, .85), C::white(2700), .80, .50, { GenreHouse, GenrePop });
+        lib << mk("STEEL", C(205, .35), C::white(6500), C(225, .9), C::white(6500), .30, .65, { GenreTechno });
+        lib << mk("CRIMSON_BLUE", C(355, 1), C(215, 1), C(290, 1), C::white(5600), .35, .80, { GenreTechno, GenreTrance, GenreEdm });
+        lib << mk("AURORA", C(155, .9), C(190, .9), C(275, .8), C::white(5000), .55, .55, { GenreTrance, GenrePop });
+        lib << mk("PEACH", C(20, .65), C(345, .6), C(40, .6), C::white(3000), .85, .45, { GenrePop, GenreHouse });
+        lib << mk("MIDNIGHT_TEAL", C(188, 1), C(228, 1), C(32, .85), C::white(3200), .35, .45, { GenreHouse, GenreTrance, GenreHipHop });
+        lib << mk("DISCO_GOLD", C(45, 1), C(325, .95), C(22, 1), C::white(3200), .85, .70, { GenreHouse, GenreParty });
     }
     return lib;
 }
@@ -118,22 +144,11 @@ Palette paletteById(const QString &id)
     return i >= 0 ? paletteLibrary().at(i) : Palette();
 }
 
-Palette harmonicPalette(const QString &camelot, double valence, double arousal)
+double keyHue(const QString &camelot)
 {
-    Palette p;
-    p.id = QStringLiteral("HARMONIC");
     bool ok = false;
     const int n = camelot.left(camelot.size() - 1).toInt(&ok);
-    const bool minor = camelot.endsWith('A');
-    const double h1 = ok ? (n - 1) * 30.0 : 210.0;
-    const double sat = qBound(0.5, 0.75 + 0.25 * arousal - (minor ? 0.1 : 0.0), 1.0);
-    p.p1 = LightColor(h1, sat);
-    p.p2 = LightColor(h1 + 150.0, sat);
-    p.p3 = LightColor(h1 + 60.0, sat * 0.9);
-    p.acc = LightColor::white(minor ? 4000 : 6500);
-    p.valence = valence;
-    p.arousal = arousal;
-    return p;
+    return ok ? wrapHue((n - 1) * 30.0) : -1.0;
 }
 
 QStringList bankPaletteHint(int bank)
@@ -151,36 +166,73 @@ QStringList bankPaletteHint(int bank)
     }
 }
 
-int choosePalette(double valence, double arousal, int genre, double genreConfidence,
-                  const QStringList &recent, quint32 seed, int rbBank)
+QStringList stylePalettes(int style)
+{
+    switch (style)
+    {
+    case StyleClub: return { "SUNSET", "DISCO_GOLD", "COPPER_TEAL", "VELVET", "UV_NIGHT", "EMBER", "INDIGO_GOLD", "HONEY",
+                             "TROPICAL", "MIDNIGHT_TEAL", "CANDY", "PEACH", "AMBER_SKY", "EMERALD_NIGHT" };
+    case StyleDark: return { "RED_MONO", "PURE_WHITE", "STEEL", "BLOOD_MOON", "ICE_BLUE", "CRIMSON_BLUE", "UV_NIGHT",
+                             "MIDNIGHT_TEAL", "EMBER" };
+    case StyleMelodic: return { "ICE_BLUE", "DEEP_OCEAN", "AURORA", "AMBER_SKY", "VELVET", "MIDNIGHT_TEAL", "CRIMSON_BLUE",
+                                "INDIGO_GOLD", "LAVENDER", "SUNSET" };
+    case StyleFestival: return { "NEON_CLASH", "ACID", "INFERNO", "CRIMSON_BLUE", "CANDY", "AURORA", "BLOOD_MOON", "ICE_BLUE",
+                                 "SUNSET" };
+    case StyleConcert: return { "ROCK_STAGE", "TUNGSTEN_BLUE", "AMBER_SKY", "WHISKEY", "CONCERT_WHITE", "INFERNO", "COPPER_TEAL",
+                                "EMBER", "GOLDEN_HOUR", "INDIGO_GOLD", "WINE" };
+    case StyleUrban: return { "ROYAL", "WINE", "VELVET", "WHISKEY", "INDIGO_GOLD", "EMERALD_NIGHT", "MIDNIGHT_TEAL", "EMBER",
+                              "MIDNIGHT_ROSE", "BLOOD_MOON", "TERRACOTTA" };
+    case StyleCalm: return { "CANDLELIGHT", "GOLDEN_HOUR", "MOONLIGHT", "WINE", "MIDNIGHT_ROSE", "LAVENDER", "WHISKEY",
+                             "TUNGSTEN_BLUE", "DESERT", "DEEP_OCEAN" };
+    case StylePop:
+    default: return { "CANDY", "SUNSET", "PEACH", "AMBER_SKY", "TROPICAL", "COPPER_TEAL", "LAVENDER", "HONEY", "VELVET",
+                      "INDIGO_GOLD", "AURORA", "TERRACOTTA" };
+    }
+}
+
+double paletteWarmth(const Palette &p)
+{
+    double sum = 0.0;
+    const LightColor colours[] = { p.p1, p.p2, p.p3 };
+    const double weights[] = { 0.45, 0.35, 0.20 };
+    for (int i = 0; i < 3; i++)
+    {
+        const LightColor &c = colours[i];
+        sum += weights[i] * (c.isWhite() ? clamp01((6000.0 - c.cct) / 3000.0) : clamp01(1.15 - qAbs(hueDelta(c.hue, 22.0)) / 110.0));
+    }
+    return sum;
+}
+
+int choosePalette(double valence, double arousal, double warmth, int style, int second, double secondShare,
+                  const QStringList &recent, quint32 seed, int rbBank, double keyHue)
 {
     const QList<Palette> &lib = paletteLibrary();
-    const QStringList preferred = genrePalettes(genre);
+    const QStringList first = stylePalettes(style), other = stylePalettes(second);
     const QStringList bank = bankPaletteHint(rbBank);
 
+    // red is a cold colour in a dark club
+    const bool cold = style == StyleDark || style == StyleFestival;
     QVector<double> score(lib.size());
     for (int i = 0; i < lib.size(); i++)
     {
         const Palette &p = lib.at(i);
-        const double dv = p.valence - valence;
-        const double da = p.arousal - arousal;
-        const double dist = std::sqrt(dv * dv + da * da) / 1.4142;
-        double affinity = 0.0;
-        if (p.genres.contains(genre))
-            affinity = 0.6;
-        const int pref = preferred.indexOf(p.id);
-        if (pref >= 0)
-            affinity = qMax(affinity, 1.0 - pref * 0.15);
-        affinity *= qMax(0.3, genreConfidence);
-        double variety = 0.0;
+        const double dv = p.valence - valence, da = p.arousal - arousal, dw = paletteWarmth(p) - warmth;
+        double affinity = first.contains(p.id) ? 1.0 : 0.0;
+        if (affinity <= 0.0 && other.contains(p.id))
+            affinity = qMin(0.7, 0.2 + secondShare);
         const int r = recent.indexOf(p.id);
-        if (r >= 0 && r < 2)
-            variety = 1.0;
-        double s = 0.6 * dist + 0.3 * (1.0 - affinity) + 0.1 * variety;
+        double s = 0.35 * std::sqrt(0.5 * (dv * dv + da * da)) + (cold ? 0.05 : 0.28) * qAbs(dw) + 0.50 * (1.0 - affinity)
+                + (r >= 0 ? 0.30 - 0.03 * r : 0.0);
+        if (keyHue >= 0.0)
+        {
+            // the key picks among the colours that suit the song
+            auto far = [keyHue](const LightColor &c) { return c.isWhite() ? 90.0 : qAbs(hueDelta(c.hue, keyHue)); };
+            s += 0.45 * qMin(far(p.p1), 15.0 + far(p.p2)) / 180.0;
+        }
         if (bank.contains(p.id))
-            s -= 0.25; // strong user hint
-        // deterministic tie-break per track
-        s += hashUnit(hashMix(seed, quint32(i))) * 0.02;
+            s -= 0.45; // strong user hint
+        // songs of the same kind do not all get the same colours; the same song always does
+        s += hashUnit(hashMix(seed, quint32(i) + 311u)) * 0.24;
         score[i] = s;
     }
     int best = 0;
@@ -188,20 +240,6 @@ int choosePalette(double valence, double arousal, int genre, double genreConfide
     {
         if (score.at(i) < score.at(best))
             best = i;
-    }
-    // hard exclusion of a recently used palette when an alternative is close
-    if (recent.mid(0, 2).contains(lib.at(best).id))
-    {
-        int alt = -1;
-        for (int i = 0; i < lib.size(); i++)
-        {
-            if (recent.mid(0, 2).contains(lib.at(i).id))
-                continue;
-            if (alt < 0 || score.at(i) < score.at(alt))
-                alt = i;
-        }
-        if (alt >= 0 && score.at(alt) - score.at(best) <= 0.15)
-            best = alt;
     }
     return best;
 }
@@ -225,10 +263,9 @@ static double leadDistance(const LightColor &a, const LightColor &b)
 
 /** A palette of the library that shares a colour with the song, but looks
  *  different at first sight. `peak`: the second colour leads (drop, chorus). */
-static Palette relatedPalette(const Palette &song, double valence, double arousal, int genre, double confidence,
+static Palette relatedPalette(const Palette &song, double valence, double arousal, double warmth, const QStringList &preferred,
                               quint32 seed, bool peak, QStringList &used)
 {
-    const QStringList preferred = genrePalettes(genre);
     Palette best = song;
     double bestScore = 1e9;
     for (const Palette &p : paletteLibrary())
@@ -237,15 +274,12 @@ static Palette relatedPalette(const Palette &song, double valence, double arousa
         if (used.contains(p.id) || p.rainbow || p.id == "PURE_WHITE")
             continue;
         const double dv = p.valence - clamp01(valence), da = p.arousal - clamp01(arousal);
-        const int pref = preferred.indexOf(p.id);
-        double affinity = p.genres.contains(genre) ? 0.6 : 0.0;
-        if (pref >= 0)
-            affinity = qMax(affinity, 1.0 - pref * 0.15);
-        affinity *= qMax(0.3, confidence);
+        const double affinity = preferred.contains(p.id) ? 1.0 : 0.0;
+        const double dw = paletteWarmth(p) - warmth;
         const double kin = clamp01(hueKinship(p, song) / 60.0);
         const double same = 1.0 - clamp01(leadDistance(peak ? p.p2 : p.p1, song.p1) / 60.0);
-        const double score = 0.45 * std::sqrt(dv * dv + da * da) / 1.4142 + 0.25 * (1.0 - affinity) + 0.35 * kin
-                + 0.30 * same + 0.03 * hashUnit(hashMix(seed, hashString(p.id)));
+        const double score = 0.30 * std::sqrt(dv * dv + da * da) / 1.4142 + 0.20 * qAbs(dw) + 0.45 * (1.0 - affinity) + 0.30 * kin
+                + 0.30 * same + 0.20 * hashUnit(hashMix(seed, hashString(p.id)));
         if (score < bestScore)
         {
             bestScore = score;
@@ -259,45 +293,26 @@ static Palette relatedPalette(const Palette &song, double valence, double arousa
     return best;
 }
 
-QVector<Palette> sectionPalettes(const Palette &song, double valence, double arousal, int genre,
-                                 double genreConfidence, quint32 seed)
+QVector<Palette> sectionPalettes(const Palette &song, double valence, double arousal, double warmth, int style,
+                                 quint32 seed)
 {
+    const QStringList genre = stylePalettes(style);
+    // the quiet parts are a little warmer, the peaks a little colder
+    const double cosy = clamp01(warmth + 0.15);
     QVector<Palette> out(SecCount, song);
     Palette intro = song, calm = song, chorus = song, drop = song, bridge = song;
-    if (song.id == "HARMONIC")
+    QStringList used;
+    used << song.id;
+    if (song.rainbow == false)
     {
-        // around the colour of the key: the neighbour that is closer to blue
-        // for the quiet parts, the opposite side of the circle for the peaks
-        const double h = song.p1.hue, sat = song.p1.sat;
-        const double side = qAbs(hueDelta(h - 60.0, 235.0)) <= qAbs(hueDelta(h + 60.0, 235.0)) ? -1.0 : 1.0;
-        intro.p2 = LightColor(h + side * 60.0, sat * 0.95);
-        intro.p3 = LightColor(h + side * 30.0, sat * 0.9);
-        calm.p1 = LightColor(h + side * 60.0, sat * 0.9);
-        calm.p2 = LightColor(h, sat * 0.9);
-        calm.p3 = LightColor(h + side * 100.0, sat * 0.85);
-        chorus.p3 = LightColor(h + 210.0, sat);
-        drop.p2 = LightColor(h + 180.0, qMax(0.95, sat));
-        drop.p1 = LightColor(h + 240.0, qMax(0.95, sat));
-        drop.p3 = LightColor(h, sat);
-        bridge.p3 = LightColor(h - 90.0, sat);
-        bridge.p1 = LightColor(h - 120.0, sat * 0.9);
-        bridge.p2 = LightColor(h, sat);
+        drop = relatedPalette(song, valence, arousal + 0.25, warmth, genre, seed, true, used);
+        chorus = relatedPalette(song, valence + 0.1, arousal + 0.1, warmth, genre, seed, true, used);
     }
-    else
-    {
-        QStringList used;
-        used << song.id;
-        if (song.rainbow == false)
-        {
-            drop = relatedPalette(song, valence, arousal + 0.25, genre, genreConfidence, seed, true, used);
-            chorus = relatedPalette(song, valence + 0.1, arousal + 0.1, genre, genreConfidence, seed, true, used);
-        }
-        calm = relatedPalette(song, valence, qMax(0.2, arousal - 0.35), genre, genreConfidence, seed, false, used);
-        bridge = relatedPalette(song, valence - 0.1, arousal - 0.1, genre, genreConfidence, seed, false, used);
-        qSwap(bridge.p1, bridge.p3);    // the third colour leads a bridge
-        if (song.rainbow == false)
-            intro.p3 = calm.p1;
-    }
+    calm = relatedPalette(song, valence, qMax(0.2, arousal - 0.35), cosy, genre, seed, false, used);
+    bridge = relatedPalette(song, valence - 0.1, arousal - 0.1, cosy, genre, seed, false, used);
+    qSwap(bridge.p1, bridge.p3);    // the third colour leads a bridge
+    if (song.rainbow == false)
+        intro.p3 = calm.p1;
     out[SecIntro] = out[SecOutro] = intro;
     out[SecBreakdown] = calm;
     out[SecChorus] = chorus;
@@ -365,29 +380,6 @@ GenreProfile blendedGenreProfile(int genre, double confidence, bool metal)
     g.haze = lerp(u.haze, f.haze, c);
     g.warm = lerp(u.warm, f.warm, c);
     return g;
-}
-
-QStringList genrePalettes(int genre)
-{
-    switch (genre)
-    {
-    case GenreHouse: return { "SUNSET", "UV_NIGHT", "CANDY", "GOLDEN_HOUR", "RAINBOW_PARTY" };
-    case GenreTechno: return { "RED_MONO", "PURE_WHITE", "ICE_BLUE", "UV_NIGHT" };
-    case GenreTrance: return { "ICE_BLUE", "DEEP_OCEAN", "SUNSET", "MIDNIGHT_ROSE" };
-    case GenreEdm: return { "NEON_CLASH", "ACID", "CANDY", "INFERNO" };
-    case GenreBass: return { "ACID", "INFERNO", "NEON_CLASH", "UV_NIGHT" };
-    case GenreDnb: return { "ACID", "ICE_BLUE", "INFERNO", "NEON_CLASH" };
-    case GenreHard: return { "INFERNO", "RED_MONO", "NEON_CLASH" };
-    case GenreHipHop: return { "ROYAL", "GOLDEN_HOUR", "UV_NIGHT", "INFERNO", "MIDNIGHT_ROSE" };
-    case GenreRnbSoul: return { "GOLDEN_HOUR", "ROYAL", "MIDNIGHT_ROSE", "SUNSET" };
-    case GenrePop: return { "CANDY", "SUNSET", "NEON_CLASH", "TROPICAL" };
-    case GenreRock: return { "INFERNO", "PURE_WHITE", "ICE_BLUE", "GOLDEN_HOUR" };
-    case GenreLatinAfro: return { "TROPICAL", "SUNSET", "FOREST", "CANDY" };
-    case GenreParty: return { "RAINBOW_PARTY", "CANDY", "SUNSET", "GOLDEN_HOUR" };
-    case GenreBallad: return { "GOLDEN_HOUR", "MIDNIGHT_ROSE", "DEEP_OCEAN", "SUNSET" };
-    case GenreAmbient: return { "DEEP_OCEAN", "FOREST", "GOLDEN_HOUR", "ICE_BLUE" };
-    default: return QStringList();
-    }
 }
 
 VenueProfile::VenueProfile()

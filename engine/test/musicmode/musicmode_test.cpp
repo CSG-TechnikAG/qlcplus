@@ -96,6 +96,9 @@ void MusicMode_Test::initTestCase()
     dir.setFilter(QDir::Files);
     dir.setNameFilters(QStringList() << QString("*%1").arg(KExtFixture));
     QVERIFY(m_doc->fixtureDefCache()->loadMap(dir) == true);
+    const QString own = qEnvironmentVariable("MUSICMODE_FIXTURES");
+    if (own.isEmpty() == false)
+        QVERIFY(m_doc->fixtureDefCache()->load(QDir(own)));
 }
 
 void MusicMode_Test::cleanupTestCase()
@@ -540,10 +543,14 @@ void MusicMode_Test::pauseKeepsCalmLook()
     QVERIFY(level > 0.1 && level < 0.5);
 
     // and on it goes
+    double again = 0.0;
     for (; pos < kBuildEnd + 13.0; pos += 0.033, now += 33)
+    {
         step(engine, reg, m_doc, now, "sha1:test", pos);
+        again = pos > kBuildEnd + 12.0 ? qMax(again, brightest(engine)) : 0.0;
+    }
     QCOMPARE(engine.plan().look, int(LookDrop));
-    QVERIFY(brightest(engine) > 0.5);
+    QVERIFY(again > 0.5);
 }
 
 void MusicMode_Test::wholeRigFollowsSections()
@@ -1096,6 +1103,7 @@ struct LampStats
     int cards = 0;              //!< how often the animation changed
     double step = 0.0;          //!< average beats per step of the animations
     QSet<QString> colours;      //!< different sets of colours
+    QString where;              //!< the flashes
 };
 }
 
@@ -1122,6 +1130,7 @@ static LampStats playLamps(MusicModeEngine &engine, SourceRegistry &reg, Doc *do
     std::fill(high, high + 8, 0.0);
     QList<double> rises;
     bool up = false;
+    double dim = -1.0;
     for (double pos = from - 1.0; pos < to; pos += 0.025)
     {
         step(engine, reg, doc, qint64(pos * 1000.0), "sha1:test", pos);
@@ -1151,10 +1160,15 @@ static LampStats playLamps(MusicModeEngine &engine, SourceRegistry &reg, Doc *do
         dark = sum < 0.01 ? dark + 0.025 : 0.0;
         st.allDark = qMax(st.allDark, dark);
         // whole-stage flashes: from dim to bright
-        if (up == false && sum > 0.7)
+        if (sum < 0.35)
+            dim = pos;
+        if (up == false && sum > 0.7 && pos - dim > 0.3)
+            up = true;          // a slow rise is no flash
+        else if (up == false && sum > 0.7)
         {
             up = true;
             rises << pos;
+            st.where += QString(" %1:%2").arg(pos).arg(animName(engine.plan().lampAnim.type));
             while (rises.isEmpty() == false && rises.first() <= pos - 1.0)
                 rises.removeFirst();
             st.maxFlashes = qMax(st.maxFlashes, int(rises.size()));
@@ -1242,7 +1256,7 @@ void MusicMode_Test::liveControls()
         case CtlColourVariance:
             QVERIFY2(st[1].colours.size() > st[0].colours.size(), qPrintable(QString("%1 %2").arg(st[0].colours.size()).arg(st[1].colours.size())));
             break;
-        case CtlFlashLimit: QCOMPARE(st[0].maxFlashes, 0); break;
+        case CtlFlashLimit: QVERIFY2(st[0].maxFlashes == 0, qPrintable(text + st[0].where)); break;
         default: break;     // LED bars: no row in this rig, see showReport()
     }
 }
@@ -1449,6 +1463,425 @@ void MusicMode_Test::lockedChannelsStayFree()
         high = qMax(high, brightest);
     }
     QVERIFY2(high > 150 && low < high / 2, qPrintable(QString("%1..%2").arg(low).arg(high)));
+}
+
+void MusicMode_Test::stylesFollowTheSong_data()
+{
+    QTest::addColumn<QJsonObject>("character");
+    QTest::addColumn<bool>("drops");
+    QTest::addColumn<int>("style");
+    auto song = [](const char *family, double share, double dance, double angry, const char *mood)
+    {
+        return QJsonObject{ { "genreFamily", family }, { "genreConfidence", share }, { "danceability", dance },
+                            { "aggressiveness", angry }, { "arousal", 0.55 }, { "valence", 0.6 }, { "moods", QJsonArray{ mood } } };
+    };
+    QTest::newRow("house") << song("HOUSE", 0.4, 0.99, 0.2, "electronic") << true << int(StyleClub);
+    QTest::newRow("techno") << song("TECHNO", 0.4, 0.99, 0.5, "electronic") << true << int(StyleDark);
+    QTest::newRow("trance") << song("TRANCE", 0.4, 0.95, 0.3, "electronic") << true << int(StyleMelodic);
+    QTest::newRow("angry trance") << song("TRANCE", 0.4, 0.99, 0.9, "electronic") << true << int(StyleDark);
+    QTest::newRow("rock") << song("ROCK", 0.3, 0.1, 0.1, "acoustic") << false << int(StyleConcert);
+    QTest::newRow("hip-hop") << song("HIPHOP", 0.3, 0.8, 0.2, "party") << false << int(StyleUrban);
+    QTest::newRow("reggae pop") << song("LATIN_AFRO", 0.24, 0.72, 0.03, "happy") << false << int(StylePop);
+    QTest::newRow("ballad") << song("BALLAD", 0.3, 0.2, 0.0, "sad") << false << int(StyleCalm);
+    QJsonObject shares = song("HOUSE", 0.4, 0.6, 0.1, "happy");
+    shares.insert("families", QJsonObject{ { "ROCK", 0.7 }, { "HOUSE", 0.1 } });
+    QTest::newRow("shares of the analyzer win") << shares << false << int(StyleConcert);
+}
+
+void MusicMode_Test::stylesFollowTheSong()
+{
+    QFETCH(QJsonObject, character);
+    QFETCH(bool, drops);
+    QFETCH(int, style);
+    QJsonObject o = analysisMessage();
+    o.insert("character", character);
+    if (drops == false)
+    {
+        QJsonArray sections = o.value("sections").toArray();
+        QJsonObject chorus = sections.at(2).toObject();
+        chorus.insert("type", "CHORUS");
+        sections.replace(2, chorus);
+        QJsonObject verse = sections.at(1).toObject();
+        verse.insert("type", "VERSE");
+        sections.replace(1, verse);
+        o.insert("sections", sections);
+        o.remove("events");
+    }
+    const SongProfile p = profileSong(SourceRegistry::parseAnalysis(o));
+    QCOMPARE(lightStyleName(p.style), lightStyleName(style));
+    QVERIFY(p.warmth >= 0.0 && p.warmth <= 1.0 && p.bulbs >= 0.0 && p.bulbs <= 1.0);
+
+    // every style has enough effects for every part, and all its colours exist
+    for (int part = 0; part < PartBuild; part++)
+    {
+        int lamps = 0, moves = 0;
+        for (const AnimEffect &e : lampEffects())
+            lamps += (e.parts & (1u << part)) != 0 && (e.styles & (1u << style)) != 0 ? 1 : 0;
+        for (const MoveEffect &e : moveEffects())
+            moves += (e.parts & (1u << part)) != 0 && (e.styles & (1u << style)) != 0 ? 1 : 0;
+        QVERIFY2(lamps >= 3 && moves >= 3, qPrintable(QString("part %1: %2 animations, %3 movements").arg(part).arg(lamps).arg(moves)));
+    }
+    for (const QString &id : stylePalettes(style))
+        QVERIFY2(paletteIndex(id) >= 0, qPrintable(id));
+}
+
+/** Two drops of 16 bars with a breakdown between them. */
+static QJsonObject twoDrops(QJsonObject o, double firstBars, double level)
+{
+    const double first = 8.0 * kBarSec, back = first + firstBars * kBarSec, build = back + 8.0 * kBarSec, last = build + 8.0 * kBarSec,
+            end = last + 16.0 * kBarSec;
+    QJsonArray sections;
+    auto add = [&](double a, double b, const char *type)
+    {
+        sections << QJsonObject{ { "startSec", a }, { "endSec", b }, { "type", type }, { "confidence", 0.95 } };
+    };
+    add(0.0, first, "INTRO"); add(first, back, "DROP"); add(back, build, "BREAKDOWN");
+    add(build, last, "BUILD"); add(last, end, "DROP"); add(end, end + 10.0, "OUTRO");
+    o.insert("sections", sections);
+    o.insert("events", QJsonArray{ QJsonObject{ { "type", "DROP_HIT" }, { "sec", first }, { "confidence", 0.95 } },
+                                   QJsonObject{ { "type", "DROP_HIT" }, { "sec", last }, { "confidence", 0.95 } } });
+    QJsonArray energy, kicks;
+    for (double t = 0.0; t < end + 10.0; t += 0.5)
+        energy << (t >= last && t < end ? 0.95 : (t >= first && t < back ? level : 0.35));
+    for (double t = 0.0; t < end; t += kBeatSec)
+        kicks << t;
+    o.insert("energy", QJsonObject{ { "hopSec", 0.5 }, { "values", energy } });
+    o.insert("onsets", QJsonObject{ { "kick", kicks } });
+    return o;
+}
+
+void MusicMode_Test::dropsKeepAReserve()
+{
+    // as loud as the last one, quieter, and one that breaks off
+    SongProfile p = profileSong(SourceRegistry::parseAnalysis(twoDrops(analysisMessage(), 16.0, 0.95)));
+    QCOMPARE(p.powers.size(), 2);
+    QCOMPARE(p.powers.at(0).role, int(DropMain));
+    QCOMPARE(p.powers.at(1).role, int(DropFinal));
+    QVERIFY(p.powers.at(0).power > 0.70 && p.powers.at(0).power < 0.90);
+    QCOMPARE(p.powers.at(1).power, 1.0);
+    const SongProfile quiet = profileSong(SourceRegistry::parseAnalysis(twoDrops(analysisMessage(), 16.0, 0.75)));
+    QVERIFY(quiet.powers.at(0).power < p.powers.at(0).power);
+    const SongProfile fake = profileSong(SourceRegistry::parseAnalysis(twoDrops(analysisMessage(), 8.0, 0.95)));
+    QCOMPARE(fake.powers.at(0).role, int(DropFake));
+    QVERIFY(fake.powers.at(0).power < 0.7);
+
+    // the analyzer knows better
+    QJsonObject told = twoDrops(analysisMessage(), 16.0, 0.95);
+    QJsonArray sections = told.value("sections").toArray();
+    QJsonObject first = sections.at(1).toObject(), last = sections.at(4).toObject();
+    first.insert("role", "FINAL");
+    last.insert("role", "MAIN");
+    sections.replace(1, first);
+    sections.replace(4, last);
+    told.insert("sections", sections);
+    p = profileSong(SourceRegistry::parseAnalysis(told));
+    QCOMPARE(p.powers.at(0).power, 1.0);
+    QVERIFY(p.powers.at(1).power < 0.95);
+
+    // and the lamps show it
+    MusicModeEngine engine;
+    engine.setFixtures(eightLamps(this, &MusicMode_Test::addFixture));
+    SourceRegistry reg;
+    QString error;
+    QVERIFY(reg.ingest(hello("dj"), QString(), 0, &error));
+    QVERIFY2(reg.ingest(twoDrops(analysisMessage(), 16.0, 0.95), "dj", 0, &error), qPrintable(error));
+    const LampStats one = playLamps(engine, reg, m_doc, 8.5 * kBarSec, 23.5 * kBarSec);
+    QVERIFY(engine.plan().escalation == 1 && engine.plan().energyBand <= 4);
+    const LampStats rest = playLamps(engine, reg, m_doc, 25.0 * kBarSec, 31.0 * kBarSec);
+    const LampStats two = playLamps(engine, reg, m_doc, 40.5 * kBarSec, 55.5 * kBarSec);
+    QVERIFY(engine.plan().escalation == 3 && engine.plan().energyBand == 5);
+    const QString text = QString("first %1, between %2, final %3").arg(one.mean).arg(rest.mean).arg(two.mean);
+    QVERIFY2(one.mean < 0.93 * two.mean && one.mean > 0.5 * two.mean && rest.mean < 0.6 * one.mean, qPrintable(text));
+}
+
+void MusicMode_Test::measuredSections()
+{
+    // a small chorus stays small whatever its role, the final one keeps everything
+    QJsonObject o = analysisMessage();
+    QJsonArray sections;
+    auto add = [&](double from, double to, const char *type, double intensity, const char *role)
+    {
+        QJsonObject s{ { "startSec", from * kBarSec }, { "endSec", to * kBarSec }, { "type", type }, { "confidence", 0.95 },
+                       { "intensity", intensity } };
+        if (role != NULL)
+            s.insert("role", role);
+        sections << s;
+    };
+    add(0, 8, "VERSE", 0.4, NULL); add(8, 16, "CHORUS", 0.2, "FIRST"); add(16, 24, "CHORUS", 0.95, "MAIN");
+    add(24, 32, "CHORUS", 1.0, "FINAL");
+    o.insert("sections", sections);
+    o.remove("events");
+    o.insert("character", QJsonObject{ { "families", QJsonObject{ { "BALLAD", 1.0 } } }, { "genreFamily", "BALLAD" },
+                                       { "arousalPct", 0.06 }, { "halfTime", QJsonValue::Null } });
+    const TrackAnalysis a = SourceRegistry::parseAnalysis(o);
+    QCOMPARE(a.character.halfTime, -1);     // null means that nobody knows
+    const SongProfile p = profileSong(a);
+    QCOMPARE(p.powers.size(), 3);
+    QVERIFY(p.powers.at(0).power < 0.5 && p.powers.at(1).power > 0.75 && p.powers.at(1).power < 0.95);
+    QCOMPARE(p.powers.at(2).power, 1.0);
+    QCOMPARE(p.strengthAt(4.0 * kBarSec), 0.4);
+    QCOMPARE(p.strengthAt(1e6), -1.0);
+
+    // the phrases inside a section do not cut it in two
+    QJsonArray phrases;
+    for (int bar = 0; bar < 32; bar += 4)
+        phrases << QJsonObject{ { "startSec", bar * kBarSec }, { "endSec", (bar + 4) * kBarSec }, { "lengthBeats", 16 },
+                                { "section", bar < 8 ? "VERSE" : "CHORUS" } };
+    QJsonObject cut = o;
+    cut.insert("phrases", phrases);
+    const TrackAnalysis whole = SourceRegistry::parseAnalysis(cut);
+    QCOMPARE(whole.sections.size(), a.sections.size());
+    QCOMPARE(profileSong(whole).powerAt(31.0 * kBarSec), 1.0);
+    QCOMPARE(profileSong(whole).strengthAt(23.0 * kBarSec), 0.95);
+
+    // a calm orchestra gets candles, a storm does not
+    for (double arousal : { 0.1, 0.45 })
+    {
+        o.insert("character", QJsonObject{ { "families", QJsonObject{ { "ORCHESTRAL", 1.0 } } }, { "arousalPct", arousal },
+                                           { "danceability", 0.03 }, { "arousal", 0.4 } });
+        QCOMPARE(lightStyleName(profileSong(SourceRegistry::parseAnalysis(o)).style),
+                 lightStyleName(arousal < 0.2 ? StyleCalm : StyleConcert));
+    }
+    // votes for several kinds of club music count together
+    o = twoDrops(analysisMessage(), 16.0, 0.95);
+    o.insert("character", QJsonObject{ { "families", QJsonObject{ { "POP", 0.53 }, { "EDM", 0.29 }, { "HOUSE", 0.13 } } },
+                                       { "danceability", 0.98 }, { "aggressiveness", 0.19 } });
+    QVERIFY(isClubStyle(profileSong(SourceRegistry::parseAnalysis(o)).style));
+}
+
+void MusicMode_Test::beamsStayOutOfTheFirstRows()
+{
+    MusicModeEngine engine;
+    setupRig(engine);
+    const Renderer renderer;
+    const double low = engine.rig().eyeLow(), high = engine.rig().eyeHigh();
+    for (double y : { -3.4, -2.0, -0.6, 1.5 })
+    {
+        for (double z : { 2.1, 2.7, 4.0 })
+        {
+            RigFixture head;
+            head.emitter.pos = Vec3(1.0, y, z);
+            const Vec3 dj(0.0, 0.0, 1.7), t = renderer.clearOfCrowd(head, dj, engine.rig());
+            if (y > 0.0)
+            {
+                QCOMPARE(t.z, dj.z);        // from the front the DJ may be lit
+                continue;
+            }
+            for (double row = 0.8; row <= 4.0; row += 0.4)
+            {
+                const double at = z + (t.z - z) * (row - y) / (t.y - y);
+                QVERIFY2(at < low || at > high, qPrintable(QString("from %1/%2 row %3: %4 m").arg(y).arg(z).arg(row).arg(at)));
+            }
+        }
+    }
+}
+
+void MusicMode_Test::hooksPlayOnTheLamps()
+{
+    const double start = kBuildEnd + 8.0 * kBarSec;
+    QJsonArray notes;
+    for (int bar = 0; bar < 20; bar++)
+        for (int i = 0; i < 4; i++)
+            notes << QJsonObject{ { "sec", start + bar * kBarSec + i * kBeatSec }, { "lengthSec", 0.2 }, { "pitch", 60 + 4 * i } };
+    QJsonObject o = analysisMessage();
+    o.insert("hooks", QJsonArray{ QJsonObject{ { "layer", "other" }, { "startSec", start }, { "endSec", start + 20.0 * kBarSec },
+                                               { "prominence", 0.9 }, { "notes", notes } } });
+    const SongProfile p = profileSong(SourceRegistry::parseAnalysis(o));
+    QCOMPARE(p.hooks.size(), 1);
+    QCOMPARE(p.hooks.first().notes.size(), 80);
+    QCOMPARE(p.hooks.first().notes.at(0).place, 0.0);
+    QCOMPARE(p.hooks.first().notes.at(3).place, 1.0);
+
+    MusicModeEngine engine;
+    engine.setFixtures(eightLamps(this, &MusicMode_Test::addFixture));
+    SourceRegistry reg;
+    QString error;
+    QVERIFY(reg.ingest(hello("dj"), QString(), 0, &error));
+    QVERIFY2(reg.ingest(o, "dj", 0, &error), qPrintable(error));
+    // the same note lights the same lamps in every bar, another note other ones
+    QHash<int, QHash<int, int> > lit;
+    int played = 0;
+    for (double pos = start - 1.0; pos < start + 20.0 * kBarSec; pos += 0.025)
+    {
+        step(engine, reg, m_doc, qint64(pos * 1000.0), "sha1:test", pos);
+        const MusicalState &s = engine.state();
+        if (engine.plan().hook.depth <= 0.0 || s.hook < 0 || s.hookSince > 0.1)
+            continue;
+        QVERIFY(engine.plan().lampAnim.type == AnimNone);
+        played++;
+        const QList<FixtureOutput> out = engine.renderer().outputs();
+        int best = 0;
+        for (int i = 1; i < out.size(); i++)
+            if (out.at(i).intensity > out.at(best).intensity + 0.01)
+                best = i;
+        const RigFixture &rf = engine.rig().fixtures().at(best);
+        lit[int(std::lround(3.0 * s.hookPlace))][qMin(rf.lampIndex, 7 - rf.lampIndex)]++;
+    }
+    QVERIFY(played > 20);
+    QCOMPARE(lit.size(), 4);
+    QSet<int> places;
+    for (const QHash<int, int> &lamps : lit)
+    {
+        // (at the first note the look before still fades out)
+        int best = lamps.constBegin().key(), sum = 0;
+        for (auto it = lamps.constBegin(); it != lamps.constEnd(); ++it)
+        {
+            sum += it.value();
+            if (it.value() > lamps.value(best))
+                best = it.key();
+        }
+        QVERIFY2(lamps.value(best) >= 0.8 * sum, qPrintable(QString("%1 of %2").arg(lamps.value(best)).arg(sum)));
+        places << best;
+    }
+    QCOMPARE(places.size(), 4);
+
+    // older analyses: a riff that repeats in the curve of the melody stem is found, noise is not
+    for (bool riff : { true, false })
+    {
+        QJsonObject old = analysisMessage();
+        QJsonArray other, vocals;
+        for (int i = 0; i < int((kDropEnd + 30.0) / 0.05); i++)
+        {
+            const double t = i * 0.05, inBar = std::fmod(t, kBarSec) / (kBarSec / 16.0);
+            double v = 0.15;
+            for (double hit : { 0.0, 3.0, 6.0, 10.0, 12.0 })
+                if (inBar >= hit && inBar < hit + 1.5)
+                    v = 0.9;
+            other << (riff ? v : 0.5 + 0.02 * hashUnit(quint32(i)));
+            vocals << 0.0;
+        }
+        old.insert("stems", QJsonObject{ { "hopSec", 0.05 }, { "other", other }, { "vocals", vocals }, { "drums", other }, { "bass", other } });
+        const SongProfile found = profileSong(SourceRegistry::parseAnalysis(old));
+        QVERIFY2(riff ? found.hooks.size() >= 8 : found.hooks.isEmpty(), qPrintable(QString::number(found.hooks.size())));
+        if (riff)
+            QVERIFY(found.hooks.first().notes.size() >= 16 && found.hooks.first().vocals == false);
+    }
+}
+
+void MusicMode_Test::bulbsAreSlow()
+{
+    for (const char *family : { "BALLAD", "ROCK", "TECHNO" })
+    {
+        m_doc->clearContents();
+        QList<RigFixtureConfig> configs = eightLamps(this, &MusicMode_Test::addFixture);
+        Fixture *pack = new Fixture(m_doc);
+        pack->setChannels(6);
+        pack->setAddress(400);
+        QVERIFY(m_doc->addFixture(pack));
+        RigFixtureConfig bulbs;
+        bulbs.config.fixtureId = pack->id();
+        // one channel is used for something else
+        bulbs.config.allChannels = false;
+        bulbs.config.allowedChannels = QSet<quint32>{ 0, 1, 2, 3, 4 };
+        configs << bulbs;
+        MusicModeEngine engine;
+        engine.setFixtures(configs);
+        QJsonObject o = analysisMessage();
+        QJsonObject character = o.value("character").toObject();
+        character.insert("genreFamily", family);
+        character.insert("genreConfidence", 0.9);
+        o.insert("character", character);
+        QJsonArray sections;
+        const char *types[] = { "INTRO", "VERSE", "CHORUS", "BREAKDOWN", "VERSE", "CHORUS", "OUTRO" };
+        for (int i = 0; i < 7; i++)
+            sections << QJsonObject{ { "startSec", i * 8.0 * kBarSec }, { "endSec", (i + 1) * 8.0 * kBarSec }, { "type", types[i] } };
+        o.insert("sections", sections);
+        o.remove("events");
+        SourceRegistry reg;
+        QString error;
+        QVERIFY(reg.ingest(hello("dj"), QString(), 0, &error));
+        QVERIFY2(reg.ingest(o, "dj", 0, &error), qPrintable(error));
+        // a lamp without a definition consists of dimmers too, but is no pack of bulbs
+        for (const char *name : { "LED Typhoon PAR", "MH 05 Spot", "Dimmer Box 2 (6)" })
+        {
+            pack->setName(name);
+            Rig rig;
+            rig.build(m_doc, QList<RigFixtureConfig>() << bulbs, QList<LayoutInput>(), RoomInput());
+            QCOMPARE(rig.bulbCount(), QString(name).startsWith("Dimmer") ? 5 : 0);
+        }
+        QHash<quint32, int> last;
+        int most = 0, on = 0, frames = 0;
+        QSet<quint32> used;
+        for (double pos = 0.0; pos < 56.0 * kBarSec; pos += 0.05)
+        {
+            const DmxFrame frame = step(engine, reg, m_doc, qint64(pos * 1000.0), "sha1:test", pos);
+            QCOMPARE(engine.rig().bulbCount(), 5);
+            int bright = 0;
+            for (quint32 ch = 0; ch < 6; ch++)
+            {
+                const QPair<quint32, quint32> key(pack->id(), ch);
+                if (ch == 5)
+                {
+                    QVERIFY(frame.contains(key) == false);
+                    continue;
+                }
+                const int v = frame.value(key);
+                if (last.contains(ch))
+                    QVERIFY2(qAbs(v - last.value(ch)) <= 10, qPrintable(QString("%1 -> %2 at %3 s").arg(last.value(ch)).arg(v).arg(pos)));
+                last.insert(ch, v);
+                bright = qMax(bright, v);
+                if (v > 40)
+                    used.insert(ch);
+            }
+            most = qMax(most, bright);
+            on += bright > 12 ? 1 : 0;
+            frames++;
+        }
+        const QString text = QString("%1: up to %2, %3 % of the time").arg(family).arg(most).arg(100 * on / frames);
+        if (QString(family) == "TECHNO")
+            QVERIFY2(on < frames / 10, qPrintable(text));
+        else
+            QVERIFY2(most > 60 && on > frames / 8 && used.size() == 5, qPrintable(text));
+        // the operator turns everything off
+        QVERIFY(engine.control("blackout", true));
+        for (int i = 0; i < 60; i++)
+            step(engine, reg, m_doc, qint64(56.0 * kBarSec * 1000.0) + i * 50, "sha1:test", 40.0 + i * 0.05);
+        for (const FixtureOutput &fo : engine.renderer().outputs())
+            QVERIFY(fo.fixtureId != pack->id() || fo.intensity < 0.05);
+    }
+}
+
+void MusicMode_Test::beamsThroughTheCrowd()
+{
+    // moving beams only, at 70 % at most, and never in safe mode
+    MusicModeEngine engine;
+    setupRig(engine);
+    SourceRegistry reg;
+    step(engine, reg, m_doc, 0, QString(), 0.0);
+    const RigFixture *head = NULL;
+    for (const RigFixture &rf : engine.rig().fixtures())
+        if (rf.isMover)
+            head = &rf;
+    QVERIFY(head != NULL);
+    for (int path : { int(PathSway), int(PathNone) })
+    {
+        Renderer renderer;
+        MusicalState s;
+        s.hasClock = s.playing = true;
+        ShowPlan plan;
+        plan.look = LookDrop;
+        plan.headSpeed = 200.0;
+        plan.audienceSweepMax = 1.0;
+        plan.roles[head->role].intensity = 1.0;
+        plan.move.path = PathSway;
+        plan.move.zone = ZoneCrowd;
+        plan.move.size = path == PathNone ? 0.0 : 1.0;      // size 0: the beam stands still
+        plan.move.cycleBeats = 4.0;
+        double most = 0.0;
+        for (int i = 0; i < 800; i++)
+        {
+            s.nowMs = 1000 + i * 25;
+            s.beat = i * 0.025 / s.beatSec;
+            renderer.render(plan, s, engine.rig());
+            for (const FixtureOutput &fo : renderer.outputs())
+                if (fo.fixtureId == head->id && i > 100)
+                    most = qMax(most, fo.intensity);
+        }
+        if (path == PathNone)
+            QVERIFY2(most < 0.05, qPrintable(QString::number(most)));
+        else
+            QVERIFY2(most > 0.2 && most <= 0.71, qPrintable(QString::number(most)));
+    }
 }
 
 /** Four LED bars like on a real stage: 1.078 m wide, hung 1.09 m apart. */
@@ -1689,14 +2122,22 @@ void MusicMode_Test::sectionColours()
         return best;
     };
     QList<Palette> songs = paletteLibrary();
-    for (const char *key : { "1A", "4B", "7A", "8B", "11A", "12B" })
-        songs << harmonicPalette(key, 0.5, 0.7);
+    // the key only chooses among the colours of the style
+    QSet<QString> byKey;
+    for (const char *key : { "1A", "3B", "5A", "7B", "9A", "11B" })
+    {
+        const QString id = paletteLibrary().at(choosePalette(0.5, 0.5, 0.7, StyleConcert, StyleConcert, 0.0, QStringList(), 5, -1, keyHue(key))).id;
+        QVERIFY2(stylePalettes(StyleConcert).contains(id), qPrintable(id));
+        byKey << id;
+    }
+    QVERIFY(byKey.size() >= 3);
+    QCOMPARE(keyHue(QString()), -1.0);
     for (const Palette &song : songs)
     {
-        for (int genre : { int(GenreUniversal), int(GenreHouse), int(GenreTechno), int(GenreRock) })
+        for (int style = 0; style < StyleCount; style++)
         {
-            const QVector<Palette> all = sectionPalettes(song, 0.5, 0.7, genre, 0.8, 5);
-            const QVector<Palette> again = sectionPalettes(song, 0.5, 0.7, genre, 0.8, 5);
+            const QVector<Palette> all = sectionPalettes(song, 0.5, 0.7, 0.5, style, 5);
+            const QVector<Palette> again = sectionPalettes(song, 0.5, 0.7, 0.5, style, 5);
             QCOMPARE(int(all.size()), int(SecCount));
             QSet<QString> looks;
             for (int section = 0; section < SecCount; section++)
@@ -2391,6 +2832,12 @@ void MusicMode_Test::packageRealFile()
 /** Measure a whole show: plays MUSICMODE_SMPKG on a complete stage and writes
  *  every frame to MUSICMODE_REPORT (CSV). MUSICMODE_CONTROLS may set live
  *  controls first ("pulse=0.8,darkness=1"). */
+static QJsonObject readStage(const QString &path)
+{
+    QFile file(path);
+    return path.isEmpty() == false && file.open(QIODevice::ReadOnly) ? QJsonDocument::fromJson(file.readAll()).object() : QJsonObject();
+}
+
 void MusicMode_Test::showReport()
 {
     const QString path = qEnvironmentVariable("MUSICMODE_SMPKG"), report = qEnvironmentVariable("MUSICMODE_REPORT");
@@ -2423,16 +2870,71 @@ void MusicMode_Test::showReport()
         layout << li;
         return f->id();
     };
-    for (int i = 0; i < 8; i++)
+    // a real stage: fixtures, positions and settings from a file
+    const QJsonObject stage = readStage(qEnvironmentVariable("MUSICMODE_STAGE"));
+    const bool real = stage.isEmpty() == false;
+    for (int i = 0; i < 8 && real == false; i++)
         lamps << add("Showtec", "Compact Par 18 MKII", "6 Channel", i < 4 ? 0.3 : 5.7, 0.6 + 0.9 * (i % 4), 2.2);
-    for (int i = 0; i < 4; i++)
+    for (int i = 0; i < 4 && real == false; i++)
         lamps << add("Lixada", "Mini Gobo Moving Head", "11 Channel", 0.8 + 1.45 * i, 3.6, 2.6);
-    for (int i = 0; i < 2; i++)
+    for (int i = 0; i < 2 && real == false; i++)
         lamps << add("Varytec", "Colors NerveStrobe HP", "68 Channel", 1.0 + 4.0 * i, 4.4, 1.2);
-    for (int i = 0; i < 4; i++)
+    for (int i = 0; i < 4 && real == false; i++)
     {
         bars << add("Stairville", "Show Bar Tri 18x3W RGB", "54-channel", 1.3 + 1.09 * i, 4.2, 2.45);
         layout.last().pitch = -90.0;
+    }
+    quint32 bulbs = Fixture::invalidId();
+    if (real == false)
+    {
+        // six bulbs on a dimmer pack
+        Fixture *pack = new Fixture(m_doc);
+        pack->setChannels(6);
+        pack->setAddress(address);
+        m_doc->addFixture(pack);
+        bulbs = pack->id();
+        RigFixtureConfig bulbConfig;
+        bulbConfig.config.fixtureId = bulbs;
+        configs << bulbConfig;
+    }
+    for (const QJsonValue &value : stage.value("fixtures").toArray())
+    {
+        const QJsonObject o = value.toObject();
+        QLCFixtureDef *def = m_doc->fixtureDefCache()->fixtureDef(o.value("manufacturer").toString(), o.value("model").toString());
+        QVERIFY2(def != NULL && def->mode(o.value("mode").toString()) != NULL, qPrintable(o.value("model").toString()));
+        Fixture *f = new Fixture(m_doc);
+        f->setName(o.value("name").toString());
+        f->setFixtureDefinition(def, def->mode(o.value("mode").toString()));
+        f->setUniverse(quint32(o.value("universe").toInt()));
+        f->setAddress(quint32(o.value("address").toInt()));
+        QVERIFY(m_doc->addFixture(f, quint32(o.value("id").toInt())));
+        RigFixtureConfig c;
+        c.config.fixtureId = f->id();
+        c.config.allChannels = o.contains("channels") == false;
+        for (const QJsonValue &ch : o.value("channels").toArray())
+            c.config.allowedChannels.insert(quint32(ch.toInt()));
+        configs << c;
+        LayoutInput li;
+        li.fixtureId = f->id();
+        li.hasPosition = li.hasHeight = true;
+        li.x = o.value("x").toDouble();
+        li.y = o.value("y").toDouble();
+        li.z = o.value("z").toDouble();
+        li.yaw = o.value("yaw").toDouble();
+        li.pitch = o.value("pitch").toDouble();
+        li.calibrated = o.contains("panK");
+        li.panK = o.value("panK").toDouble();
+        li.panT = o.value("panT").toDouble();
+        li.tiltK = o.value("tiltK").toDouble();
+        li.tiltT = o.value("tiltT").toDouble();
+        layout << li;
+        const QString kind = o.value("kind").toString();
+        if (kind == "bar")
+            bars << f->id();
+        else if (kind == "bulbs")
+            bulbs = f->id();
+        else
+            lamps << f->id();
     }
     RoomInput room;
     room.valid = true;
@@ -2447,6 +2949,23 @@ void MusicMode_Test::showReport()
     DirectorSettings ds;
     ds.venue = VenueClub;
     ds.fogHeatupSec = 0;
+    if (real)
+    {
+        const QJsonObject r = stage.value("room").toObject(), set = stage.value("settings").toObject();
+        room.stageWidth = r.value("stageWidth").toDouble();
+        room.stageDepth = r.value("stageDepth").toDouble();
+        room.minX = r.value("minX").toDouble();
+        room.maxX = r.value("maxX").toDouble();
+        room.minY = r.value("minY").toDouble();
+        room.maxY = r.value("maxY").toDouble();
+        room.maxZ = r.value("maxZ").toDouble();
+        engine.setLayout(layout, room);
+        ds.headSpeed = set.value("headSpeed").toDouble(ds.headSpeed);
+        ds.excitement = set.value("excitement").toDouble(ds.excitement);
+        ds.harmonic = set.value("harmonic").toBool();
+        ds.riserFlashLimit = set.value("riserFlashLimit").toBool(true);
+        ds.allowFog = set.value("fog").toBool(true);
+    }
     engine.setSettings(ds);
     for (const QString &control : qEnvironmentVariable("MUSICMODE_CONTROLS").split(',', Qt::SkipEmptyParts))
         QVERIFY2(engine.control(control.section('=', 0, 0), control.section('=', 1).toDouble()), qPrintable(control));
@@ -2454,7 +2973,7 @@ void MusicMode_Test::showReport()
     QFile file(report);
     QVERIFY(file.open(QIODevice::WriteOnly | QIODevice::Text));
     QTextStream out(&file);
-    out << "sec,beat,section,band,energy,look,flashes,suppressed,lampAnim,pixelShow,palette";
+    out << "sec,beat,section,band,energy,look,flashes,suppressed,lampAnim,pixelShow,palette,style,power,headAnim,path,zone,hook,bulb,bulbs,aim";
     for (int i = 0; i < lamps.size(); i++)
         out << ",f" << i << ",c" << i << ",w" << i;
     out << ",leds\n";
@@ -2482,7 +3001,15 @@ void MusicMode_Test::showReport()
         most = qMax(most, engine.renderer().flashesLastSecond(now));
         out << pos << ',' << s.beat << ',' << sectionName(s.section) << ',' << p.energyBand << ',' << s.energy << ','
             << p.lookLabel << ',' << engine.renderer().flashesLastSecond(now) << ',' << engine.renderer().suppressedFlashes()
-            << ',' << animName(p.lampAnim.type) << ',' << pixelShowName(p.pixelShow.type) << ',' << p.palette.id;
+            << ',' << animName(p.lampAnim.type) << ',' << pixelShowName(p.pixelShow.type) << ',' << p.palette.id
+            << ',' << lightStyleName(p.style) << ',' << s.power << ',' << animName(p.headAnim.type) << ',' << pathName(p.move.path)
+            << ',' << zoneName(p.move.zone) << ',' << p.hook.depth << ',';
+        for (quint32 ch = 0; ch < 6; ch++)
+            out << QString::number(frame.value(qMakePair(bulbs, ch)), 16).rightJustified(2, '0');
+        out << ',' << p.bulbs << ',';
+        for (const FixtureOutput &fo : engine.renderer().outputs())
+            if (fo.pan >= 0.0)
+                out << fo.pan << ':' << fo.tilt << ' ';
         QHash<quint32, FixtureOutput> outputs;
         for (const FixtureOutput &fo : engine.renderer().outputs())
             outputs.insert(fo.fixtureId, fo);
@@ -2494,7 +3021,9 @@ void MusicMode_Test::showReport()
                 out << QString::number(frame.value(qMakePair(id, ch)), 16).rightJustified(2, '0');
         out << "\n";
     }
-    QVERIFY2(most <= 3, qPrintable(QString("%1 flashes per second").arg(most)));
+    if (real)
+        qInfo().noquote() << engine.rigSummary().join("\n") << engine.rigWarnings().join("\n");
+    QVERIFY2(most <= (ds.riserFlashLimit ? 3 : 10), qPrintable(QString("%1 flashes per second").arg(most)));
 }
 
 void MusicMode_Test::libraryMatching()

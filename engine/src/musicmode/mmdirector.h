@@ -28,6 +28,7 @@
 #include "mmpaths.h"
 #include "mmprofiles.h"
 #include "mmrig.h"
+#include "mmstyles.h"
 #include "mmstate.h"
 #include "mmtypes.h"
 
@@ -126,12 +127,24 @@ struct Accent
     QString name;
 };
 
+/** The hook of the song on the lamps: every note lights its own pair. */
+struct HookCard
+{
+    HookCard() : depth(0), slot(SlotAcc), vocals(false) { }
+    double depth;           //!< 0 = off .. 1 = the other lamps step far back
+    int slot;               //!< colour of the notes
+    bool vocals;
+};
+
+/** Pictures for real bulbs: always slow. */
+enum BulbPattern { BulbGlow = 0, BulbWander, BulbTurns, BulbMelody, BulbRise, BulbPatternCount };
+
 struct DirectorSettings
 {
     DirectorSettings();
     int venue;
     int genreOverride;          //!< -1 auto
-    bool harmonic;              //!< Harmonic Color mode
+    bool harmonic;              //!< the key of the song has a say in its colours
     bool expertFlash;           //!< expert unlock (CLUB/STAGE only)
     double expertFlashHz;       //!< <= 10
     bool riserFlashLimit;       //!< off: the strobe of a riser follows its kicks, up to 10 Hz (CLUB/STAGE only)
@@ -176,6 +189,10 @@ struct ShowPlan
     double pixelWhite;          //!< how much of the white tips of the pictures is left
     double rowPulse;            //!< how much the LED rows take part in the pulse
     double groupLevel[LightGroupCount];     //!< 0 = this kind of light rests
+    HookCard hook;
+    double bulbs = 0.0;         //!< level of the bulbs on dimmers, 0 = they rest
+    int bulbPattern = BulbGlow;
+    int style = StylePop;       //!< LightStyle
     double headSpeed;           //!< fastest movement in degrees per second
     bool headTest;              //!< moving heads swing at exactly this speed
     double blendBeats;          //!< crossfade time of the base look
@@ -330,7 +347,7 @@ private:
     bool hasPattern(const MusicalState &s) const;
     double groupBars(const MusicalState &s, int group) const;
     void applyColourVariance(const MusicalState &s);
-    void applyContrast();
+    void applyContrast(const MusicalState &s);
     void applyPulse();
     void applyRests(const MusicalState &s, const Rig &rig);
 
@@ -357,8 +374,18 @@ private:
     /** Choose the effect of the LED rows: another one every few bars. */
     void applyPixelShow(const MusicalState &s, const Rig &rig);
     void applyStagePaths(const MusicalState &s, const Rig &rig);
-    /** Which entry of a pool of \a size runs now: changes every \a bars, never repeats at once. */
-    int pick(const MusicalState &s, int size, int bars, quint32 salt, int group) const;
+    /** The repeating melody or voice takes over the lamps for a while. */
+    void applyHook(const MusicalState &s, const Rig &rig);
+    void applyBulbs(const MusicalState &s, const Rig &rig);
+    int styleOf(const MusicalState &s) const;
+    quint32 styleMaskOf(const MusicalState &s) const;
+    /** This drop or chorus holds back for a bigger one. */
+    bool reserved(const MusicalState &s) const;
+    /** Which of the effects \a ids runs now: another one every \a bars, the one
+     *  that has not been seen for the longest time. Music that comes back gets
+     *  the same effect again. */
+    int choose(const MusicalState &s, int kind, const QVector<int> &ids, int bars, int group);
+    int slotOf(const MusicalState &s, int bars, int group) const;
     void applySpatial(const MusicalState &s, const Rig &rig);
     void handleEvents(const MusicalState &s, const Rig &rig);
     void handleOverrides(const MusicalState &s, const Rig &rig);
@@ -399,6 +426,17 @@ private:
     QHash<int, int> m_showUsed;     //!< when an effect ran last
     int m_showCount;
     QHash<quint32, PixelCard> m_showMemory;     //!< pictures this song has already seen
+    enum ChoiceKind { ChooseLamps = 0, ChooseHeads, ChooseMoves, ChoiceKindCount };
+    struct Choice
+    {
+        Choice() : key(0), id(-1), count(0) { }
+        quint32 key;
+        int id;
+        int count;
+        QHash<int, int> used;           //!< when an effect ran last
+        QHash<quint32, int> memory;     //!< what this song has already seen
+    };
+    Choice m_choices[ChoiceKindCount];
 
     // live controls and patterns
     double m_autoControls[CtlCount];

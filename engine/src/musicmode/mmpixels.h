@@ -51,6 +51,10 @@ enum PixelShow
     ShowDissolve,       //!< full light that crumbles LED by LED
     ShowFire,           //!< flames that jump with the kick
     ShowRainbow,        //!< all colours
+    ShowNotes,          //!< every note of a hook lights its own place and rings out
+    ShowCandles,        //!< warm spots that flicker gently
+    ShowDuet,           //!< the two halves answer each other in two colours
+    ShowTide,           //!< the bass pushes the light in from both ends
     // builds
     ShowRise,           //!< fills up with the progress of the build
     ShowSwarm,          //!< more and more sparks with the progress of the build
@@ -86,6 +90,8 @@ struct PixelMusic
     double bass, melody;
     double kick, snare, hat;    //!< beats since the last one
     QVector<double> kicks, snares;  //!< beats of the last ones, newest first
+    struct Note { double since, place, strength, length; };
+    QVector<Note> notes;            //!< of the hook that plays, newest first
 };
 
 /** One LED: place in its line and in the matrix. */
