@@ -26,6 +26,7 @@ private slots:
     void softwareRasterCounters();
     void multiHeadRespectsMasterAndShutter();
     void hidingFixturePreservesMonitorData();
+    void fixtureDescriptorAdapterCoversLibrary();
 };
 
 #endif

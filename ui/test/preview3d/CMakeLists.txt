@@ -8,6 +8,7 @@ target_include_directories(${module_name} PRIVATE
     ../../../engine/src
     ../../src
     ../../src/preview3d
+    ../../src/preview3d/core
 )
 
 target_link_libraries(${module_name} PRIVATE

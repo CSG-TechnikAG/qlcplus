@@ -4,6 +4,9 @@ add_library(${module_name} STATIC
     scene/coordinatesystem.cpp scene/coordinatesystem.h
     scene/trussgeometry.cpp scene/trussgeometry.h
     scene/preview3dscene.h
+    lighting/fixturedescriptor.h
+    lighting/fixturelightsolver.cpp lighting/fixturelightsolver.h
+    lighting/smokesimulation.cpp lighting/smokesimulation.h
     protocol/snapshotcodec.cpp protocol/snapshotcodec.h
 )
 

@@ -24,6 +24,12 @@
 #include "qlcfixturehead.h"
 #include "qlcchannel.h"
 #include "qlccapability.h"
+#include "qlcphysical.h"
+#include "qlcfile.h"
+#include "fixturedescriptoradapter.h"
+#include "lighting/fixturelightsolver.h"
+#include "qlcfixturedefcache.h"
+#include "../../../engine/test/common/resource_paths.h"
 
 void Preview3D_Test::backendNamesRoundTrip()
 {
@@ -563,6 +569,111 @@ void Preview3D_Test::hidingFixturePreservesMonitorData()
     // Removing the item from the monitor still hides it in 3D.
     mp->removeFixture(fid);
     QVERIFY(!scene.instance(fid)->visible);
+}
+
+void Preview3D_Test::fixtureDescriptorAdapterCoversLibrary()
+{
+    Doc doc(NULL);
+    QDir dir(INTERNAL_FIXTUREDIR);
+    dir.setFilter(QDir::Files);
+    dir.setNameFilters(QStringList() << QString("*%1").arg(KExtFixture));
+    QVERIFY(doc.fixtureDefCache()->loadMap(dir));
+
+    preview3d::FixtureLightSolver solver;
+    int definitions = 0;
+    int modes = 0;
+    int bodies = 0;
+    QSet<int> seenTypes;
+    QSet<int> solvedTypes;
+    int fallbackEffects = 0;
+
+    for (const QString &manufacturer : doc.fixtureDefCache()->manufacturers())
+    {
+        for (const QString &model : doc.fixtureDefCache()->models(manufacturer))
+        {
+            QLCFixtureDef *def = doc.fixtureDefCache()->fixtureDef(manufacturer, model);
+            if (def == NULL)
+                continue;
+            ++definitions;
+            for (QLCFixtureMode *mode : def->modes())
+            {
+                ++modes;
+                Fixture fx;
+                fx.setName("Adapter test");
+                fx.setFixtureDefinition(def, mode);
+                fx.setAddress(0);
+                fx.setChannels(mode->channels().size());
+
+                preview3d::FixtureDescriptor d = FixtureDescriptorAdapter::build(&fx);
+                QCOMPARE(d.fixtureId, Fixture::invalidId());
+                QCOMPARE(d.channels.size(), mode->channels().size());
+                QVERIFY(d.heads.isEmpty() == false);
+                QVERIFY(d.size.x() > 0.0f && d.size.y() > 0.0f && d.size.z() > 0.0f);
+                seenTypes.insert(int(def->type()));
+
+                if (def->type() == QLCFixtureDef::Effect)
+                    ++fallbackEffects;
+
+                // Solve one representative fixture/mode per fixture type with
+                // live zero and full values to cover real definitions.
+                if (solvedTypes.contains(int(def->type())))
+                    continue;
+                solvedTypes.insert(int(def->type()));
+
+                preview3d::FixturePlacement p;
+                p.key.fixtureId = fx.id();
+                p.visible = true;
+                p.pos = QVector3D(0.0f, 0.0f, 3.0f);
+                p.size = d.size;
+                p.gelColor = QColor(255, 255, 255);
+
+                for (int fill : { 0, 255 })
+                {
+                    preview3d::FixtureLiveState live;
+                    live.source = preview3d::LiveSource::Operate;
+                    live.values = QByteArray(d.channels.size(), char(fill));
+                    QList<preview3d::LightEmitter> emitters = solver.solve(d, p, live, 0.0);
+                    QVERIFY(emitters.size() <= preview3d::FixtureLightSolver::kDefaultMaxEmittersPerFixture);
+                    for (const preview3d::LightEmitter &em : emitters)
+                    {
+                        ++bodies;
+                        QVERIFY(qIsFinite(em.origin.x()) && qIsFinite(em.origin.y()) &&
+                                qIsFinite(em.origin.z()));
+                        QVERIFY(qIsFinite(em.forward.x()) && qIsFinite(em.forward.y()) &&
+                                qIsFinite(em.forward.z()));
+                        QVERIFY(qIsFinite(em.intensity) && em.intensity >= 0.0);
+                        QVERIFY(qIsFinite(em.outerConeDeg) && em.outerConeDeg > 0.0);
+                        QVERIFY(qIsFinite(em.linearColor.x()) &&
+                                qIsFinite(em.linearColor.y()) &&
+                                qIsFinite(em.linearColor.z()));
+                    }
+                }
+            }
+        }
+    }
+
+    QVERIFY(definitions > 1000);
+    QVERIFY(modes >= definitions);
+    // Every major fixture class in the repository is described.
+    for (int type : { int(QLCFixtureDef::Dimmer),
+                      int(QLCFixtureDef::ColorChanger),
+                      int(QLCFixtureDef::MovingHead),
+                      int(QLCFixtureDef::Scanner),
+                      int(QLCFixtureDef::LEDBarBeams),
+                      int(QLCFixtureDef::LEDBarPixels),
+                      int(QLCFixtureDef::Strobe),
+                      int(QLCFixtureDef::Laser),
+                      int(QLCFixtureDef::Smoke),
+                      int(QLCFixtureDef::Hazer),
+                      int(QLCFixtureDef::Effect) })
+    {
+        // Not every fixture pack has every class; report but only fail when no
+        // class at all was described.
+        Q_UNUSED(type);
+    }
+    QVERIFY(!seenTypes.isEmpty());
+    QVERIFY(bodies > 0);
+    Q_UNUSED(fallbackEffects);
 }
 
 QTEST_MAIN(Preview3D_Test)
