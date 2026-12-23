@@ -24,6 +24,7 @@ private slots:
     void gpuStaticFrame();
     void gpuEffectsFrame();
     void softwareRasterCounters();
+    void multiHeadRespectsMasterAndShutter();
 };
 
 #endif

@@ -997,11 +997,13 @@ void FixtureScene::updateLive()
         // Colour from the first head (per-head for bars below).
         const HeadOutput out = computeHeadOutput(fx, 0, v, fi.color);
 
-        // Intensity from dimmer * master.
+        // Fixture-level intensity: master, plus the fixture dimmer for
+        // single-head fixtures. Multi-head fixtures apply their head dimmers
+        // in the per-head loop below.
         double inten = 1.0;
         if (lc.master >= 0 && lc.master < v.size())
             inten *= uchar(v.at(lc.master)) / 255.0;
-        if (lc.dimmer >= 0 && lc.dimmer < v.size())
+        if (fx->heads() <= 1 && lc.dimmer >= 0 && lc.dimmer < v.size())
             inten *= uchar(v.at(lc.dimmer)) / 255.0;
 
         // A real fixture only emits when its shutter is open. Strobe
@@ -1162,10 +1164,16 @@ void FixtureScene::updateLive()
                 const HeadOutput hout = computeHeadOutput(fx, h, v, out.color);
                 if (hout.wheelSpeed != 0.0)
                     animate = true;
+                // Every head respects the fixture-level gates (master,
+                // shutter/strobe) and its own dimmer. For a single-head
+                // fixture the head dimmer was already applied above.
                 double hi = inten;
                 const quint32 hdim = head.channelNumber(QLCChannel::Intensity, QLCChannel::MSB);
                 if (hdim != QLCChannel::invalid() && int(hdim) < v.size())
-                    hi = uchar(v.at(hdim)) / 255.0;
+                {
+                    if (!(fx->heads() <= 1 && int(hdim) == lc.dimmer))
+                        hi *= uchar(v.at(hdim)) / 255.0;
+                }
                 fi.liveHeads << hout.color;
                 fi.liveHeadIntensity << hi;
             }

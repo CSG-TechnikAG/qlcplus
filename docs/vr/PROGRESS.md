@@ -10,7 +10,7 @@ tested, deferred, and decided during implementation.
 |---|---|---|
 | Setup | done | Version bumped to 4.21 (4.21.0 project version). |
 | M0 — spikes/guardrails | pending | |
-| Pre-M1 P1/P2 | pending | |
+| Pre-M1 P1/P2 | in progress | P1 done (B1 multi-head gates); P2 next. |
 | M1 — core/solver/collision/commands/schema | pending | |
 | M2 — Vulkan engine v2 | pending | |
 | M3 — hybrid RT/tiers | pending | |
@@ -38,6 +38,7 @@ test in the build), **pending** (deferred hardware validation).
 | Area | Status | Evidence |
 |---|---|---|
 | Version 4.21 | verified local | `variables.cmake`, `CMakeLists.txt` |
+| P1 B1 multi-head gates | verified local + CI | `preview3d_test multiHeadRespectsMasterAndShutter` |
 
 ## Build and test notes
 

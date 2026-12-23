@@ -9,11 +9,21 @@
 
 #include <QtTest>
 #include <QSettings>
+#include <memory>
 
 #include "preview3d_test.h"
 #include "preview3drenderbackend.h"
 #include "preview3draster.h"
 #include "preview3dsceneframe.h"
+#include "fixturescene.h"
+#include "doc.h"
+#include "fixture.h"
+#include "monitorproperties.h"
+#include "qlcfixturedef.h"
+#include "qlcfixturemode.h"
+#include "qlcfixturehead.h"
+#include "qlcchannel.h"
+#include "qlccapability.h"
 
 void Preview3D_Test::backendNamesRoundTrip()
 {
@@ -396,6 +406,101 @@ void Preview3D_Test::softwareRasterCounters()
     QCOMPARE(raster.spriteCount(), 1);
     QVERIFY(raster.triangleCount() >= 3); // line is rendered as two triangles
     QVERIFY(raster.finish().size() == QSize(64, 64));
+}
+
+namespace
+{
+QLCChannel *addTestChannel(QLCFixtureDef *def, const QString &name,
+                           QLCChannel::Group group, QLCChannel::Preset preset)
+{
+    QLCChannel *ch = new QLCChannel();
+    ch->setName(name);
+    ch->setGroup(group);
+    ch->setPreset(preset);
+    def->addChannel(ch);
+    return ch;
+}
+}
+
+void Preview3D_Test::multiHeadRespectsMasterAndShutter()
+{
+    std::unique_ptr<QLCFixtureDef> def(new QLCFixtureDef());
+    def->setManufacturer("QLC+ Test");
+    def->setModel("Multi Head");
+    def->setType(QLCFixtureDef::LEDBarBeams);
+
+    addTestChannel(def.get(), "Master", QLCChannel::Intensity,
+                   QLCChannel::IntensityMasterDimmer);
+    addTestChannel(def.get(), "Head 0 Dimmer", QLCChannel::Intensity,
+                   QLCChannel::IntensityDimmer);
+    addTestChannel(def.get(), "Head 1 Dimmer", QLCChannel::Intensity,
+                   QLCChannel::IntensityDimmer);
+    QLCChannel *shutter = addTestChannel(def.get(), "Shutter",
+                                         QLCChannel::Shutter, QLCChannel::Custom);
+    QLCCapability *open = new QLCCapability(0, 127, "Open");
+    open->setPreset(QLCCapability::ShutterOpen);
+    shutter->addCapability(open);
+    QLCCapability *closed = new QLCCapability(128, 255, "Closed");
+    closed->setPreset(QLCCapability::ShutterClose);
+    shutter->addCapability(closed);
+
+    QLCFixtureMode *mode = new QLCFixtureMode(def.get());
+    mode->setName("Default");
+    for (quint32 i = 0; i < 4; ++i)
+        mode->insertChannel(def->channels().at(i), i);
+    QLCFixtureHead h0;
+    h0.addChannel(1);
+    h0.addChannel(3);
+    mode->insertHead(-1, h0);
+    QLCFixtureHead h1;
+    h1.addChannel(2);
+    mode->insertHead(-1, h1);
+    def->addMode(mode);
+
+    Doc doc(NULL);
+    Fixture *fx = new Fixture(&doc);
+    fx->setFixtureDefinition(def.get(), mode);
+    fx->setName("Multi Head");
+    fx->setAddress(0);
+    fx->setChannels(4);
+    QVERIFY(doc.addFixture(fx));
+
+    FixtureScene scene(&doc);
+    scene.setLive(true);
+    QCOMPARE(scene.fixtures().size(), 1);
+
+    QByteArray values(4, 0);
+    values[0] = 255;    // master
+    values[1] = 255;    // head 0 dimmer
+    values[2] = 128;    // head 1 dimmer
+    values[3] = 0;      // shutter open
+    fx->setChannelValues(values);
+    scene.setLive(false);
+    scene.setLive(true);
+    const FixtureInstance *fi = scene.instance(fx->id());
+    QVERIFY(fi != NULL);
+    QCOMPARE(fi->liveHeadIntensity.size(), 2);
+    QVERIFY(qAbs(fi->liveHeadIntensity.at(0) - 1.0) < 0.01);
+    QVERIFY(qAbs(fi->liveHeadIntensity.at(1) - 128.0 / 255.0) < 0.01);
+
+    // Master dimmer gates every head.
+    values[0] = 64;
+    fx->setChannelValues(values);
+    scene.setLive(false);
+    scene.setLive(true);
+    fi = scene.instance(fx->id());
+    QVERIFY(qAbs(fi->liveHeadIntensity.at(0) - 64.0 / 255.0) < 0.01);
+    QVERIFY(qAbs(fi->liveHeadIntensity.at(1) - (64.0 / 255.0) * (128.0 / 255.0)) < 0.01);
+
+    // A closed shutter gates every head.
+    values[0] = 255;
+    values[3] = 200;
+    fx->setChannelValues(values);
+    scene.setLive(false);
+    scene.setLive(true);
+    fi = scene.instance(fx->id());
+    QCOMPARE(fi->liveHeadIntensity.at(0), 0.0);
+    QCOMPARE(fi->liveHeadIntensity.at(1), 0.0);
 }
 
 QTEST_MAIN(Preview3D_Test)
