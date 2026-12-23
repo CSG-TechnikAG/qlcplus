@@ -14,6 +14,7 @@
 #include <QToolBar>
 #include <QLabel>
 #include <QComboBox>
+#include <QDoubleSpinBox>
 #include <QAction>
 #include <QIcon>
 #include <QSize>
@@ -131,6 +132,8 @@ Preview3D::Preview3D(QWidget *parent, Doc *doc)
     m_rendererCombo = new QComboBox(m_toolbar);
     m_rendererCombo->setObjectName("preview3dRendererCombo");
     m_rendererCombo->addItem(tr("Renderer: Auto"), int(Preview3DRenderer::Auto));
+    if (Preview3DRenderBackendFactory::vulkanBackendAvailable())
+        m_rendererCombo->addItem(tr("Renderer: Vulkan"), int(Preview3DRenderer::Vulkan));
     if (Preview3DRenderBackendFactory::gpuBackendAvailable())
         m_rendererCombo->addItem(tr("Renderer: OpenGL"), int(Preview3DRenderer::Gpu));
     m_rendererCombo->addItem(tr("Renderer: Software"), int(Preview3DRenderer::Software));
@@ -185,6 +188,23 @@ Preview3D::Preview3D(QWidget *parent, Doc *doc)
                 m_editCommands->updateOperateMode();
             updateUndoActions();
         });
+
+    m_ambientSpin = new QDoubleSpinBox(m_toolbar);
+    m_ambientSpin->setObjectName("preview3dAmbientSpin");
+    m_ambientSpin->setRange(0.0, 100.0);
+    m_ambientSpin->setDecimals(0);
+    m_ambientSpin->setSingleStep(5.0);
+    m_ambientSpin->setSuffix(QStringLiteral(" %"));
+    m_ambientSpin->setToolTip(tr("Ambient light level (0% = fixture/emissive light only)"));
+    m_toolbar->addWidget(m_ambientSpin);
+    connect(m_ambientSpin, QOverload<double>::of(&QDoubleSpinBox::valueChanged),
+            this, [this](double value) {
+        if (m_editCommands != NULL && !m_loading)
+            m_editCommands->setAmbientLevel(value / 100.0);
+    });
+    connect(m_editCommands, &Preview3DCommands::environmentOrLightingChanged,
+            this, &Preview3D::updateSceneExtensions);
+    updateSceneExtensions();
 
     m_undoAction = m_toolbar->addAction(AppIcons::icon("undo-2", 24), tr("Undo"));
     m_undoAction->setShortcut(QKeySequence::Undo);
@@ -270,6 +290,7 @@ void Preview3D::clearContents()
     m_schemaWarning.clear();
     m_allowNewerSchemaSave = false;
     updateUndoActions();
+    updateSceneExtensions();
 }
 
 void Preview3D::slotRendererChanged(int index)
@@ -670,6 +691,7 @@ bool Preview3D::loadXML(QXmlStreamReader &root)
         m_editCommands->loadSceneExtensions(lighting, environment);
     }
     updateUndoActions();
+    updateSceneExtensions();
     updateRenderStatus();
     return true;
 }
@@ -720,6 +742,20 @@ void Preview3D::updateUndoActions()
     if (m_redoAction != NULL)
         m_redoAction->setEnabled(!operate && m_editCommands != NULL &&
                                  m_editCommands->controller()->canRedo());
+}
+
+void Preview3D::updateSceneExtensions()
+{
+    if (m_editCommands == NULL)
+        return;
+    const double ambient = m_editCommands->lightingSettings().ambientLevel;
+    if (m_ambientSpin != NULL)
+    {
+        QSignalBlocker blocker(m_ambientSpin);
+        m_ambientSpin->setValue(qBound(0.0, ambient * 100.0, 100.0));
+    }
+    if (m_view != NULL)
+        m_view->setAmbientLevel(ambient);
 }
 
 bool Preview3D::isLivePreviewEnabled() const

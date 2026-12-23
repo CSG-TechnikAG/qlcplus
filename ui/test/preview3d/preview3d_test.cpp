@@ -33,6 +33,9 @@
 #include "trussscene.h"
 #include "preview3d.h"
 #include "preview3deditadapter.h"
+#ifdef QLC_PREVIEW3D_VULKAN
+#include "vulkanrenderer.h"
+#endif
 #include "persistence/preview3dschema.h"
 #include <QXmlStreamWriter>
 #include <QXmlStreamReader>
@@ -48,6 +51,9 @@ void Preview3D_Test::backendNamesRoundTrip()
              QString("software"));
 
     QCOMPARE(Preview3DRenderBackendFactory::stringToRenderer("auto"), Preview3DRenderer::Auto);
+    QCOMPARE(Preview3DRenderBackendFactory::rendererToString(Preview3DRenderer::Vulkan),
+             QString("vulkan"));
+    QCOMPARE(Preview3DRenderBackendFactory::stringToRenderer("vulkan"), Preview3DRenderer::Vulkan);
     QCOMPARE(Preview3DRenderBackendFactory::stringToRenderer("opengl"), Preview3DRenderer::Gpu);
     QCOMPARE(Preview3DRenderBackendFactory::stringToRenderer("cpu"), Preview3DRenderer::Software);
     QCOMPARE(Preview3DRenderBackendFactory::stringToRenderer("nonsense"), Preview3DRenderer::Auto);
@@ -108,7 +114,12 @@ void Preview3D_Test::autoFallsBackToSoftware()
 
     QVERIFY(backend != NULL);
     QVERIFY(reason.isEmpty() == false);
-    if (Preview3DRenderBackendFactory::gpuBackendAvailable())
+    if (Preview3DRenderBackendFactory::vulkanBackendAvailable())
+    {
+        QCOMPARE(actual, Preview3DRenderer::Vulkan);
+        QCOMPARE(backend->id(), QString("vulkan"));
+    }
+    else if (Preview3DRenderBackendFactory::gpuBackendAvailable())
     {
         QCOMPARE(actual, Preview3DRenderer::Gpu);
         QCOMPARE(backend->id(), QString("opengl"));
@@ -120,7 +131,7 @@ void Preview3D_Test::autoFallsBackToSoftware()
     }
     QVERIFY(backend->initialize() == true);
     QVERIFY(backend->capabilities().accelerated ==
-             (actual == Preview3DRenderer::Gpu));
+             (actual != Preview3DRenderer::Software));
     backend->shutdown();
     delete backend;
 }
@@ -1073,6 +1084,226 @@ void Preview3D_Test::preview3dSchemaV2RoundTrip()
         QVERIFY(newerPage.schemaWarning().contains("99"));
         QVERIFY(qAbs(newerPage.editCommands()->lightingSettings().ambientLevel - 0.5) < 1e-6);
     }
+}
+
+void Preview3D_Test::vulkanClearFrame()
+{
+    if (!Preview3DRenderBackendFactory::vulkanBackendAvailable())
+        QSKIP("Vulkan renderer is not available on this host");
+
+    VulkanPreview3DRenderBackend backend;
+    QString error;
+    if (!backend.initialize(&error))
+        QSKIP(qPrintable(QString("Vulkan backend unavailable on this host: %1").arg(error)));
+    QVERIFY(backend.isInitialized());
+    QVERIFY(backend.capabilities().accelerated);
+    QVERIFY(backend.capabilities().physicallyBased);
+    QVERIFY(backend.diagnostics().contains("Vulkan"));
+    QVERIFY(!backend.tierName().isEmpty());
+
+    Preview3DSceneFrame frame;
+    frame.viewport = QSize(96, 64);
+    frame.eye = QVector3D(3, -5, 2);
+    frame.target = QVector3D(0, 0, 1);
+    frame.up = QVector3D(0, 0, 1);
+    frame.roomX0 = -3; frame.roomX1 = 3;
+    frame.roomY0 = -3; frame.roomY1 = 3;
+    frame.zFloor = -0.5; frame.zTop = 4;
+    frame.fovY = 0.733;
+    frame.resolutionScale = 1.0;
+    frame.hazeColor = QColor(60, 80, 100);
+
+    QImage image;
+    for (int i = 0; i < 3; ++i)
+    {
+        QVERIFY2(backend.renderFrame(frame, image, &error),
+                 qPrintable(QString("Vulkan frame failed: %1").arg(error)));
+    }
+    QVERIFY(!image.isNull());
+    QCOMPARE(image.size(), QSize(96, 64));
+    bool nonBlack = false;
+    for (int y = 0; y < image.height() && !nonBlack; ++y)
+        for (int x = 0; x < image.width(); ++x)
+            if (image.pixelColor(x, y).red() > 4 || image.pixelColor(x, y).blue() > 4)
+            {
+                nonBlack = true;
+                break;
+            }
+    QVERIFY(nonBlack);
+    QVERIFY(backend.lastGpuFrameMs() >= 0.0);
+    backend.shutdown();
+    QVERIFY(!backend.isInitialized());
+}
+
+void Preview3D_Test::vulkanCrashGuardAndFallback()
+{
+#ifdef QLC_PREVIEW3D_VULKAN
+    Preview3DVulkanRenderer::setCrashMarker(true);
+    Preview3DRenderSettings settings;
+    settings.renderer = Preview3DRenderer::Auto;
+    Preview3DRenderer actual = Preview3DRenderer::Auto;
+    QString reason;
+    Preview3DRenderBackend *backend =
+            Preview3DRenderBackendFactory::createBackend(settings, &actual, &reason);
+    QVERIFY(backend != NULL);
+    QVERIFY(!Preview3DVulkanRenderer::isCrashMarkerSet());
+    if (Preview3DRenderBackendFactory::vulkanBackendAvailable())
+    {
+        QVERIFY(actual != Preview3DRenderer::Vulkan);
+        QVERIFY(reason.contains("Vulkan"));
+    }
+    delete backend;
+
+    // A second run is allowed to use Vulkan again because the marker was consumed.
+    Preview3DVulkanRenderer::setCrashMarker(false);
+#endif
+    const char *name = "QLC_PREVIEW3D_DISABLE_VULKAN";
+    const bool hadValue = qEnvironmentVariableIsSet(name);
+    const QByteArray oldValue = qgetenv(name);
+    qputenv(name, "1");
+    QVERIFY(!Preview3DRenderBackendFactory::vulkanBackendAvailable());
+    Preview3DRenderSettings settings;
+    settings.renderer = Preview3DRenderer::Vulkan;
+    Preview3DRenderer actual = Preview3DRenderer::Vulkan;
+    QString reason;
+    Preview3DRenderBackend *backend =
+            Preview3DRenderBackendFactory::createBackend(settings, &actual, &reason);
+    QVERIFY(backend != NULL);
+    QVERIFY(actual != Preview3DRenderer::Vulkan);
+    QVERIFY(backend->id() != QString("vulkan"));
+    QVERIFY(reason.contains("Vulkan"));
+    delete backend;
+    if (hadValue)
+        qputenv(name, oldValue);
+    else
+        qunsetenv(name);
+}
+
+void Preview3D_Test::vulkanSceneFrameAndTiers()
+{
+    if (!Preview3DRenderBackendFactory::vulkanBackendAvailable())
+        QSKIP("Vulkan renderer is not available on this host");
+
+    VulkanPreview3DRenderBackend backend;
+    QString error;
+    if (!backend.initialize(&error))
+        QSKIP(qPrintable(QString("Vulkan backend unavailable on this host: %1").arg(error)));
+
+    Preview3DSceneFrame frame;
+    frame.viewport = QSize(160, 120);
+    frame.eye = QVector3D(4.5f, -5.5f, 3.0f);
+    frame.target = QVector3D(0.0f, 0.0f, 0.5f);
+    frame.up = QVector3D(0, 0, 1);
+    frame.fovY = qDegreesToRadians(42.0);
+    frame.nearPlane = 0.05;
+    frame.roomX0 = -3; frame.roomX1 = 3;
+    frame.roomY0 = -3; frame.roomY1 = 3;
+    frame.zFloor = -0.5; frame.zTop = 4.0;
+    frame.stageX = 4.0; frame.stageY = 3.0;
+    frame.showGrid = true;
+    frame.hazeColor = QColor(0, 0, 0);
+    frame.ambient = 0.35;
+    frame.beamPreview = true;
+    frame.resolutionScale = 1.0;
+
+    Preview3DTrussSegmentSnapshot segment;
+    segment.a = QVector3D(-1.5f, 0.5f, 3.0f);
+    segment.b = QVector3D(1.5f, 0.5f, 3.0f);
+    segment.radius = 0.03;
+    segment.color = QColor(190, 190, 190);
+    segment.chord = true;
+    frame.trussSegments << segment;
+
+    FixtureInstance par;
+    par.id = 1;
+    par.name = "Test Par";
+    par.pos = QVector3D(-1.2f, 0.0f, 2.2f);
+    par.size = QVector3D(0.3f, 0.35f, 0.3f);
+    par.color = QColor(255, 120, 60);
+    par.model = FixtureModel::Par;
+    par.beamDeg = 25.0;
+    par.live = true;
+    par.liveColor = QColor(255, 120, 60);
+    par.liveIntensity = 1.0;
+    frame.fixtures << par;
+
+    Preview3DBeamSnapshot beam;
+    beam.origin = par.pos + QVector3D(0, 0.2f, 0);
+    beam.rotation = QQuaternion::rotationTo(QVector3D(0, 1, 0),
+                                             (frame.eye - beam.origin).normalized());
+    beam.beamDeg = 24.0;
+    beam.length = 3.0;
+    beam.color = QColor(255, 120, 60);
+    beam.alpha = 80;
+    frame.beams << beam;
+
+    QImage image;
+    QVERIFY2(backend.renderFrame(frame, image, &error), qPrintable(error));
+    QVERIFY(!image.isNull());
+    QCOMPARE(image.size(), QSize(160, 120));
+    const int staticUploads = backend.staticUploadCount();
+    QVERIFY(staticUploads > 0);
+
+    bool warmPixel = false;
+    for (int y = 0; y < image.height() && !warmPixel; ++y)
+        for (int x = 0; x < image.width(); ++x)
+        {
+            const QColor px = image.pixelColor(x, y);
+            if (px.red() > px.blue() + 25 && px.red() > 60)
+            {
+                warmPixel = true;
+                break;
+            }
+        }
+    QVERIFY(warmPixel);
+
+    // Static geometry is cached across unchanged frames.
+    QImage again;
+    QVERIFY2(backend.renderFrame(frame, again, &error), qPrintable(error));
+    QCOMPARE(backend.staticUploadCount(), staticUploads);
+
+    // Moving a fixture does not re-upload static geometry.
+    frame.fixtures[0].pos.setX(frame.fixtures[0].pos.x() + 0.1f);
+    QVERIFY2(backend.renderFrame(frame, again, &error), qPrintable(error));
+    QCOMPARE(backend.staticUploadCount(), staticUploads);
+
+    // Zero ambient with no emitting fixture yields a black image.
+    Preview3DSceneFrame dark = frame;
+    dark.ambient = 0.0;
+    dark.beamPreview = false;
+    dark.showGrid = false;
+    dark.roomX0 = 0.0; dark.roomX1 = 0.0;
+    dark.roomY0 = 0.0; dark.roomY1 = 0.0;
+    dark.zFloor = 0.0; dark.zTop = 0.0;
+    dark.stageX = 0.0; dark.stageY = 0.0;
+    dark.trussSegments.clear();
+    dark.fixtures.clear();
+    dark.beams.clear();
+    dark.hazeColor = QColor(0, 0, 0);
+    QImage black;
+    QVERIFY2(backend.renderFrame(dark, black, &error), qPrintable(error));
+    int brightest = 0;
+    for (int y = 0; y < black.height(); ++y)
+        for (int x = 0; x < black.width(); ++x)
+            brightest = qMax(brightest, qMax(black.pixelColor(x, y).red(),
+                                             qMax(black.pixelColor(x, y).green(),
+                                                  black.pixelColor(x, y).blue())));
+    QVERIFY2(brightest <= 2, qPrintable(QString("brightest=%1").arg(brightest)));
+
+    const QString tier = backend.tierName();
+    QVERIFY(tier == "Raster" || tier == "RT-Reduced" || tier == "RT-HW");
+    backend.setQualityTier("raster");
+    QCOMPARE(backend.tierName(), QString("Raster"));
+    QImage raster;
+    QVERIFY2(backend.renderFrame(frame, raster, &error), qPrintable(error));
+    backend.setQualityTier("rt-hw");
+    if (backend.diagnostics().contains("ray query"))
+        QCOMPARE(backend.tierName(), QString("RT-HW"));
+    QImage rt;
+    QVERIFY2(backend.renderFrame(frame, rt, &error), qPrintable(error));
+    if (backend.tierName() == "RT-HW")
+        QVERIFY(rt != raster);
+    backend.shutdown();
 }
 
 QTEST_MAIN(Preview3D_Test)

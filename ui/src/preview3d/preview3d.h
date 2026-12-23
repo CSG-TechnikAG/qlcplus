@@ -32,6 +32,7 @@ class QToolBar;
 class QAction;
 class QSplitter;
 class QComboBox;
+class QDoubleSpinBox;
 class QXmlStreamReader;
 class QXmlStreamWriter;
 class Doc;
@@ -97,6 +98,7 @@ private slots:
     void slotUndo();
     void slotRedo();
     void updateUndoActions();
+    void updateSceneExtensions();
 
 private:
     void refresh();
@@ -126,6 +128,7 @@ private:
     QAction *m_fixtureAction;
     QAction *m_settingsAction;
     QComboBox *m_rendererCombo;
+    QDoubleSpinBox *m_ambientSpin = NULL;
     Preview3DCommands *m_editCommands = NULL;
     QString m_schemaWarning;
     bool m_newerSchema = false;

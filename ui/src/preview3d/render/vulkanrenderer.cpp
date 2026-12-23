@@ -1,0 +1,2812 @@
+/*
+  Q Light Controller Plus
+  vulkanrenderer.cpp
+*/
+
+#include <QDebug>
+#include <QFile>
+#include <QMatrix4x4>
+#include <QSettings>
+#include <QSize>
+#include <cstring>
+#include <limits>
+#include <vector>
+
+#include <vulkan/vulkan.h>
+
+#include "vulkanrenderer.h"
+#include "preview3dsceneframe.h"
+
+#include "p3d_fullscreen_vert.h"
+#include "p3d_tonemap_frag.h"
+#include "p3d_preview3d_vert.h"
+#include "p3d_preview3d_frag.h"
+#include "p3d_preview3d_rt_frag.h"
+#include "p3d_unlit_vert.h"
+#include "p3d_unlit_frag.h"
+
+#define P3D_CRASH_KEY QStringLiteral("preview3d/vulkanCrashMarker")
+#define P3D_SKIP_KEY  QStringLiteral("preview3d/vulkanSkipDriver")
+
+namespace
+{
+
+QString vkResultText(VkResult result)
+{
+    switch (result)
+    {
+    case VK_SUCCESS: return QStringLiteral("VK_SUCCESS");
+    case VK_ERROR_OUT_OF_HOST_MEMORY: return QStringLiteral("VK_ERROR_OUT_OF_HOST_MEMORY");
+    case VK_ERROR_OUT_OF_DEVICE_MEMORY: return QStringLiteral("VK_ERROR_OUT_OF_DEVICE_MEMORY");
+    case VK_ERROR_INITIALIZATION_FAILED: return QStringLiteral("VK_ERROR_INITIALIZATION_FAILED");
+    case VK_ERROR_DEVICE_LOST: return QStringLiteral("VK_ERROR_DEVICE_LOST");
+    case VK_ERROR_LAYER_NOT_PRESENT: return QStringLiteral("VK_ERROR_LAYER_NOT_PRESENT");
+    case VK_ERROR_EXTENSION_NOT_PRESENT: return QStringLiteral("VK_ERROR_EXTENSION_NOT_PRESENT");
+    case VK_ERROR_FEATURE_NOT_PRESENT: return QStringLiteral("VK_ERROR_FEATURE_NOT_PRESENT");
+    case VK_ERROR_INCOMPATIBLE_DRIVER: return QStringLiteral("VK_ERROR_INCOMPATIBLE_DRIVER");
+    case VK_ERROR_FORMAT_NOT_SUPPORTED: return QStringLiteral("VK_ERROR_FORMAT_NOT_SUPPORTED");
+    default: return QStringLiteral("VkResult %1").arg(int(result));
+    }
+}
+
+struct QueueFamilies
+{
+    uint32_t graphics = UINT32_MAX;
+};
+
+bool checkVk(VkResult result, const char *what, QString *error)
+{
+    if (result == VK_SUCCESS)
+        return true;
+    if (error != nullptr)
+        *error = QStringLiteral("%1 failed: %2").arg(QString::fromLatin1(what),
+                                                     vkResultText(result));
+    return false;
+}
+
+} // namespace
+
+namespace
+{
+
+struct P3DVertex
+{
+    float pos[3];
+    float normal[3];
+    float color[4];
+};
+
+struct P3DUniforms
+{
+    float viewProj[16];
+    float cameraPos[4];
+    float ambient[4];
+    float params[4];
+};
+
+struct P3DLight
+{
+    float origin[4];
+    float direction[4];
+    float colorIntensity[4];
+    float params[4];
+};
+
+struct P3DTriangleQuery
+{
+    QVector3D a, b, c;
+};
+
+void appendVert(std::vector<P3DVertex> &out, const QVector3D &p,
+                const QVector3D &n, const QVector4D &color)
+{
+    P3DVertex v{};
+    v.pos[0] = p.x(); v.pos[1] = p.y(); v.pos[2] = p.z();
+    v.normal[0] = n.x(); v.normal[1] = n.y(); v.normal[2] = n.z();
+    v.color[0] = color.x(); v.color[1] = color.y(); v.color[2] = color.z(); v.color[3] = color.w();
+    out.push_back(v);
+}
+
+void appendTriangle(std::vector<P3DVertex> &out, const QVector3D &a, const QVector3D &b,
+                    const QVector3D &c, const QVector3D &n, const QVector4D &color)
+{
+    appendVert(out, a, n, color);
+    appendVert(out, b, n, color);
+    appendVert(out, c, n, color);
+}
+
+void appendQuad(std::vector<P3DVertex> &out, const QVector3D &p0, const QVector3D &p1,
+                const QVector3D &p2, const QVector3D &p3, const QVector3D &n,
+                const QVector4D &color)
+{
+    appendTriangle(out, p0, p1, p2, n, color);
+    appendTriangle(out, p0, p2, p3, n, color);
+}
+
+void appendBox(std::vector<P3DVertex> &out, const QVector3D &center,
+               const QQuaternion &rot, const QVector3D &size,
+               const QVector4D &color, bool inward = false)
+{
+    const QVector3D h = size * 0.5f;
+    const QVector3D local[8] = {
+        QVector3D(-h.x(), -h.y(), -h.z()), QVector3D(h.x(), -h.y(), -h.z()),
+        QVector3D(h.x(), h.y(), -h.z()), QVector3D(-h.x(), h.y(), -h.z()),
+        QVector3D(-h.x(), -h.y(), h.z()), QVector3D(h.x(), -h.y(), h.z()),
+        QVector3D(h.x(), h.y(), h.z()), QVector3D(-h.x(), h.y(), h.z())
+    };
+    QVector3D v[8];
+    for (int i = 0; i < 8; ++i)
+        v[i] = center + rot.rotatedVector(local[i]);
+
+    auto face = [&](int a, int b, int c, int d, const QVector3D &localNormal)
+    {
+        QVector3D n = rot.rotatedVector(localNormal).normalized();
+        if (inward)
+            n = -n;
+        if (inward)
+            appendQuad(out, v[a], v[d], v[c], v[b], n, color);
+        else
+            appendQuad(out, v[a], v[b], v[c], v[d], n, color);
+    };
+    face(0, 3, 2, 1, QVector3D(0, 0, -1));
+    face(4, 5, 6, 7, QVector3D(0, 0, 1));
+    face(0, 1, 5, 4, QVector3D(0, -1, 0));
+    face(3, 7, 6, 2, QVector3D(0, 1, 0));
+    face(0, 4, 7, 3, QVector3D(-1, 0, 0));
+    face(1, 6, 5, 2, QVector3D(1, 0, 0));
+}
+
+void appendCylinder(std::vector<P3DVertex> &out, const QVector3D &center,
+                    const QQuaternion &rot, double radius, double length,
+                    const QVector4D &color, int segs = 12)
+{
+    const double half = length * 0.5;
+    for (int i = 0; i < segs; ++i)
+    {
+        const double a0 = 2.0 * M_PI * i / segs;
+        const double a1 = 2.0 * M_PI * (i + 1) / segs;
+        const QVector3D n0(float(qCos(a0)), 0.0f, float(qSin(a0)));
+        const QVector3D n1(float(qCos(a1)), 0.0f, float(qSin(a1)));
+        const QVector3D p0 = rot.rotatedVector(QVector3D(float(qCos(a0) * radius), float(-half),
+                                                         float(qSin(a0) * radius)));
+        const QVector3D p1 = rot.rotatedVector(QVector3D(float(qCos(a1) * radius), float(-half),
+                                                         float(qSin(a1) * radius)));
+        const QVector3D p2 = rot.rotatedVector(QVector3D(float(qCos(a1) * radius), float(half),
+                                                         float(qSin(a1) * radius)));
+        const QVector3D p3 = rot.rotatedVector(QVector3D(float(qCos(a0) * radius), float(half),
+                                                         float(qSin(a0) * radius)));
+        const QVector3D wn0 = rot.rotatedVector(n0).normalized();
+        const QVector3D wn1 = rot.rotatedVector(n1).normalized();
+        appendVert(out, center + p0, wn0, color);
+        appendVert(out, center + p1, wn1, color);
+        appendVert(out, center + p2, wn1, color);
+        appendVert(out, center + p0, wn0, color);
+        appendVert(out, center + p2, wn1, color);
+        appendVert(out, center + p3, wn0, color);
+    }
+    const QVector3D up = rot.rotatedVector(QVector3D(0, 1, 0)).normalized();
+    const QVector3D down = -up;
+    for (int i = 0; i < segs; ++i)
+    {
+        const double a0 = 2.0 * M_PI * i / segs;
+        const double a1 = 2.0 * M_PI * (i + 1) / segs;
+        const QVector3D o0 = rot.rotatedVector(QVector3D(float(qCos(a0) * radius), float(half),
+                                                         float(qSin(a0) * radius)));
+        const QVector3D o1 = rot.rotatedVector(QVector3D(float(qCos(a1) * radius), float(half),
+                                                         float(qSin(a1) * radius)));
+        appendTriangle(out, center + up * float(half), center + o0, center + o1, up, color);
+        const QVector3D d0 = rot.rotatedVector(QVector3D(float(qCos(a0) * radius), float(-half),
+                                                         float(qSin(a0) * radius)));
+        const QVector3D d1 = rot.rotatedVector(QVector3D(float(qCos(a1) * radius), float(-half),
+                                                         float(qSin(a1) * radius)));
+        appendTriangle(out, center + down * float(half), center + d1, center + d0, down, color);
+    }
+}
+
+void appendCone(std::vector<P3DVertex> &out, const QVector3D &origin,
+                const QQuaternion &rotation, double beamDeg, double length,
+                const QVector4D &color, int segs = 20)
+{
+    const double halfAngle = qDegreesToRadians(qBound(0.5, beamDeg, 170.0) * 0.5);
+    const double radius = qTan(halfAngle) * length;
+    const QVector3D dir = rotation.rotatedVector(QVector3D(0, 1, 0)).normalized();
+    QVector3D right = QVector3D::crossProduct(dir, QVector3D(0, 0, 1));
+    if (right.lengthSquared() < 1e-6f)
+        right = QVector3D(1, 0, 0);
+    right.normalize();
+    const QVector3D up = QVector3D::crossProduct(right, dir).normalized();
+    const QVector3D endCenter = origin + dir * float(length);
+    for (int i = 0; i < segs; ++i)
+    {
+        const double a0 = 2.0 * M_PI * i / segs;
+        const double a1 = 2.0 * M_PI * (i + 1) / segs;
+        const QVector3D n0 = (right * float(qCos(a0)) + up * float(qSin(a0)));
+        const QVector3D n1 = (right * float(qCos(a1)) + up * float(qSin(a1)));
+        const QVector3D p0 = endCenter + n0 * float(radius);
+        const QVector3D p1 = endCenter + n1 * float(radius);
+        appendVert(out, origin, n0, color);
+        appendVert(out, p0, n0, color);
+        appendVert(out, p1, n1, color);
+        appendVert(out, origin, n1, color);
+        appendVert(out, p1, n1, color);
+        appendVert(out, p0, n0, color);
+    }
+}
+
+void appendBeamFrustum(std::vector<P3DVertex> &out, const QVector3D &origin,
+                       const QQuaternion &rotation, double halfW, double halfH,
+                       double length, const QVector4D &color)
+{
+    const QVector3D dir = rotation.rotatedVector(QVector3D(0, 1, 0)).normalized();
+    QVector3D right = QVector3D::crossProduct(dir, QVector3D(0, 0, 1));
+    if (right.lengthSquared() < 1e-6f)
+        right = QVector3D(1, 0, 0);
+    right.normalize();
+    const QVector3D up = QVector3D::crossProduct(right, dir).normalized();
+    const QVector3D end = origin + dir * float(length);
+    const QVector3D c[4] = {
+        origin + right * float(halfW) + up * float(halfH),
+        origin - right * float(halfW) + up * float(halfH),
+        origin - right * float(halfW) - up * float(halfH),
+        origin + right * float(halfW) - up * float(halfH)
+    };
+    const double spread = qMin(4.0, length * 0.5);
+    const QVector3D e[4] = {
+        end + right * float(halfW + spread) + up * float(halfH + spread),
+        end - right * float(halfW + spread) + up * float(halfH + spread),
+        end - right * float(halfW + spread) - up * float(halfH + spread),
+        end + right * float(halfW + spread) - up * float(halfH + spread)
+    };
+    for (int i = 0; i < 4; ++i)
+    {
+        const int j = (i + 1) % 4;
+        const QVector3D n = QVector3D::crossProduct(c[j] - c[i], e[i] - c[i]).normalized();
+        appendQuad(out, c[i], c[j], e[j], e[i], n.isNull() ? up : n, color);
+    }
+}
+
+quint64 hashCombine(quint64 h, quint64 v)
+{
+    h ^= v + 0x9e3779b97f4a7c15ULL + (h << 6) + (h >> 2);
+    return h;
+}
+
+quint64 hashFloat(quint64 h, float v)
+{
+    quint32 bits = 0;
+    memcpy(&bits, &v, sizeof(bits));
+    return hashCombine(h, bits);
+}
+
+} // namespace
+
+struct Preview3DVulkanRenderer::Impl
+{
+    QSize widthHeight;
+    bool initialized = false;
+    bool deviceLost = false;
+    bool rayQuery = false;
+    bool accelerationStructure = false;
+    bool bufferDeviceAddress = false;
+    bool multiview = false;
+    bool timestamps = false;
+    bool supportsHdrFormat = false;
+    Tier requestedTier = Tier::Auto;
+    Tier activeTier = Tier::Raster;
+    QString deviceName;
+    QString driverName;
+    QString driverVersionText;
+    QString apiVersionText;
+    QString lastError;
+    int staticUploads = 0;
+    int shadowRenders = 0;
+    double lastGpuMs = 0.0;
+
+    VkInstance instance = VK_NULL_HANDLE;
+    VkDebugUtilsMessengerEXT debugMessenger = VK_NULL_HANDLE;
+    VkPhysicalDevice physicalDevice = VK_NULL_HANDLE;
+    VkDevice device = VK_NULL_HANDLE;
+    VkQueue queue = VK_NULL_HANDLE;
+    uint32_t queueFamily = 0;
+    VkCommandPool commandPool = VK_NULL_HANDLE;
+    VkCommandBuffer commandBuffer = VK_NULL_HANDLE;
+    VkFence fence = VK_NULL_HANDLE;
+    VkQueryPool queryPool = VK_NULL_HANDLE;
+    VkPhysicalDeviceMemoryProperties memProps{};
+
+    VkImage hdrImage = VK_NULL_HANDLE;
+    VkDeviceMemory hdrMemory = VK_NULL_HANDLE;
+    VkImageView hdrView = VK_NULL_HANDLE;
+    VkImage outputImage = VK_NULL_HANDLE;
+    VkDeviceMemory outputMemory = VK_NULL_HANDLE;
+    VkImageView outputView = VK_NULL_HANDLE;
+    VkImage depthImage = VK_NULL_HANDLE;
+    VkDeviceMemory depthMemory = VK_NULL_HANDLE;
+    VkImageView depthView = VK_NULL_HANDLE;
+    VkFormat depthFormat = VK_FORMAT_D32_SFLOAT;
+    VkRenderPass hdrRenderPass = VK_NULL_HANDLE;
+    VkRenderPass outputRenderPass = VK_NULL_HANDLE;
+    VkFramebuffer hdrFramebuffer = VK_NULL_HANDLE;
+    VkFramebuffer outputFramebuffer = VK_NULL_HANDLE;
+    VkBuffer stagingBuffer = VK_NULL_HANDLE;
+    VkDeviceMemory stagingMemory = VK_NULL_HANDLE;
+    VkDeviceSize stagingSize = 0;
+
+    VkSampler hdrSampler = VK_NULL_HANDLE;
+    VkDescriptorSetLayout tonemapSetLayout = VK_NULL_HANDLE;
+    VkDescriptorPool descriptorPool = VK_NULL_HANDLE;
+    VkDescriptorSet tonemapSet = VK_NULL_HANDLE;
+    VkPipelineLayout tonemapLayout = VK_NULL_HANDLE;
+    VkPipeline tonemapPipeline = VK_NULL_HANDLE;
+    VkBuffer toneUniformBuffer = VK_NULL_HANDLE;
+    VkDeviceMemory toneUniformMemory = VK_NULL_HANDLE;
+    void *toneUniformMapped = nullptr;
+    VkPipelineCache pipelineCache = VK_NULL_HANDLE;
+
+    int targetWidth = 0;
+    int targetHeight = 0;
+
+    VkDescriptorSetLayout sceneSetLayout = VK_NULL_HANDLE;
+    VkDescriptorSetLayout sceneRtSetLayout = VK_NULL_HANDLE;
+    VkPipelineLayout scenePipelineLayout = VK_NULL_HANDLE;
+    VkPipelineLayout sceneRtPipelineLayout = VK_NULL_HANDLE;
+    VkDescriptorSet sceneSet = VK_NULL_HANDLE;
+    VkDescriptorSet sceneRtSet = VK_NULL_HANDLE;
+    VkPipeline opaquePipeline = VK_NULL_HANDLE;
+    VkPipeline rtPipeline = VK_NULL_HANDLE;
+    VkPipeline linePipeline = VK_NULL_HANDLE;
+    VkPipeline beamPipeline = VK_NULL_HANDLE;
+    VkPipeline smokePipeline = VK_NULL_HANDLE;
+    VkBuffer uboBuffer = VK_NULL_HANDLE;
+    VkDeviceMemory uboMemory = VK_NULL_HANDLE;
+    void *uboMapped = nullptr;
+    VkBuffer lightsBuffer = VK_NULL_HANDLE;
+    VkDeviceMemory lightsMemory = VK_NULL_HANDLE;
+    void *lightsMapped = nullptr;
+    VkBuffer staticBuffer = VK_NULL_HANDLE;
+    VkDeviceMemory staticMemory = VK_NULL_HANDLE;
+    VkDeviceSize staticCapacity = 0;
+    VkBuffer fixtureBuffer = VK_NULL_HANDLE;
+    VkDeviceMemory fixtureMemory = VK_NULL_HANDLE;
+    VkDeviceSize fixtureCapacity = 0;
+    VkBuffer lineBuffer = VK_NULL_HANDLE;
+    VkDeviceMemory lineMemory = VK_NULL_HANDLE;
+    VkDeviceSize lineCapacity = 0;
+    VkBuffer beamBuffer = VK_NULL_HANDLE;
+    VkDeviceMemory beamMemory = VK_NULL_HANDLE;
+    VkDeviceSize beamCapacity = 0;
+    VkBuffer smokeBuffer = VK_NULL_HANDLE;
+    VkDeviceMemory smokeMemory = VK_NULL_HANDLE;
+    VkDeviceSize smokeCapacity = 0;
+    int staticVertexCount = 0;
+    int fixtureVertexCount = 0;
+    int lineVertexCount = 0;
+    int beamVertexCount = 0;
+    int smokeVertexCount = 0;
+    quint64 staticSignature = 0;
+    quint64 fixtureSignature = 0;
+    bool staticValid = false;
+    bool fixtureValid = false;
+    bool useRayQueryPipeline = false;
+
+    PFN_vkCreateAccelerationStructureKHR pCreateAS = nullptr;
+    PFN_vkDestroyAccelerationStructureKHR pDestroyAS = nullptr;
+    PFN_vkGetAccelerationStructureBuildSizesKHR pGetASBuildSizes = nullptr;
+    PFN_vkCmdBuildAccelerationStructuresKHR pCmdBuildAS = nullptr;
+    PFN_vkGetAccelerationStructureDeviceAddressKHR pGetASDeviceAddress = nullptr;
+
+    struct AccelerationData
+    {
+        VkAccelerationStructureKHR handle = VK_NULL_HANDLE;
+        VkBuffer buffer = VK_NULL_HANDLE;
+        VkDeviceMemory memory = VK_NULL_HANDLE;
+        quint64 signature = 0;
+        bool valid = false;
+    };
+    AccelerationData staticBlas;
+    AccelerationData fixtureBlas;
+    VkAccelerationStructureKHR tlas = VK_NULL_HANDLE;
+    VkBuffer tlasBuffer = VK_NULL_HANDLE;
+    VkDeviceMemory tlasMemory = VK_NULL_HANDLE;
+    VkBuffer tlasInstanceBuffer = VK_NULL_HANDLE;
+    VkDeviceMemory tlasInstanceMemory = VK_NULL_HANDLE;
+    VkDeviceSize tlasInstanceCapacity = 0;
+    bool tlasValid = false;
+    bool tlasDirty = true;
+
+    VkShaderModule createShaderModule(const uint32_t *code, size_t wordCount)
+    {
+        VkShaderModuleCreateInfo info{};
+        info.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO;
+        info.codeSize = wordCount * sizeof(uint32_t);
+        info.pCode = code;
+        VkShaderModule mod = VK_NULL_HANDLE;
+        if (vkCreateShaderModule(device, &info, nullptr, &mod) != VK_SUCCESS)
+            return VK_NULL_HANDLE;
+        return mod;
+    }
+
+    uint32_t findMemoryType(uint32_t typeBits, VkMemoryPropertyFlags props)
+    {
+        for (uint32_t i = 0; i < memProps.memoryTypeCount; ++i)
+            if ((typeBits & (1u << i)) &&
+                (memProps.memoryTypes[i].propertyFlags & props) == props)
+                return i;
+        return UINT32_MAX;
+    }
+
+    bool createBuffer(VkDeviceSize size, VkBufferUsageFlags usage,
+                      VkMemoryPropertyFlags props, VkBuffer &buffer,
+                      VkDeviceMemory &memory)
+    {
+        VkBufferCreateInfo info{};
+        info.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
+        info.size = qMax<VkDeviceSize>(size, 16);
+        info.usage = usage;
+        info.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+        if (vkCreateBuffer(device, &info, nullptr, &buffer) != VK_SUCCESS)
+            return false;
+        VkMemoryRequirements req{};
+        vkGetBufferMemoryRequirements(device, buffer, &req);
+        const uint32_t type = findMemoryType(req.memoryTypeBits, props);
+        if (type == UINT32_MAX)
+            return false;
+        VkMemoryAllocateInfo alloc{};
+        alloc.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
+        alloc.allocationSize = req.size;
+        alloc.memoryTypeIndex = type;
+        if (vkAllocateMemory(device, &alloc, nullptr, &memory) != VK_SUCCESS)
+            return false;
+        if (vkBindBufferMemory(device, buffer, memory, 0) != VK_SUCCESS)
+            return false;
+        return true;
+    }
+
+    bool createImage(uint32_t w, uint32_t h, VkFormat format, VkImageUsageFlags usage,
+                     VkImage &image, VkDeviceMemory &memory)
+    {
+        VkImageCreateInfo info{};
+        info.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
+        info.imageType = VK_IMAGE_TYPE_2D;
+        info.extent = { w, h, 1 };
+        info.mipLevels = 1;
+        info.arrayLayers = 1;
+        info.format = format;
+        info.tiling = VK_IMAGE_TILING_OPTIMAL;
+        info.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+        info.usage = usage;
+        info.samples = VK_SAMPLE_COUNT_1_BIT;
+        info.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+        if (vkCreateImage(device, &info, nullptr, &image) != VK_SUCCESS)
+            return false;
+        VkMemoryRequirements req{};
+        vkGetImageMemoryRequirements(device, image, &req);
+        const uint32_t type = findMemoryType(req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+        if (type == UINT32_MAX)
+            return false;
+        VkMemoryAllocateInfo alloc{};
+        alloc.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
+        alloc.allocationSize = req.size;
+        alloc.memoryTypeIndex = type;
+        if (vkAllocateMemory(device, &alloc, nullptr, &memory) != VK_SUCCESS)
+            return false;
+        if (vkBindImageMemory(device, image, memory, 0) != VK_SUCCESS)
+            return false;
+        return true;
+    }
+
+    VkImageView createImageView(VkImage image, VkFormat format, VkImageAspectFlags aspect)
+    {
+        VkImageViewCreateInfo info{};
+        info.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
+        info.image = image;
+        info.viewType = VK_IMAGE_VIEW_TYPE_2D;
+        info.format = format;
+        info.subresourceRange = { aspect, 0, 1, 0, 1 };
+        VkImageView view = VK_NULL_HANDLE;
+        if (vkCreateImageView(device, &info, nullptr, &view) != VK_SUCCESS)
+            return VK_NULL_HANDLE;
+        return view;
+    }
+
+    void destroyTarget()
+    {
+        if (device == VK_NULL_HANDLE)
+            return;
+        if (hdrFramebuffer) { vkDestroyFramebuffer(device, hdrFramebuffer, nullptr); hdrFramebuffer = VK_NULL_HANDLE; }
+        if (outputFramebuffer) { vkDestroyFramebuffer(device, outputFramebuffer, nullptr); outputFramebuffer = VK_NULL_HANDLE; }
+        if (hdrView) { vkDestroyImageView(device, hdrView, nullptr); hdrView = VK_NULL_HANDLE; }
+        if (outputView) { vkDestroyImageView(device, outputView, nullptr); outputView = VK_NULL_HANDLE; }
+        if (depthView) { vkDestroyImageView(device, depthView, nullptr); depthView = VK_NULL_HANDLE; }
+        if (hdrImage) { vkDestroyImage(device, hdrImage, nullptr); hdrImage = VK_NULL_HANDLE; }
+        if (outputImage) { vkDestroyImage(device, outputImage, nullptr); outputImage = VK_NULL_HANDLE; }
+        if (depthImage) { vkDestroyImage(device, depthImage, nullptr); depthImage = VK_NULL_HANDLE; }
+        if (hdrMemory) { vkFreeMemory(device, hdrMemory, nullptr); hdrMemory = VK_NULL_HANDLE; }
+        if (outputMemory) { vkFreeMemory(device, outputMemory, nullptr); outputMemory = VK_NULL_HANDLE; }
+        if (depthMemory) { vkFreeMemory(device, depthMemory, nullptr); depthMemory = VK_NULL_HANDLE; }
+        if (stagingBuffer) { vkDestroyBuffer(device, stagingBuffer, nullptr); stagingBuffer = VK_NULL_HANDLE; }
+        if (stagingMemory) { vkFreeMemory(device, stagingMemory, nullptr); stagingMemory = VK_NULL_HANDLE; }
+        stagingSize = 0;
+        targetWidth = 0;
+        targetHeight = 0;
+    }
+
+    VkFormat chooseDepthFormat()
+    {
+        const VkFormat candidates[] = { VK_FORMAT_D32_SFLOAT, VK_FORMAT_D24_UNORM_S8_UINT };
+        for (VkFormat format : candidates)
+        {
+            VkFormatProperties props{};
+            vkGetPhysicalDeviceFormatProperties(physicalDevice, format, &props);
+            if (props.optimalTilingFeatures & VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT)
+                return format;
+        }
+        return VK_FORMAT_D32_SFLOAT;
+    }
+
+    bool createRenderPasses()
+    {
+        depthFormat = chooseDepthFormat();
+
+        VkAttachmentDescription color{};
+        color.format = VK_FORMAT_R16G16B16A16_SFLOAT;
+        color.samples = VK_SAMPLE_COUNT_1_BIT;
+        color.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
+        color.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+        color.stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+        color.stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+        color.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+        color.finalLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+
+        VkAttachmentDescription depth{};
+        depth.format = depthFormat;
+        depth.samples = VK_SAMPLE_COUNT_1_BIT;
+        depth.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
+        depth.storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+        depth.stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+        depth.stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+        depth.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+        depth.finalLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+
+        VkAttachmentReference colorRef{ 0, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL };
+        VkAttachmentReference depthRef{ 1, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL };
+        VkSubpassDescription subpass{};
+        subpass.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
+        subpass.colorAttachmentCount = 1;
+        subpass.pColorAttachments = &colorRef;
+        subpass.pDepthStencilAttachment = &depthRef;
+
+        VkSubpassDependency dep{};
+        dep.srcSubpass = VK_SUBPASS_EXTERNAL;
+        dep.dstSubpass = 0;
+        dep.srcStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT |
+                           VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT;
+        dep.dstStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT |
+                           VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT;
+        dep.dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT |
+                            VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+
+        VkAttachmentDescription attachments[] = { color, depth };
+        VkRenderPassCreateInfo rp{};
+        rp.sType = VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO;
+        rp.attachmentCount = 2;
+        rp.pAttachments = attachments;
+        rp.subpassCount = 1;
+        rp.pSubpasses = &subpass;
+        rp.dependencyCount = 1;
+        rp.pDependencies = &dep;
+        if (vkCreateRenderPass(device, &rp, nullptr, &hdrRenderPass) != VK_SUCCESS)
+            return false;
+
+        VkAttachmentDescription out{};
+        out.format = VK_FORMAT_R8G8B8A8_UNORM;
+        out.samples = VK_SAMPLE_COUNT_1_BIT;
+        out.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
+        out.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+        out.stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+        out.stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+        out.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+        out.finalLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+        VkAttachmentReference outRef{ 0, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL };
+        VkSubpassDescription outSub{};
+        outSub.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
+        outSub.colorAttachmentCount = 1;
+        outSub.pColorAttachments = &outRef;
+        VkSubpassDependency outDep{};
+        outDep.srcSubpass = VK_SUBPASS_EXTERNAL;
+        outDep.dstSubpass = 0;
+        outDep.srcStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+        outDep.dstStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+        outDep.dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+        VkRenderPassCreateInfo rp2{};
+        rp2.sType = VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO;
+        rp2.attachmentCount = 1;
+        rp2.pAttachments = &out;
+        rp2.subpassCount = 1;
+        rp2.pSubpasses = &outSub;
+        rp2.dependencyCount = 1;
+        rp2.pDependencies = &outDep;
+        if (vkCreateRenderPass(device, &rp2, nullptr, &outputRenderPass) != VK_SUCCESS)
+            return false;
+        return true;
+    }
+
+    VkPipeline createFullscreenPipeline(VkShaderModule vert, VkShaderModule frag)
+    {
+        VkPipelineShaderStageCreateInfo stages[2]{};
+        stages[0].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+        stages[0].stage = VK_SHADER_STAGE_VERTEX_BIT;
+        stages[0].module = vert;
+        stages[0].pName = "main";
+        stages[1].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+        stages[1].stage = VK_SHADER_STAGE_FRAGMENT_BIT;
+        stages[1].module = frag;
+        stages[1].pName = "main";
+
+        VkPipelineVertexInputStateCreateInfo vi{};
+        vi.sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO;
+        VkPipelineInputAssemblyStateCreateInfo ia{};
+        ia.sType = VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO;
+        ia.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+        VkViewport viewport{ 0, 0, 1, 1, 0, 1 };
+        VkRect2D scissor{ { 0, 0 }, { 1, 1 } };
+        VkPipelineViewportStateCreateInfo vp{};
+        vp.sType = VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO;
+        vp.viewportCount = 1;
+        vp.pViewports = &viewport;
+        vp.scissorCount = 1;
+        vp.pScissors = &scissor;
+        VkPipelineRasterizationStateCreateInfo rs{};
+        rs.sType = VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO;
+        rs.polygonMode = VK_POLYGON_MODE_FILL;
+        rs.cullMode = VK_CULL_MODE_NONE;
+        rs.frontFace = VK_FRONT_FACE_COUNTER_CLOCKWISE;
+        rs.lineWidth = 1.0f;
+        VkPipelineMultisampleStateCreateInfo ms{};
+        ms.sType = VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO;
+        ms.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
+        VkPipelineColorBlendAttachmentState cba{};
+        cba.colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT |
+                             VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
+        VkPipelineColorBlendStateCreateInfo cb{};
+        cb.sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO;
+        cb.attachmentCount = 1;
+        cb.pAttachments = &cba;
+        VkPipelineDynamicStateCreateInfo ds{};
+        ds.sType = VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO;
+        VkDynamicState dyn[] = { VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR };
+        ds.dynamicStateCount = 2;
+        ds.pDynamicStates = dyn;
+        VkPipelineDepthStencilStateCreateInfo dss{};
+        dss.sType = VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO;
+        VkGraphicsPipelineCreateInfo info{};
+        info.sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO;
+        info.stageCount = 2;
+        info.pStages = stages;
+        info.pVertexInputState = &vi;
+        info.pInputAssemblyState = &ia;
+        info.pViewportState = &vp;
+        info.pRasterizationState = &rs;
+        info.pMultisampleState = &ms;
+        info.pDepthStencilState = &dss;
+        info.pColorBlendState = &cb;
+        info.pDynamicState = &ds;
+        info.layout = tonemapLayout;
+        info.renderPass = outputRenderPass;
+        info.subpass = 0;
+        VkPipeline pipeline = VK_NULL_HANDLE;
+        if (vkCreateGraphicsPipelines(device, pipelineCache, 1, &info, nullptr, &pipeline) != VK_SUCCESS)
+            return VK_NULL_HANDLE;
+        return pipeline;
+    }
+
+    bool createTonemapResources()
+    {
+        VkDescriptorSetLayoutBinding bindings[2]{};
+        bindings[0].binding = 0;
+        bindings[0].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+        bindings[0].descriptorCount = 1;
+        bindings[0].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
+        bindings[1].binding = 1;
+        bindings[1].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
+        bindings[1].descriptorCount = 1;
+        bindings[1].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
+
+        VkDescriptorSetLayoutCreateInfo dsl{};
+        dsl.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
+        dsl.bindingCount = 2;
+        dsl.pBindings = bindings;
+        if (vkCreateDescriptorSetLayout(device, &dsl, nullptr, &tonemapSetLayout) != VK_SUCCESS)
+            return false;
+
+        VkPushConstantRange dummy{};
+        Q_UNUSED(dummy);
+        VkPipelineLayoutCreateInfo pl{};
+        pl.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
+        pl.setLayoutCount = 1;
+        pl.pSetLayouts = &tonemapSetLayout;
+        if (vkCreatePipelineLayout(device, &pl, nullptr, &tonemapLayout) != VK_SUCCESS)
+            return false;
+
+        VkSamplerCreateInfo si{};
+        si.sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO;
+        si.magFilter = VK_FILTER_LINEAR;
+        si.minFilter = VK_FILTER_LINEAR;
+        si.addressModeU = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+        si.addressModeV = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+        si.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+        si.maxLod = 1.0f;
+        if (vkCreateSampler(device, &si, nullptr, &hdrSampler) != VK_SUCCESS)
+            return false;
+
+        if (!createBuffer(16, VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT,
+                          VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+                          toneUniformBuffer, toneUniformMemory))
+            return false;
+        vkMapMemory(device, toneUniformMemory, 0, 16, 0, &toneUniformMapped);
+
+        VkShaderModule vert = createShaderModule(p3d_fullscreen_vert,
+                                                  sizeof(p3d_fullscreen_vert) / sizeof(uint32_t));
+        VkShaderModule frag = createShaderModule(p3d_tonemap_frag,
+                                                  sizeof(p3d_tonemap_frag) / sizeof(uint32_t));
+        if (vert == VK_NULL_HANDLE || frag == VK_NULL_HANDLE)
+        {
+            if (vert) vkDestroyShaderModule(device, vert, nullptr);
+            if (frag) vkDestroyShaderModule(device, frag, nullptr);
+            return false;
+        }
+        tonemapPipeline = createFullscreenPipeline(vert, frag);
+        vkDestroyShaderModule(device, vert, nullptr);
+        vkDestroyShaderModule(device, frag, nullptr);
+        return tonemapPipeline != VK_NULL_HANDLE;
+    }
+
+    bool ensureTarget(int width, int height, QString *error)
+    {
+        if (width <= 0 || height <= 0)
+        {
+            if (error) *error = QStringLiteral("invalid viewport size");
+            return false;
+        }
+        if (width == targetWidth && height == targetHeight && hdrImage != VK_NULL_HANDLE)
+            return true;
+
+        vkDeviceWaitIdle(device);
+        destroyTarget();
+
+        if (!createImage(uint32_t(width), uint32_t(height), VK_FORMAT_R16G16B16A16_SFLOAT,
+                         VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
+                         hdrImage, hdrMemory) ||
+            !createImage(uint32_t(width), uint32_t(height), VK_FORMAT_R8G8B8A8_UNORM,
+                         VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
+                         outputImage, outputMemory) ||
+            !createImage(uint32_t(width), uint32_t(height), depthFormat,
+                         VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT,
+                         depthImage, depthMemory))
+        {
+            if (error) *error = QStringLiteral("failed to create Vulkan render targets");
+            return false;
+        }
+        hdrView = createImageView(hdrImage, VK_FORMAT_R16G16B16A16_SFLOAT, VK_IMAGE_ASPECT_COLOR_BIT);
+        outputView = createImageView(outputImage, VK_FORMAT_R8G8B8A8_UNORM, VK_IMAGE_ASPECT_COLOR_BIT);
+        depthView = createImageView(depthImage, depthFormat, VK_IMAGE_ASPECT_DEPTH_BIT);
+
+        VkImageView hdrAttachments[] = { hdrView, depthView };
+        VkFramebufferCreateInfo fb{};
+        fb.sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO;
+        fb.renderPass = hdrRenderPass;
+        fb.attachmentCount = 2;
+        fb.pAttachments = hdrAttachments;
+        fb.width = uint32_t(width);
+        fb.height = uint32_t(height);
+        fb.layers = 1;
+        if (vkCreateFramebuffer(device, &fb, nullptr, &hdrFramebuffer) != VK_SUCCESS)
+            return false;
+
+        VkFramebufferCreateInfo fb2{};
+        fb2.sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO;
+        fb2.renderPass = outputRenderPass;
+        fb2.attachmentCount = 1;
+        fb2.pAttachments = &outputView;
+        fb2.width = uint32_t(width);
+        fb2.height = uint32_t(height);
+        fb2.layers = 1;
+        if (vkCreateFramebuffer(device, &fb2, nullptr, &outputFramebuffer) != VK_SUCCESS)
+            return false;
+
+        if (!createBuffer(VkDeviceSize(width) * VkDeviceSize(height) * 4,
+                          VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+                          VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+                          stagingBuffer, stagingMemory))
+        {
+            if (error) *error = QStringLiteral("failed to create Vulkan staging buffer");
+            return false;
+        }
+        VkMemoryRequirements req{};
+        vkGetBufferMemoryRequirements(device, stagingBuffer, &req);
+        stagingSize = req.size;
+
+        updateTonemapDescriptor();
+
+        targetWidth = width;
+        targetHeight = height;
+        return true;
+    }
+
+    void destroyDeviceObjects()
+    {
+        if (device == VK_NULL_HANDLE)
+            return;
+        vkDeviceWaitIdle(device);
+        destroyTarget();
+        destroyAccelerationStructures();
+        if (opaquePipeline) { vkDestroyPipeline(device, opaquePipeline, nullptr); opaquePipeline = VK_NULL_HANDLE; }
+        if (rtPipeline) { vkDestroyPipeline(device, rtPipeline, nullptr); rtPipeline = VK_NULL_HANDLE; }
+        if (linePipeline) { vkDestroyPipeline(device, linePipeline, nullptr); linePipeline = VK_NULL_HANDLE; }
+        if (beamPipeline) { vkDestroyPipeline(device, beamPipeline, nullptr); beamPipeline = VK_NULL_HANDLE; }
+        if (smokePipeline) { vkDestroyPipeline(device, smokePipeline, nullptr); smokePipeline = VK_NULL_HANDLE; }
+        if (scenePipelineLayout) { vkDestroyPipelineLayout(device, scenePipelineLayout, nullptr); scenePipelineLayout = VK_NULL_HANDLE; }
+        if (sceneRtPipelineLayout) { vkDestroyPipelineLayout(device, sceneRtPipelineLayout, nullptr); sceneRtPipelineLayout = VK_NULL_HANDLE; }
+        if (sceneSetLayout) { vkDestroyDescriptorSetLayout(device, sceneSetLayout, nullptr); sceneSetLayout = VK_NULL_HANDLE; }
+        if (sceneRtSetLayout) { vkDestroyDescriptorSetLayout(device, sceneRtSetLayout, nullptr); sceneRtSetLayout = VK_NULL_HANDLE; }
+        if (descriptorPool) { vkDestroyDescriptorPool(device, descriptorPool, nullptr); descriptorPool = VK_NULL_HANDLE; }
+        if (staticBuffer) { vkDestroyBuffer(device, staticBuffer, nullptr); staticBuffer = VK_NULL_HANDLE; }
+        if (staticMemory) { vkFreeMemory(device, staticMemory, nullptr); staticMemory = VK_NULL_HANDLE; }
+        if (fixtureBuffer) { vkDestroyBuffer(device, fixtureBuffer, nullptr); fixtureBuffer = VK_NULL_HANDLE; }
+        if (fixtureMemory) { vkFreeMemory(device, fixtureMemory, nullptr); fixtureMemory = VK_NULL_HANDLE; }
+        if (lineBuffer) { vkDestroyBuffer(device, lineBuffer, nullptr); lineBuffer = VK_NULL_HANDLE; }
+        if (lineMemory) { vkFreeMemory(device, lineMemory, nullptr); lineMemory = VK_NULL_HANDLE; }
+        if (beamBuffer) { vkDestroyBuffer(device, beamBuffer, nullptr); beamBuffer = VK_NULL_HANDLE; }
+        if (beamMemory) { vkFreeMemory(device, beamMemory, nullptr); beamMemory = VK_NULL_HANDLE; }
+        if (smokeBuffer) { vkDestroyBuffer(device, smokeBuffer, nullptr); smokeBuffer = VK_NULL_HANDLE; }
+        if (smokeMemory) { vkFreeMemory(device, smokeMemory, nullptr); smokeMemory = VK_NULL_HANDLE; }
+        if (uboBuffer) { vkDestroyBuffer(device, uboBuffer, nullptr); uboBuffer = VK_NULL_HANDLE; }
+        if (uboMemory) { vkFreeMemory(device, uboMemory, nullptr); uboMemory = VK_NULL_HANDLE; }
+        if (lightsBuffer) { vkDestroyBuffer(device, lightsBuffer, nullptr); lightsBuffer = VK_NULL_HANDLE; }
+        if (lightsMemory) { vkFreeMemory(device, lightsMemory, nullptr); lightsMemory = VK_NULL_HANDLE; }
+        if (tonemapPipeline) { vkDestroyPipeline(device, tonemapPipeline, nullptr); tonemapPipeline = VK_NULL_HANDLE; }
+        if (tonemapLayout) { vkDestroyPipelineLayout(device, tonemapLayout, nullptr); tonemapLayout = VK_NULL_HANDLE; }
+        if (tonemapSetLayout) { vkDestroyDescriptorSetLayout(device, tonemapSetLayout, nullptr); tonemapSetLayout = VK_NULL_HANDLE; }
+        if (hdrSampler) { vkDestroySampler(device, hdrSampler, nullptr); hdrSampler = VK_NULL_HANDLE; }
+        if (toneUniformBuffer) { vkDestroyBuffer(device, toneUniformBuffer, nullptr); toneUniformBuffer = VK_NULL_HANDLE; }
+        if (toneUniformMemory) { vkFreeMemory(device, toneUniformMemory, nullptr); toneUniformMemory = VK_NULL_HANDLE; }
+        if (hdrRenderPass) { vkDestroyRenderPass(device, hdrRenderPass, nullptr); hdrRenderPass = VK_NULL_HANDLE; }
+        if (outputRenderPass) { vkDestroyRenderPass(device, outputRenderPass, nullptr); outputRenderPass = VK_NULL_HANDLE; }
+        if (pipelineCache) { vkDestroyPipelineCache(device, pipelineCache, nullptr); pipelineCache = VK_NULL_HANDLE; }
+        if (queryPool) { vkDestroyQueryPool(device, queryPool, nullptr); queryPool = VK_NULL_HANDLE; }
+        if (fence) { vkDestroyFence(device, fence, nullptr); fence = VK_NULL_HANDLE; }
+        if (commandPool) { vkDestroyCommandPool(device, commandPool, nullptr); commandPool = VK_NULL_HANDLE; }
+        vkDestroyDevice(device, nullptr);
+        device = VK_NULL_HANDLE;
+    }
+
+    bool ensureMappedBuffer(VkBuffer &buf, VkDeviceMemory &mem, VkDeviceSize &capacity,
+                            const void *data, size_t bytes,
+                            VkBufferUsageFlags usage = VK_BUFFER_USAGE_VERTEX_BUFFER_BIT);
+    bool buildAccelerationStructures(const Preview3DSceneFrame &frame, QString *error);
+    bool buildBlas(AccelerationData &as, VkBuffer vertexBuffer, int vertexCount,
+                   quint64 signature, QString *error);
+    void destroyAccelerationStructures();
+    void updateRayQueryDescriptors();
+    VkPipeline makeScenePipeline(VkShaderModule vert, VkShaderModule frag,
+                                 VkPipelineLayout layout, VkPrimitiveTopology topology,
+                                 bool depthWrite, int blendMode);
+    bool createSceneResources(QString *error);
+    void updateTonemapDescriptor();
+    bool uploadGeometry(const Preview3DSceneFrame &frame, int width, int height, QString *error);
+    void buildStaticGeometry(const Preview3DSceneFrame &frame, std::vector<P3DVertex> &out) const;
+    void buildFixtureGeometry(const Preview3DSceneFrame &frame, std::vector<P3DVertex> &out) const;
+    void buildLights(const Preview3DSceneFrame &frame, std::vector<P3DLight> &out) const;
+    void buildUnlitGeometry(const Preview3DSceneFrame &frame, std::vector<P3DVertex> &lines,
+                            std::vector<P3DVertex> &beams, std::vector<P3DVertex> &smoke) const;
+    bool createInstance(QString *error);
+    bool createDevice(QString *error);
+    bool createCommands(QString *error);
+};
+
+bool Preview3DVulkanRenderer::Impl::ensureMappedBuffer(VkBuffer &buf, VkDeviceMemory &mem,
+                                                      VkDeviceSize &capacity,
+                                                      const void *data, size_t bytes,
+                                                      VkBufferUsageFlags usage)
+{
+    if (bytes == 0)
+        return true;
+    if (capacity < bytes || buf == VK_NULL_HANDLE)
+    {
+        if (buf != VK_NULL_HANDLE)
+        {
+            vkDestroyBuffer(device, buf, nullptr);
+            buf = VK_NULL_HANDLE;
+        }
+        if (mem != VK_NULL_HANDLE)
+        {
+            vkFreeMemory(device, mem, nullptr);
+            mem = VK_NULL_HANDLE;
+        }
+        if (!createBuffer(VkDeviceSize(bytes), usage,
+                          VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+                          buf, mem))
+            return false;
+        VkMemoryRequirements req{};
+        vkGetBufferMemoryRequirements(device, buf, &req);
+        capacity = req.size;
+    }
+    void *mapped = nullptr;
+    if (vkMapMemory(device, mem, 0, bytes, 0, &mapped) != VK_SUCCESS)
+        return false;
+    memcpy(mapped, data, bytes);
+    vkUnmapMemory(device, mem);
+    return true;
+}
+
+VkPipeline Preview3DVulkanRenderer::Impl::makeScenePipeline(
+        VkShaderModule vert, VkShaderModule frag, VkPipelineLayout layout,
+        VkPrimitiveTopology topology, bool depthWrite, int blendMode)
+{
+    VkPipelineShaderStageCreateInfo stages[2]{};
+    stages[0].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+    stages[0].stage = VK_SHADER_STAGE_VERTEX_BIT;
+    stages[0].module = vert;
+    stages[0].pName = "main";
+    stages[1].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+    stages[1].stage = VK_SHADER_STAGE_FRAGMENT_BIT;
+    stages[1].module = frag;
+    stages[1].pName = "main";
+
+    VkVertexInputBindingDescription binding{};
+    binding.binding = 0;
+    binding.stride = sizeof(P3DVertex);
+    binding.inputRate = VK_VERTEX_INPUT_RATE_VERTEX;
+    VkVertexInputAttributeDescription attrs[3]{};
+    attrs[0].location = 0;
+    attrs[0].binding = 0;
+    attrs[0].format = VK_FORMAT_R32G32B32_SFLOAT;
+    attrs[0].offset = offsetof(P3DVertex, pos);
+    attrs[1].location = 1;
+    attrs[1].binding = 0;
+    attrs[1].format = VK_FORMAT_R32G32B32_SFLOAT;
+    attrs[1].offset = offsetof(P3DVertex, normal);
+    attrs[2].location = 2;
+    attrs[2].binding = 0;
+    attrs[2].format = VK_FORMAT_R32G32B32A32_SFLOAT;
+    attrs[2].offset = offsetof(P3DVertex, color);
+    VkPipelineVertexInputStateCreateInfo vi{};
+    vi.sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO;
+    vi.vertexBindingDescriptionCount = 1;
+    vi.pVertexBindingDescriptions = &binding;
+    vi.vertexAttributeDescriptionCount = 3;
+    vi.pVertexAttributeDescriptions = attrs;
+    VkPipelineInputAssemblyStateCreateInfo ia{};
+    ia.sType = VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO;
+    ia.topology = topology;
+    VkViewport viewport{ 0, 0, 1, 1, 0, 1 };
+    VkRect2D scissor{ { 0, 0 }, { 1, 1 } };
+    VkPipelineViewportStateCreateInfo vp{};
+    vp.sType = VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO;
+    vp.viewportCount = 1;
+    vp.pViewports = &viewport;
+    vp.scissorCount = 1;
+    vp.pScissors = &scissor;
+    VkPipelineRasterizationStateCreateInfo rs{};
+    rs.sType = VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO;
+    rs.polygonMode = VK_POLYGON_MODE_FILL;
+    rs.cullMode = VK_CULL_MODE_NONE;
+    rs.frontFace = VK_FRONT_FACE_COUNTER_CLOCKWISE;
+    rs.lineWidth = 1.0f;
+    VkPipelineMultisampleStateCreateInfo ms{};
+    ms.sType = VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO;
+    ms.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
+    VkPipelineDepthStencilStateCreateInfo dss{};
+    dss.sType = VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO;
+    dss.depthTestEnable = VK_TRUE;
+    dss.depthWriteEnable = depthWrite ? VK_TRUE : VK_FALSE;
+    dss.depthCompareOp = VK_COMPARE_OP_LESS_OR_EQUAL;
+    VkPipelineColorBlendAttachmentState cba{};
+    cba.colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT |
+                         VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
+    if (blendMode == 1)
+    {
+        cba.blendEnable = VK_TRUE;
+        cba.srcColorBlendFactor = VK_BLEND_FACTOR_SRC_ALPHA;
+        cba.dstColorBlendFactor = VK_BLEND_FACTOR_ONE;
+        cba.colorBlendOp = VK_BLEND_OP_ADD;
+        cba.srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
+        cba.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
+        cba.alphaBlendOp = VK_BLEND_OP_ADD;
+    }
+    else if (blendMode == 2)
+    {
+        cba.blendEnable = VK_TRUE;
+        cba.srcColorBlendFactor = VK_BLEND_FACTOR_SRC_ALPHA;
+        cba.dstColorBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+        cba.colorBlendOp = VK_BLEND_OP_ADD;
+        cba.srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
+        cba.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+        cba.alphaBlendOp = VK_BLEND_OP_ADD;
+    }
+    VkPipelineColorBlendStateCreateInfo cb{};
+    cb.sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO;
+    cb.attachmentCount = 1;
+    cb.pAttachments = &cba;
+    VkPipelineDynamicStateCreateInfo ds{};
+    ds.sType = VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO;
+    VkDynamicState dyn[] = { VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR };
+    ds.dynamicStateCount = 2;
+    ds.pDynamicStates = dyn;
+    VkGraphicsPipelineCreateInfo info{};
+    info.sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO;
+    info.stageCount = 2;
+    info.pStages = stages;
+    info.pVertexInputState = &vi;
+    info.pInputAssemblyState = &ia;
+    info.pViewportState = &vp;
+    info.pRasterizationState = &rs;
+    info.pMultisampleState = &ms;
+    info.pDepthStencilState = &dss;
+    info.pColorBlendState = &cb;
+    info.pDynamicState = &ds;
+    info.layout = layout;
+    info.renderPass = hdrRenderPass;
+    info.subpass = 0;
+    VkPipeline pipeline = VK_NULL_HANDLE;
+    if (vkCreateGraphicsPipelines(device, pipelineCache, 1, &info, nullptr, &pipeline) != VK_SUCCESS)
+        return VK_NULL_HANDLE;
+    return pipeline;
+}
+
+bool Preview3DVulkanRenderer::Impl::createSceneResources(QString *error)
+{
+    // Descriptor set layouts (raster and ray query variants).
+    VkDescriptorSetLayoutBinding bindings[3]{};
+    bindings[0].binding = 0;
+    bindings[0].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
+    bindings[0].descriptorCount = 1;
+    bindings[0].stageFlags = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
+    bindings[1].binding = 1;
+    bindings[1].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+    bindings[1].descriptorCount = 1;
+    bindings[1].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
+    VkDescriptorSetLayoutCreateInfo dsl{};
+    dsl.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
+    dsl.bindingCount = 2;
+    dsl.pBindings = bindings;
+    if (!checkVk(vkCreateDescriptorSetLayout(device, &dsl, nullptr, &sceneSetLayout),
+                 "vkCreateDescriptorSetLayout", error))
+        return false;
+
+    VkPipelineLayoutCreateInfo pl{};
+    pl.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
+    pl.setLayoutCount = 1;
+    pl.pSetLayouts = &sceneSetLayout;
+    if (!checkVk(vkCreatePipelineLayout(device, &pl, nullptr, &scenePipelineLayout),
+                 "vkCreatePipelineLayout", error))
+        return false;
+
+    if (rayQuery && accelerationStructure)
+    {
+        VkDescriptorSetLayoutBinding rtBindings[3]{};
+        rtBindings[0] = bindings[0];
+        rtBindings[1] = bindings[1];
+        rtBindings[2].binding = 2;
+        rtBindings[2].descriptorType = VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR;
+        rtBindings[2].descriptorCount = 1;
+        rtBindings[2].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
+        VkDescriptorSetLayoutCreateInfo rtl{};
+        rtl.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
+        rtl.bindingCount = 3;
+        rtl.pBindings = rtBindings;
+        if (!checkVk(vkCreateDescriptorSetLayout(device, &rtl, nullptr, &sceneRtSetLayout),
+                     "vkCreateDescriptorSetLayout(rt)", error))
+            return false;
+        VkPipelineLayoutCreateInfo rpl = pl;
+        rpl.pSetLayouts = &sceneRtSetLayout;
+        if (!checkVk(vkCreatePipelineLayout(device, &rpl, nullptr, &sceneRtPipelineLayout),
+                     "vkCreatePipelineLayout(rt)", error))
+            return false;
+    }
+
+    if (!createBuffer(sizeof(P3DUniforms), VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT,
+                      VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+                      uboBuffer, uboMemory) ||
+        !createBuffer(64 * sizeof(P3DLight), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+                      VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+                      lightsBuffer, lightsMemory))
+    {
+        if (error) *error = QStringLiteral("failed to allocate Vulkan scene buffers");
+        return false;
+    }
+    vkMapMemory(device, uboMemory, 0, sizeof(P3DUniforms), 0, &uboMapped);
+    vkMapMemory(device, lightsMemory, 0, 64 * sizeof(P3DLight), 0, &lightsMapped);
+
+    VkDescriptorPoolSize poolSizes[4]{};
+    poolSizes[0].type = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+    poolSizes[0].descriptorCount = 4;
+    poolSizes[1].type = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
+    poolSizes[1].descriptorCount = 8;
+    poolSizes[2].type = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+    poolSizes[2].descriptorCount = 4;
+    poolSizes[3].type = VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR;
+    poolSizes[3].descriptorCount = 4;
+    VkDescriptorPoolCreateInfo dpi{};
+    dpi.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
+    dpi.maxSets = 8;
+    dpi.poolSizeCount = 4;
+    dpi.pPoolSizes = poolSizes;
+    if (!checkVk(vkCreateDescriptorPool(device, &dpi, nullptr, &descriptorPool),
+                 "vkCreateDescriptorPool", error))
+        return false;
+
+    VkDescriptorSetAllocateInfo dsai{};
+    dsai.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
+    dsai.descriptorPool = descriptorPool;
+    dsai.descriptorSetCount = 1;
+    dsai.pSetLayouts = &sceneSetLayout;
+    if (!checkVk(vkAllocateDescriptorSets(device, &dsai, &sceneSet),
+                 "vkAllocateDescriptorSets", error))
+        return false;
+    if (sceneRtSetLayout != VK_NULL_HANDLE)
+    {
+        VkDescriptorSetAllocateInfo rtai{};
+        rtai.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
+        rtai.descriptorPool = descriptorPool;
+        rtai.descriptorSetCount = 1;
+        rtai.pSetLayouts = &sceneRtSetLayout;
+        if (!checkVk(vkAllocateDescriptorSets(device, &rtai, &sceneRtSet),
+                     "vkAllocateDescriptorSets(rt)", error))
+            return false;
+    }
+
+    VkDescriptorSetAllocateInfo tai{};
+    tai.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
+    tai.descriptorPool = descriptorPool;
+    tai.descriptorSetCount = 1;
+    tai.pSetLayouts = &tonemapSetLayout;
+    if (!checkVk(vkAllocateDescriptorSets(device, &tai, &tonemapSet),
+                 "vkAllocateDescriptorSets(tonemap)", error))
+        return false;
+
+    VkDescriptorBufferInfo uboInfo{ uboBuffer, 0, sizeof(P3DUniforms) };
+    VkDescriptorBufferInfo lightInfo{ lightsBuffer, 0, 64 * sizeof(P3DLight) };
+    VkWriteDescriptorSet writes[4]{};
+    writes[0].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+    writes[0].dstSet = sceneSet;
+    writes[0].dstBinding = 0;
+    writes[0].descriptorCount = 1;
+    writes[0].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
+    writes[0].pBufferInfo = &uboInfo;
+    writes[1].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+    writes[1].dstSet = sceneSet;
+    writes[1].dstBinding = 1;
+    writes[1].descriptorCount = 1;
+    writes[1].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+    writes[1].pBufferInfo = &lightInfo;
+    vkUpdateDescriptorSets(device, 2, writes, 0, nullptr);
+    if (sceneRtSet != VK_NULL_HANDLE)
+    {
+        writes[2] = writes[0];
+        writes[2].dstSet = sceneRtSet;
+        writes[3] = writes[1];
+        writes[3].dstSet = sceneRtSet;
+        vkUpdateDescriptorSets(device, 2, &writes[2], 0, nullptr);
+    }
+
+    VkShaderModule vert = createShaderModule(p3d_preview3d_vert,
+                                              sizeof(p3d_preview3d_vert) / sizeof(uint32_t));
+    VkShaderModule frag = createShaderModule(p3d_preview3d_frag,
+                                              sizeof(p3d_preview3d_frag) / sizeof(uint32_t));
+    if (vert == VK_NULL_HANDLE || frag == VK_NULL_HANDLE)
+    {
+        if (error) *error = QStringLiteral("failed to create preview3d shader modules");
+        return false;
+    }
+    opaquePipeline = makeScenePipeline(vert, frag, scenePipelineLayout,
+                                       VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, true, 0);
+    vkDestroyShaderModule(device, frag, nullptr);
+    if (opaquePipeline == VK_NULL_HANDLE)
+    {
+        vkDestroyShaderModule(device, vert, nullptr);
+        if (error) *error = QStringLiteral("failed to create opaque pipeline");
+        return false;
+    }
+    if (sceneRtPipelineLayout != VK_NULL_HANDLE)
+    {
+        VkShaderModule rtFrag = createShaderModule(p3d_preview3d_rt_frag,
+                                                    sizeof(p3d_preview3d_rt_frag) / sizeof(uint32_t));
+        if (rtFrag != VK_NULL_HANDLE)
+        {
+            rtPipeline = makeScenePipeline(vert, rtFrag, sceneRtPipelineLayout,
+                                           VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, true, 0);
+            vkDestroyShaderModule(device, rtFrag, nullptr);
+        }
+    }
+    vkDestroyShaderModule(device, vert, nullptr);
+
+    VkShaderModule uvert = createShaderModule(p3d_unlit_vert,
+                                               sizeof(p3d_unlit_vert) / sizeof(uint32_t));
+    VkShaderModule ufrag = createShaderModule(p3d_unlit_frag,
+                                               sizeof(p3d_unlit_frag) / sizeof(uint32_t));
+    if (uvert == VK_NULL_HANDLE || ufrag == VK_NULL_HANDLE)
+    {
+        if (error) *error = QStringLiteral("failed to create unlit shader modules");
+        return false;
+    }
+    linePipeline = makeScenePipeline(uvert, ufrag, scenePipelineLayout,
+                                     VK_PRIMITIVE_TOPOLOGY_LINE_LIST, false, 0);
+    beamPipeline = makeScenePipeline(uvert, ufrag, scenePipelineLayout,
+                                     VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, false, 1);
+    smokePipeline = makeScenePipeline(uvert, ufrag, scenePipelineLayout,
+                                      VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, false, 2);
+    vkDestroyShaderModule(device, uvert, nullptr);
+    vkDestroyShaderModule(device, ufrag, nullptr);
+    if (linePipeline == VK_NULL_HANDLE || beamPipeline == VK_NULL_HANDLE ||
+        smokePipeline == VK_NULL_HANDLE)
+    {
+        if (error) *error = QStringLiteral("failed to create unlit pipelines");
+        return false;
+    }
+    return true;
+}
+
+void Preview3DVulkanRenderer::Impl::updateTonemapDescriptor()
+{
+    if (tonemapSet == VK_NULL_HANDLE || hdrView == VK_NULL_HANDLE)
+        return;
+    VkDescriptorImageInfo imageInfo{};
+    imageInfo.sampler = hdrSampler;
+    imageInfo.imageView = hdrView;
+    imageInfo.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    VkDescriptorBufferInfo bufferInfo{ toneUniformBuffer, 0, 16 };
+    VkWriteDescriptorSet writes[2]{};
+    writes[0].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+    writes[0].dstSet = tonemapSet;
+    writes[0].dstBinding = 0;
+    writes[0].descriptorCount = 1;
+    writes[0].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+    writes[0].pImageInfo = &imageInfo;
+    writes[1].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+    writes[1].dstSet = tonemapSet;
+    writes[1].dstBinding = 1;
+    writes[1].descriptorCount = 1;
+    writes[1].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
+    writes[1].pBufferInfo = &bufferInfo;
+    vkUpdateDescriptorSets(device, 2, writes, 0, nullptr);
+}
+
+namespace
+{
+
+QVector4D srgbToLinear(const QColor &c, float alpha = 1.0f)
+{
+    auto lin = [](float v) {
+        v = qBound(0.0f, v, 1.0f);
+        return (v <= 0.04045f) ? (v / 12.92f) : qPow((v + 0.055f) / 1.055f, 2.4f);
+    };
+    const QColor color = c.isValid() ? c : QColor(220, 220, 220);
+    return QVector4D(lin(float(color.redF())), lin(float(color.greenF())),
+                     lin(float(color.blueF())), alpha);
+}
+
+QQuaternion fixtureRot(const FixtureInstance &fi)
+{
+    return QQuaternion::fromAxisAndAngle(QVector3D(0, 0, 1), fi.yaw)
+         * QQuaternion::fromAxisAndAngle(QVector3D(1, 0, 0), fi.pitch);
+}
+
+QColor fixtureColor(const FixtureInstance &fi)
+{
+    if (fi.live)
+        return fi.liveColor;
+    return fi.color;
+}
+
+} // namespace
+
+void Preview3DVulkanRenderer::Impl::buildStaticGeometry(
+        const Preview3DSceneFrame &frame, std::vector<P3DVertex> &out) const
+{
+    out.clear();
+    if (frame.roomX1 > frame.roomX0 && frame.roomY1 > frame.roomY0 &&
+        frame.zTop > frame.zFloor)
+    {
+        const float z = float(frame.zFloor);
+        appendQuad(out, QVector3D(float(frame.roomX0), float(frame.roomY0), z),
+                   QVector3D(float(frame.roomX1), float(frame.roomY0), z),
+                   QVector3D(float(frame.roomX1), float(frame.roomY1), z),
+                   QVector3D(float(frame.roomX0), float(frame.roomY1), z),
+                   QVector3D(0, 0, 1), srgbToLinear(QColor(40, 49, 61)));
+    }
+    if (frame.stageX > 0.0 && frame.stageY > 0.0)
+    {
+        const double bottom = qMin(frame.zFloor, -0.05);
+        const QVector3D c(float(frame.stageX * 0.5), float(frame.stageY * 0.5),
+                          float((bottom + 0.0) * 0.5));
+        const QVector3D size(float(frame.stageX), float(frame.stageY),
+                             float(-bottom));
+        appendBox(out, c, QQuaternion(), size, srgbToLinear(QColor(64, 48, 36)));
+    }
+    for (const Preview3DTrussSegmentSnapshot &seg : frame.trussSegments)
+    {
+        const QVector3D delta = seg.b - seg.a;
+        const float len = delta.length();
+        if (len < 1e-4f)
+            continue;
+        const QVector3D dir = delta / len;
+        QQuaternion rot = QQuaternion::rotationTo(QVector3D(0, 1, 0), dir);
+        const QVector4D color = srgbToLinear(seg.color.darker(seg.chord ? 100 : 130));
+        appendCylinder(out, (seg.a + seg.b) * 0.5f, rot, qMax(0.008, seg.radius),
+                       len, color, 6);
+    }
+}
+
+void Preview3DVulkanRenderer::Impl::buildFixtureGeometry(
+        const Preview3DSceneFrame &frame, std::vector<P3DVertex> &out) const
+{
+    out.clear();
+    const QVector4D shell = srgbToLinear(QColor(58, 60, 66));
+    const QVector4D metal = srgbToLinear(QColor(78, 82, 89));
+    for (const FixtureInstance &fi : frame.fixtures)
+    {
+        if (!fi.visible)
+            continue;
+        const QVector3D pos = fi.pos;
+        const QVector3D size(qMax(0.05f, fi.size.x()), qMax(0.05f, fi.size.y()),
+                             qMax(0.05f, fi.size.z()));
+        const QQuaternion rot = fixtureRot(fi);
+        const bool live = fi.live;
+        const double inten = live ? fi.liveIntensity : 1.0;
+        const QColor baseColor = fixtureColor(fi);
+        const float lensAlpha = (inten > 0.02 || !live) ? 0.2f : 1.0f;
+        const QVector4D lens = inten > 0.02 || !live
+                ? srgbToLinear(baseColor, lensAlpha)
+                : srgbToLinear(QColor(12, 12, 14));
+        const double yHalf = size.y() * 0.5;
+
+        switch (fi.model)
+        {
+        case FixtureModel::Dimmer:
+            appendBox(out, pos, rot, size, shell);
+            appendBox(out, pos + rot.rotatedVector(QVector3D(0, yHalf + 0.004f, 0)),
+                      rot, QVector3D(size.x() * 0.8f, 0.01f, size.z() * 0.65f),
+                      srgbToLinear(QColor(25, 26, 30)));
+            break;
+        case FixtureModel::Lamp:
+        {
+            const double radius = qMax(0.05, qMax(size.x(), size.z()) * 0.5);
+            const double len = qMax(double(size.y()), radius * 1.3);
+            appendCylinder(out, pos, rot, radius, len, shell, 14);
+            appendCylinder(out, pos + rot.rotatedVector(QVector3D(0, float(len * 0.5 + 0.02), 0)),
+                           rot, radius * 0.8, 0.02, lens, 14);
+            break;
+        }
+        case FixtureModel::Bar:
+        {
+            appendBox(out, pos, rot, size, shell);
+            const int cols = qMax(1, fi.ledCols);
+            const int rows = qMax(1, fi.ledRows);
+            const double dx = size.x() / cols;
+            const double dz = size.z() / rows;
+            int drawn = 0;
+            for (int r = 0; r < rows && drawn < 32; ++r)
+            {
+                for (int c = 0; c < cols && drawn < 32; ++c, ++drawn)
+                {
+                    const QVector3D local(-size.x() * 0.5f + float(dx * (c + 0.5)),
+                                          float(yHalf + 0.006),
+                                          -size.z() * 0.5f + float(dz * (r + 0.5)));
+                    QColor pc = baseColor;
+                    double headInten = inten;
+                    const int idx = r * cols + c;
+                    if (live && !fi.liveHeads.isEmpty())
+                    {
+                        pc = fi.liveHeads.at(idx % fi.liveHeads.size());
+                        if (idx < fi.liveHeadIntensity.size())
+                            headInten = fi.liveHeadIntensity.at(idx);
+                    }
+                    const QVector4D lc = headInten > 0.02 || !live
+                            ? srgbToLinear(pc, 0.2f) : srgbToLinear(QColor(10, 10, 12));
+                    appendBox(out, pos + rot.rotatedVector(local), rot,
+                              QVector3D(qMax(0.012f, float(qMin(dx, dz) * 0.7)),
+                                        0.008f,
+                                        qMax(0.012f, float(qMin(dx, dz) * 0.7))), lc);
+                }
+            }
+            break;
+        }
+        case FixtureModel::Derby:
+        {
+            const double radius = qMax(0.05, qMax(size.x(), size.y()) * 0.42);
+            appendCylinder(out, pos + rot.rotatedVector(QVector3D(0, 0, -size.z() * 0.3f)),
+                           rot, radius, qMax(0.04, size.z() * 0.35), shell, 14);
+            appendCylinder(out, pos + rot.rotatedVector(QVector3D(0, 0, size.z() * 0.15f)),
+                           rot, radius * 0.8, qMax(0.04, size.z() * 0.3), lens, 14);
+            break;
+        }
+        case FixtureModel::MovingHead:
+        {
+            appendBox(out, pos + QVector3D(0, 0, size.z() * 0.42f), QQuaternion(),
+                      QVector3D(size.x() * 0.85f, size.y() * 0.7f, size.z() * 0.16f), shell);
+            appendBox(out, pos + QVector3D(0, 0, size.z() * 0.28f), QQuaternion(),
+                      QVector3D(size.x() * 0.3f, size.y() * 0.4f, size.z() * 0.25f), metal);
+            QQuaternion head = rot;
+            if (live && fi.liveDirValid)
+                head = QQuaternion::rotationTo(QVector3D(0, 1, 0), fi.liveDir.normalized());
+            appendCylinder(out, pos + head.rotatedVector(QVector3D(0, 0.05f, 0)), head,
+                           qMax(0.05, size.x() * 0.32), size.x() * 0.7, shell, 12);
+            appendCylinder(out, pos + head.rotatedVector(QVector3D(0, float(size.x() * 0.36 + 0.05), 0)),
+                           head, qMax(0.04, size.x() * 0.24), 0.02, lens, 12);
+            break;
+        }
+        case FixtureModel::Scanner:
+        {
+            appendBox(out, pos + QVector3D(0, 0, -size.z() * 0.22f), rot,
+                      QVector3D(size.x(), size.y(), size.z() * 0.55f), shell);
+            QQuaternion head = rot;
+            if (live && fi.liveDirValid)
+                head = QQuaternion::rotationTo(QVector3D(0, 1, 0), fi.liveDir.normalized());
+            appendBox(out, pos + QVector3D(0, 0, size.z() * 0.22f), head,
+                      QVector3D(size.x() * 0.6f, size.y() * 0.55f, size.z() * 0.4f), metal);
+            appendCylinder(out, pos + QVector3D(0, 0, size.z() * 0.24f)
+                           + head.rotatedVector(QVector3D(0, size.y() * 0.3f, 0)),
+                           head, qMin(size.x(), size.y()) * 0.16, 0.02, lens, 10);
+            break;
+        }
+        case FixtureModel::Strobe:
+            appendBox(out, pos, rot, size, shell);
+            appendBox(out, pos + rot.rotatedVector(QVector3D(0, yHalf + 0.006f, 0)),
+                      rot, QVector3D(size.x() * 0.85f, 0.01f, size.z() * 0.62f), lens);
+            break;
+        case FixtureModel::Laser:
+            appendBox(out, pos, rot, size, shell);
+            appendCylinder(out, pos + rot.rotatedVector(QVector3D(0, yHalf + 0.008f, 0)),
+                           rot, qMin(size.x(), size.z()) * 0.16, 0.015, lens, 10);
+            break;
+        case FixtureModel::Smoke:
+            appendBox(out, pos, rot, size, shell);
+            appendCylinder(out, pos + rot.rotatedVector(
+                               QVector3D(0, yHalf * 0.96f, size.z() * 0.26f)),
+                           rot, qMax(0.015, qMin(size.x(), size.z()) * 0.12),
+                           size.y() * 0.32, metal, 10);
+            if (fi.hasLight)
+            {
+                const double li = live ? fi.lightIntensity : 1.0;
+                const QVector4D lc = li > 0.02
+                        ? srgbToLinear(live ? fi.lightColor : fi.color, 0.2f)
+                        : srgbToLinear(QColor(10, 10, 12));
+                appendCylinder(out, pos + rot.rotatedVector(
+                                   QVector3D(0, yHalf + 0.01f, size.z() * 0.18f)),
+                               rot, qMax(0.015, qMin(size.x(), size.z()) * 0.13), 0.02, lc, 10);
+            }
+            break;
+        default: // Par
+        {
+            const double radius = qMax(0.05, qMax(size.x(), size.z()) * 0.5);
+            const double len = qMax(double(size.y()), radius * 1.1);
+            appendCylinder(out, pos, rot, radius, len, shell, 14);
+            appendCylinder(out, pos + rot.rotatedVector(QVector3D(0, float(len * 0.5 + 0.02), 0)),
+                           rot, radius * 0.82, 0.02, lens, 14);
+            appendBox(out, pos - rot.rotatedVector(QVector3D(0, float(len * 0.12), float(radius + 0.022))),
+                      rot, QVector3D(size.x() * 0.6f, size.y() * 0.6f, 0.03f), metal);
+            break;
+        }
+        }
+    }
+}
+
+void Preview3DVulkanRenderer::Impl::buildLights(
+        const Preview3DSceneFrame &frame, std::vector<P3DLight> &out) const
+{
+    out.clear();
+    for (const FixtureInstance &fi : frame.fixtures)
+    {
+        if (!fi.visible || out.size() >= 64)
+            continue;
+        if (fi.model == FixtureModel::Smoke && !fi.hasLight)
+            continue;
+        double intensity = 0.0;
+        QColor color;
+        if (fi.live)
+        {
+            if (fi.model == FixtureModel::Smoke)
+            {
+                intensity = fi.lightIntensity;
+                color = fi.lightColor;
+            }
+            else
+            {
+                intensity = fi.liveIntensity;
+                color = fi.liveColor;
+            }
+        }
+        else if (frame.beamPreview)
+        {
+            intensity = 1.0;
+            color = fi.color;
+        }
+        if (intensity <= 0.005)
+            continue;
+
+        const QQuaternion rot = fixtureRot(fi);
+        QVector3D forward = rot.rotatedVector(QVector3D(0, 1, 0)).normalized();
+        if (fi.live && fi.liveDirValid)
+            forward = fi.liveDir.normalized();
+        const QVector3D origin = fi.pos + forward * (qMax(0.05f, fi.size.y()) * 0.5f + 0.02f);
+        const float halfAngle = qDegreesToRadians(qBound(2.0, fi.beamDeg, 170.0) * 0.5f);
+
+        P3DLight light{};
+        light.origin[0] = origin.x(); light.origin[1] = origin.y();
+        light.origin[2] = origin.z(); light.origin[3] = 0.0f; // spot
+        light.direction[0] = forward.x(); light.direction[1] = forward.y();
+        light.direction[2] = forward.z();
+        const double diag = qMax(8.0, 2.0 * qMax(frame.roomX1 - frame.roomX0,
+                                                 frame.roomY1 - frame.roomY0));
+        light.direction[3] = float(qBound(6.0, diag, 80.0));
+        const QVector4D linear = srgbToLinear(color);
+        light.colorIntensity[0] = linear.x();
+        light.colorIntensity[1] = linear.y();
+        light.colorIntensity[2] = linear.z();
+        light.colorIntensity[3] = float(intensity);
+        light.params[0] = qCos(halfAngle * 1.05f);
+        light.params[1] = qCos(halfAngle * 0.75f);
+        light.params[2] = 0.05f;
+        light.params[3] = (activeTier == Tier::Raster) ? 0.0f : 1.0f;
+        out.push_back(light);
+    }
+}
+
+void Preview3DVulkanRenderer::Impl::buildUnlitGeometry(
+        const Preview3DSceneFrame &frame, std::vector<P3DVertex> &lines,
+        std::vector<P3DVertex> &beams, std::vector<P3DVertex> &smoke) const
+{
+    lines.clear();
+    beams.clear();
+    smoke.clear();
+    if (frame.showGrid && frame.roomX1 > frame.roomX0 && frame.roomY1 > frame.roomY0)
+    {
+        const QVector4D gridColor = srgbToLinear(QColor(70, 92, 116), 0.65f);
+        const float z = float(frame.zFloor + 0.003);
+        const double minX = qCeil(frame.roomX0);
+        const double maxX = qFloor(frame.roomX1);
+        const double minY = qCeil(frame.roomY0);
+        const double maxY = qFloor(frame.roomY1);
+        auto line = [&](const QVector3D &a, const QVector3D &b) {
+            appendVert(lines, a, QVector3D(0, 0, 1), gridColor);
+            appendVert(lines, b, QVector3D(0, 0, 1), gridColor);
+        };
+        int guard = 0;
+        for (double x = minX; x <= maxX && guard < 256; x += 1.0, ++guard)
+            line(QVector3D(float(x), float(frame.roomY0), z),
+                 QVector3D(float(x), float(frame.roomY1), z));
+        guard = 0;
+        for (double y = minY; y <= maxY && guard < 256; y += 1.0, ++guard)
+            line(QVector3D(float(frame.roomX0), float(y), z),
+                 QVector3D(float(frame.roomX1), float(y), z));
+    }
+    if (frame.roomX1 > frame.roomX0 && frame.roomY1 > frame.roomY0 &&
+        frame.zTop > frame.zFloor)
+    {
+        const QVector4D edgeColor = srgbToLinear(QColor(84, 108, 136), 0.85f);
+        const QVector3D c[8] = {
+            QVector3D(float(frame.roomX0), float(frame.roomY0), float(frame.zFloor)),
+            QVector3D(float(frame.roomX1), float(frame.roomY0), float(frame.zFloor)),
+            QVector3D(float(frame.roomX1), float(frame.roomY1), float(frame.zFloor)),
+            QVector3D(float(frame.roomX0), float(frame.roomY1), float(frame.zFloor)),
+            QVector3D(float(frame.roomX0), float(frame.roomY0), float(frame.zTop)),
+            QVector3D(float(frame.roomX1), float(frame.roomY0), float(frame.zTop)),
+            QVector3D(float(frame.roomX1), float(frame.roomY1), float(frame.zTop)),
+            QVector3D(float(frame.roomX0), float(frame.roomY1), float(frame.zTop))
+        };
+        static const int edges[12][2] = {
+            {0,1},{1,2},{2,3},{3,0},{4,5},{5,6},{6,7},{7,4},{0,4},{1,5},{2,6},{3,7}
+        };
+        for (const auto &e : edges)
+        {
+            appendVert(lines, c[e[0]], QVector3D(0, 0, 1), edgeColor);
+            appendVert(lines, c[e[1]], QVector3D(0, 0, 1), edgeColor);
+        }
+    }
+    for (const Preview3DBeamSnapshot &beam : frame.beams)
+    {
+        const QVector4D color = srgbToLinear(beam.color,
+                qBound(0.0f, float(beam.alpha) / 255.0f * 1.1f, 1.0f));
+        if (beam.rectangular)
+            appendBeamFrustum(beams, beam.origin, beam.rotation, beam.halfWidth,
+                              beam.halfHeight, qMax(0.1, beam.length), color);
+        else
+            appendCone(beams, beam.origin, beam.rotation, beam.beamDeg,
+                       qMax(0.1, beam.length), color, 18);
+    }
+    for (const Preview3DSmokeSnapshot &puff : frame.smoke)
+    {
+        const QVector3D r = frame.right.normalized();
+        const QVector3D u = frame.up.normalized();
+        const float h = float(qMax(0.02, puff.size));
+        const QVector4D color = srgbToLinear(puff.color,
+                qBound(0.0f, float(puff.alpha) * 1.4f, 1.0f));
+        const QVector3D p0 = puff.pos - r * h - u * h;
+        const QVector3D p1 = puff.pos + r * h - u * h;
+        const QVector3D p2 = puff.pos + r * h + u * h;
+        const QVector3D p3 = puff.pos - r * h + u * h;
+        appendQuad(smoke, p0, p1, p2, p3, -frame.forward.normalized(), color);
+    }
+}
+
+bool Preview3DVulkanRenderer::Impl::uploadGeometry(
+        const Preview3DSceneFrame &frame, int width, int height, QString *error)
+{
+    quint64 ssig = 0x123456789abcdef0ULL;
+    ssig = hashFloat(ssig, float(frame.roomX0));
+    ssig = hashFloat(ssig, float(frame.roomX1));
+    ssig = hashFloat(ssig, float(frame.roomY0));
+    ssig = hashFloat(ssig, float(frame.roomY1));
+    ssig = hashFloat(ssig, float(frame.zFloor));
+    ssig = hashFloat(ssig, float(frame.zTop));
+    ssig = hashFloat(ssig, float(frame.stageX));
+    ssig = hashFloat(ssig, float(frame.stageY));
+    ssig = hashCombine(ssig, quint64(frame.trussSegments.size()));
+    for (const Preview3DTrussSegmentSnapshot &seg : frame.trussSegments)
+    {
+        ssig = hashFloat(ssig, seg.a.x()); ssig = hashFloat(ssig, seg.a.y());
+        ssig = hashFloat(ssig, seg.a.z()); ssig = hashFloat(ssig, seg.b.x());
+        ssig = hashFloat(ssig, seg.b.y()); ssig = hashFloat(ssig, seg.b.z());
+        ssig = hashFloat(ssig, float(seg.radius));
+        ssig = hashCombine(ssig, quint64(seg.color.rgba()));
+        ssig = hashCombine(ssig, seg.chord ? 1 : 0);
+    }
+
+    quint64 fsig = 0xfedcba9876543210ULL;
+    fsig = hashCombine(fsig, quint64(frame.fixtures.size()));
+    for (const FixtureInstance &fi : frame.fixtures)
+    {
+        fsig = hashCombine(fsig, fi.id);
+        fsig = hashCombine(fsig, fi.visible ? 1 : 0);
+        fsig = hashCombine(fsig, int(fi.model));
+        fsig = hashFloat(fsig, fi.pos.x()); fsig = hashFloat(fsig, fi.pos.y());
+        fsig = hashFloat(fsig, fi.pos.z());
+        fsig = hashFloat(fsig, fi.size.x()); fsig = hashFloat(fsig, fi.size.y());
+        fsig = hashFloat(fsig, fi.size.z());
+        fsig = hashFloat(fsig, float(fi.yaw)); fsig = hashFloat(fsig, float(fi.pitch));
+        fsig = hashCombine(fsig, fi.color.rgba());
+        fsig = hashCombine(fsig, fi.live ? 1 : 0);
+        fsig = hashFloat(fsig, float(fi.liveIntensity));
+        fsig = hashCombine(fsig, fi.liveColor.rgba());
+        fsig = hashFloat(fsig, fi.liveDir.x()); fsig = hashFloat(fsig, fi.liveDir.y());
+        fsig = hashFloat(fsig, fi.liveDir.z());
+        fsig = hashCombine(fsig, fi.liveDirValid ? 1 : 0);
+        fsig = hashCombine(fsig, fi.ledCols * 1000 + fi.ledRows);
+        fsig = hashCombine(fsig, fi.liveHeads.size());
+        for (const QColor &c : fi.liveHeads)
+            fsig = hashCombine(fsig, c.rgba());
+    }
+
+    if (!staticValid || ssig != staticSignature)
+    {
+        std::vector<P3DVertex> verts;
+        buildStaticGeometry(frame, verts);
+        VkBufferUsageFlags rtUsage = accelerationStructure
+                ? (VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR |
+                   VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT) : 0;
+        if (!ensureMappedBuffer(staticBuffer, staticMemory, staticCapacity,
+                                verts.empty() ? nullptr : verts.data(),
+                                verts.size() * sizeof(P3DVertex),
+                                VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | rtUsage))
+        {
+            if (error) *error = QStringLiteral("failed to upload static Vulkan geometry");
+            return false;
+        }
+        staticVertexCount = int(verts.size());
+        staticSignature = ssig;
+        staticValid = true;
+        ++staticUploads;
+    }
+    if (!fixtureValid || fsig != fixtureSignature)
+    {
+        std::vector<P3DVertex> verts;
+        buildFixtureGeometry(frame, verts);
+        VkBufferUsageFlags rtUsage = accelerationStructure
+                ? (VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR |
+                   VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT) : 0;
+        if (!ensureMappedBuffer(fixtureBuffer, fixtureMemory, fixtureCapacity,
+                                verts.empty() ? nullptr : verts.data(),
+                                verts.size() * sizeof(P3DVertex),
+                                VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | rtUsage))
+        {
+            if (error) *error = QStringLiteral("failed to upload fixture Vulkan geometry");
+            return false;
+        }
+        fixtureVertexCount = int(verts.size());
+        fixtureSignature = fsig;
+        fixtureValid = true;
+    }
+
+    std::vector<P3DVertex> lines, beams, smoke;
+    buildUnlitGeometry(frame, lines, beams, smoke);
+    if (!ensureMappedBuffer(lineBuffer, lineMemory, lineCapacity,
+                            lines.empty() ? nullptr : lines.data(),
+                            lines.size() * sizeof(P3DVertex)) ||
+        !ensureMappedBuffer(beamBuffer, beamMemory, beamCapacity,
+                            beams.empty() ? nullptr : beams.data(),
+                            beams.size() * sizeof(P3DVertex)) ||
+        !ensureMappedBuffer(smokeBuffer, smokeMemory, smokeCapacity,
+                            smoke.empty() ? nullptr : smoke.data(),
+                            smoke.size() * sizeof(P3DVertex)))
+    {
+        if (error) *error = QStringLiteral("failed to upload Vulkan effect geometry");
+        return false;
+    }
+    lineVertexCount = int(lines.size());
+    beamVertexCount = int(beams.size());
+    smokeVertexCount = int(smoke.size());
+
+    std::vector<P3DLight> lights;
+    buildLights(frame, lights);
+    if (!lights.empty())
+        memcpy(lightsMapped, lights.data(), lights.size() * sizeof(P3DLight));
+
+    QMatrix4x4 view;
+    view.lookAt(frame.eye, frame.target, frame.up.normalized());
+    const double aspect = (height > 0) ? double(width) / double(height) : 1.0;
+    const double fov = qBound(0.1, double(frame.fovY), 3.0);
+    const double f = 1.0 / qTan(fov * 0.5);
+    const double nearP = qMax(0.01, double(frame.nearPlane));
+    const double farP = 1000.0;
+    QMatrix4x4 proj;
+    proj(0, 0) = float(f / aspect);
+    proj(1, 1) = float(-f);
+    proj(2, 2) = float(-farP / (farP - nearP));
+    proj(2, 3) = float(-farP * nearP / (farP - nearP));
+    proj(3, 2) = -1.0f;
+    proj(3, 3) = 0.0f;
+    const QMatrix4x4 vp = proj * view;
+
+    P3DUniforms uniforms{};
+    memcpy(uniforms.viewProj, vp.constData(), 16 * sizeof(float));
+    uniforms.cameraPos[0] = frame.eye.x();
+    uniforms.cameraPos[1] = frame.eye.y();
+    uniforms.cameraPos[2] = frame.eye.z();
+    uniforms.cameraPos[3] = 1.0f;
+    uniforms.ambient[0] = float(qBound(0.0, double(frame.ambient), 1.0));
+    uniforms.ambient[1] = 0.0f;
+    uniforms.ambient[2] = 0.0f;
+    uniforms.ambient[3] = 0.0f;
+    uniforms.params[0] = 1.1f;
+    uniforms.params[1] = float(lights.size());
+    uniforms.params[2] = 0.0f;
+    uniforms.params[3] = useRayQueryPipeline ? 1.0f : 0.0f;
+    memcpy(uboMapped, &uniforms, sizeof(uniforms));
+    return true;
+}
+
+void Preview3DVulkanRenderer::Impl::destroyAccelerationStructures()
+{
+    if (device == VK_NULL_HANDLE)
+        return;
+    auto destroyOne = [&](AccelerationData &as) {
+        if (as.handle != VK_NULL_HANDLE && pDestroyAS != nullptr)
+            pDestroyAS(device, as.handle, nullptr);
+        as.handle = VK_NULL_HANDLE;
+        if (as.buffer != VK_NULL_HANDLE) { vkDestroyBuffer(device, as.buffer, nullptr); as.buffer = VK_NULL_HANDLE; }
+        if (as.memory != VK_NULL_HANDLE) { vkFreeMemory(device, as.memory, nullptr); as.memory = VK_NULL_HANDLE; }
+        as.valid = false;
+        as.signature = 0;
+    };
+    destroyOne(staticBlas);
+    destroyOne(fixtureBlas);
+    if (tlas != VK_NULL_HANDLE && pDestroyAS != nullptr)
+        pDestroyAS(device, tlas, nullptr);
+    tlas = VK_NULL_HANDLE;
+    if (tlasBuffer != VK_NULL_HANDLE) { vkDestroyBuffer(device, tlasBuffer, nullptr); tlasBuffer = VK_NULL_HANDLE; }
+    if (tlasMemory != VK_NULL_HANDLE) { vkFreeMemory(device, tlasMemory, nullptr); tlasMemory = VK_NULL_HANDLE; }
+    if (tlasInstanceBuffer != VK_NULL_HANDLE) { vkDestroyBuffer(device, tlasInstanceBuffer, nullptr); tlasInstanceBuffer = VK_NULL_HANDLE; }
+    if (tlasInstanceMemory != VK_NULL_HANDLE) { vkFreeMemory(device, tlasInstanceMemory, nullptr); tlasInstanceMemory = VK_NULL_HANDLE; }
+    tlasInstanceCapacity = 0;
+    tlasValid = false;
+    tlasDirty = true;
+}
+
+bool Preview3DVulkanRenderer::Impl::buildBlas(AccelerationData &as, VkBuffer vertexBuffer,
+                                              int vertexCount, quint64 signature,
+                                              QString *error)
+{
+    if (!accelerationStructure || vertexCount < 3 || vertexBuffer == VK_NULL_HANDLE)
+        return false;
+    if (as.valid && as.signature == signature)
+        return true;
+
+    vkDeviceWaitIdle(device);
+    if (as.handle != VK_NULL_HANDLE && pDestroyAS != nullptr)
+        pDestroyAS(device, as.handle, nullptr);
+    as.handle = VK_NULL_HANDLE;
+    if (as.buffer != VK_NULL_HANDLE) { vkDestroyBuffer(device, as.buffer, nullptr); as.buffer = VK_NULL_HANDLE; }
+    if (as.memory != VK_NULL_HANDLE) { vkFreeMemory(device, as.memory, nullptr); as.memory = VK_NULL_HANDLE; }
+    as.valid = false;
+
+    VkBufferDeviceAddressInfo addressInfo{};
+    addressInfo.sType = VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO;
+    addressInfo.buffer = vertexBuffer;
+    const VkDeviceAddress vertexAddress = vkGetBufferDeviceAddress(device, &addressInfo);
+    if (vertexAddress == 0)
+    {
+        if (error) *error = QStringLiteral("Vulkan buffer device address unavailable");
+        return false;
+    }
+
+    const uint32_t primitiveCount = uint32_t(vertexCount / 3);
+    VkAccelerationStructureGeometryTrianglesDataKHR triangles{};
+    triangles.sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_TRIANGLES_DATA_KHR;
+    triangles.vertexFormat = VK_FORMAT_R32G32B32_SFLOAT;
+    triangles.vertexData.deviceAddress = vertexAddress;
+    triangles.vertexStride = sizeof(P3DVertex);
+    triangles.maxVertex = uint32_t(vertexCount - 1);
+    triangles.indexType = VK_INDEX_TYPE_NONE_KHR;
+
+    VkAccelerationStructureGeometryKHR geometry{};
+    geometry.sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_KHR;
+    geometry.geometryType = VK_GEOMETRY_TYPE_TRIANGLES_KHR;
+    geometry.geometry.triangles = triangles;
+    geometry.flags = VK_GEOMETRY_OPAQUE_BIT_KHR;
+
+    VkAccelerationStructureBuildGeometryInfoKHR buildInfo{};
+    buildInfo.sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_GEOMETRY_INFO_KHR;
+    buildInfo.type = VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR;
+    buildInfo.flags = VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_TRACE_BIT_KHR;
+    buildInfo.geometryCount = 1;
+    buildInfo.pGeometries = &geometry;
+
+    VkAccelerationStructureBuildSizesInfoKHR sizes{};
+    sizes.sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_SIZES_INFO_KHR;
+    pGetASBuildSizes(device, VK_ACCELERATION_STRUCTURE_BUILD_TYPE_DEVICE_KHR,
+                     &buildInfo, &primitiveCount, &sizes);
+    if (!createBuffer(sizes.accelerationStructureSize,
+                      VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_STORAGE_BIT_KHR |
+                      VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT,
+                      VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, as.buffer, as.memory))
+    {
+        if (error) *error = QStringLiteral("failed to allocate BLAS storage");
+        return false;
+    }
+    VkAccelerationStructureCreateInfoKHR createInfo{};
+    createInfo.sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_CREATE_INFO_KHR;
+    createInfo.type = VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR;
+    createInfo.buffer = as.buffer;
+    createInfo.offset = 0;
+    createInfo.size = sizes.accelerationStructureSize;
+    if (pCreateAS(device, &createInfo, nullptr, &as.handle) != VK_SUCCESS)
+    {
+        if (error) *error = QStringLiteral("vkCreateAccelerationStructureKHR failed");
+        return false;
+    }
+
+    VkBuffer scratchBuffer = VK_NULL_HANDLE;
+    VkDeviceMemory scratchMemory = VK_NULL_HANDLE;
+    if (!createBuffer(sizes.buildScratchSize,
+                      VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT,
+                      VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, scratchBuffer, scratchMemory))
+    {
+        if (error) *error = QStringLiteral("failed to allocate BLAS scratch");
+        return false;
+    }
+    VkBufferDeviceAddressInfo scratchAddrInfo{};
+    scratchAddrInfo.sType = VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO;
+    scratchAddrInfo.buffer = scratchBuffer;
+    const VkDeviceAddress scratchAddress = vkGetBufferDeviceAddress(device, &scratchAddrInfo);
+
+    buildInfo.mode = VK_BUILD_ACCELERATION_STRUCTURE_MODE_BUILD_KHR;
+    buildInfo.dstAccelerationStructure = as.handle;
+    buildInfo.scratchData.deviceAddress = scratchAddress;
+
+    VkAccelerationStructureBuildRangeInfoKHR range{};
+    range.primitiveCount = primitiveCount;
+    range.primitiveOffset = 0;
+    range.firstVertex = 0;
+    range.transformOffset = 0;
+    const VkAccelerationStructureBuildRangeInfoKHR *rangePtr = &range;
+
+    VkCommandBuffer tmp = VK_NULL_HANDLE;
+    VkCommandBufferAllocateInfo cbai{};
+    cbai.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
+    cbai.commandPool = commandPool;
+    cbai.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+    cbai.commandBufferCount = 1;
+    vkAllocateCommandBuffers(device, &cbai, &tmp);
+    VkCommandBufferBeginInfo beginInfo{};
+    beginInfo.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
+    beginInfo.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+    vkBeginCommandBuffer(tmp, &beginInfo);
+    pCmdBuildAS(tmp, 1, &buildInfo, &rangePtr);
+    vkEndCommandBuffer(tmp);
+    VkSubmitInfo submit{};
+    submit.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
+    submit.commandBufferCount = 1;
+    submit.pCommandBuffers = &tmp;
+    vkQueueSubmit(queue, 1, &submit, VK_NULL_HANDLE);
+    vkQueueWaitIdle(queue);
+    vkFreeCommandBuffers(device, commandPool, 1, &tmp);
+    vkDestroyBuffer(device, scratchBuffer, nullptr);
+    vkFreeMemory(device, scratchMemory, nullptr);
+
+    as.signature = signature;
+    as.valid = true;
+    tlasDirty = true;
+    return true;
+}
+
+void Preview3DVulkanRenderer::Impl::updateRayQueryDescriptors()
+{
+    if (sceneRtSet == VK_NULL_HANDLE || tlas == VK_NULL_HANDLE ||
+        descriptorPool == VK_NULL_HANDLE)
+        return;
+    VkWriteDescriptorSetAccelerationStructureKHR asInfo{};
+    asInfo.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET_ACCELERATION_STRUCTURE_KHR;
+    asInfo.accelerationStructureCount = 1;
+    asInfo.pAccelerationStructures = &tlas;
+    VkWriteDescriptorSet write{};
+    write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+    write.pNext = &asInfo;
+    write.dstSet = sceneRtSet;
+    write.dstBinding = 2;
+    write.descriptorCount = 1;
+    write.descriptorType = VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR;
+    vkUpdateDescriptorSets(device, 1, &write, 0, nullptr);
+}
+
+bool Preview3DVulkanRenderer::Impl::buildAccelerationStructures(
+        const Preview3DSceneFrame &frame, QString *error)
+{
+    Q_UNUSED(frame);
+    if (!accelerationStructure || pCreateAS == nullptr)
+        return false;
+
+    bool ok = true;
+    if (staticVertexCount >= 3)
+        ok = buildBlas(staticBlas, staticBuffer, staticVertexCount, staticSignature, error) && ok;
+    else if (staticBlas.valid)
+    {
+        vkDeviceWaitIdle(device);
+        if (staticBlas.handle) pDestroyAS(device, staticBlas.handle, nullptr);
+        if (staticBlas.buffer) vkDestroyBuffer(device, staticBlas.buffer, nullptr);
+        if (staticBlas.memory) vkFreeMemory(device, staticBlas.memory, nullptr);
+        staticBlas = AccelerationData();
+        tlasDirty = true;
+    }
+    if (fixtureVertexCount >= 3)
+        ok = buildBlas(fixtureBlas, fixtureBuffer, fixtureVertexCount, fixtureSignature, error) && ok;
+    else if (fixtureBlas.valid)
+    {
+        vkDeviceWaitIdle(device);
+        if (fixtureBlas.handle) pDestroyAS(device, fixtureBlas.handle, nullptr);
+        if (fixtureBlas.buffer) vkDestroyBuffer(device, fixtureBlas.buffer, nullptr);
+        if (fixtureBlas.memory) vkFreeMemory(device, fixtureBlas.memory, nullptr);
+        fixtureBlas = AccelerationData();
+        tlasDirty = true;
+    }
+    if (!ok)
+        return false;
+
+    QList<VkAccelerationStructureInstanceKHR> instances;
+    auto addInstance = [&](AccelerationData &blas) {
+        if (!blas.valid || blas.handle == VK_NULL_HANDLE)
+            return;
+        VkAccelerationStructureDeviceAddressInfoKHR info{};
+        info.sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_DEVICE_ADDRESS_INFO_KHR;
+        info.accelerationStructure = blas.handle;
+        const VkDeviceAddress addr = pGetASDeviceAddress(device, &info);
+        VkAccelerationStructureInstanceKHR inst{};
+        inst.transform.matrix[0][0] = 1.0f;
+        inst.transform.matrix[1][1] = 1.0f;
+        inst.transform.matrix[2][2] = 1.0f;
+        inst.mask = 0xFF;
+        inst.instanceCustomIndex = 0;
+        inst.instanceShaderBindingTableRecordOffset = 0;
+        inst.flags = VK_GEOMETRY_INSTANCE_TRIANGLE_FACING_CULL_DISABLE_BIT_KHR;
+        inst.accelerationStructureReference = addr;
+        instances << inst;
+    };
+    addInstance(staticBlas);
+    addInstance(fixtureBlas);
+    if (instances.isEmpty())
+    {
+        tlasValid = false;
+        return false;
+    }
+
+    if (tlasValid && !tlasDirty)
+        return true;
+
+    vkDeviceWaitIdle(device);
+    if (tlas != VK_NULL_HANDLE && pDestroyAS != nullptr)
+        pDestroyAS(device, tlas, nullptr);
+    tlas = VK_NULL_HANDLE;
+    if (tlasBuffer != VK_NULL_HANDLE) { vkDestroyBuffer(device, tlasBuffer, nullptr); tlasBuffer = VK_NULL_HANDLE; }
+    if (tlasMemory != VK_NULL_HANDLE) { vkFreeMemory(device, tlasMemory, nullptr); tlasMemory = VK_NULL_HANDLE; }
+
+    const size_t instBytes = size_t(instances.size()) * sizeof(VkAccelerationStructureInstanceKHR);
+    if (tlasInstanceCapacity < instBytes || tlasInstanceBuffer == VK_NULL_HANDLE)
+    {
+        if (tlasInstanceBuffer != VK_NULL_HANDLE) { vkDestroyBuffer(device, tlasInstanceBuffer, nullptr); tlasInstanceBuffer = VK_NULL_HANDLE; }
+        if (tlasInstanceMemory != VK_NULL_HANDLE) { vkFreeMemory(device, tlasInstanceMemory, nullptr); tlasInstanceMemory = VK_NULL_HANDLE; }
+        if (!createBuffer(instBytes,
+                          VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR |
+                          VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT,
+                          VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+                          tlasInstanceBuffer, tlasInstanceMemory))
+        {
+            if (error) *error = QStringLiteral("failed to allocate TLAS instance buffer");
+            return false;
+        }
+        VkMemoryRequirements req{};
+        vkGetBufferMemoryRequirements(device, tlasInstanceBuffer, &req);
+        tlasInstanceCapacity = req.size;
+    }
+    void *mapped = nullptr;
+    if (vkMapMemory(device, tlasInstanceMemory, 0, instBytes, 0, &mapped) != VK_SUCCESS)
+        return false;
+    memcpy(mapped, instances.constData(), instBytes);
+    vkUnmapMemory(device, tlasInstanceMemory);
+
+    VkBufferDeviceAddressInfo instAddrInfo{};
+    instAddrInfo.sType = VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO;
+    instAddrInfo.buffer = tlasInstanceBuffer;
+    const VkDeviceAddress instAddress = vkGetBufferDeviceAddress(device, &instAddrInfo);
+
+    VkAccelerationStructureGeometryInstancesDataKHR instancesData{};
+    instancesData.sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_INSTANCES_DATA_KHR;
+    instancesData.arrayOfPointers = VK_FALSE;
+    instancesData.data.deviceAddress = instAddress;
+
+    VkAccelerationStructureGeometryKHR geometry{};
+    geometry.sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_KHR;
+    geometry.geometryType = VK_GEOMETRY_TYPE_INSTANCES_KHR;
+    geometry.geometry.instances = instancesData;
+
+    VkAccelerationStructureBuildGeometryInfoKHR buildInfo{};
+    buildInfo.sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_GEOMETRY_INFO_KHR;
+    buildInfo.type = VK_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL_KHR;
+    buildInfo.flags = VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_TRACE_BIT_KHR;
+    buildInfo.geometryCount = 1;
+    buildInfo.pGeometries = &geometry;
+
+    const uint32_t instanceCount = uint32_t(instances.size());
+    VkAccelerationStructureBuildSizesInfoKHR sizes{};
+    sizes.sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_SIZES_INFO_KHR;
+    pGetASBuildSizes(device, VK_ACCELERATION_STRUCTURE_BUILD_TYPE_DEVICE_KHR,
+                     &buildInfo, &instanceCount, &sizes);
+    if (!createBuffer(sizes.accelerationStructureSize,
+                      VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_STORAGE_BIT_KHR |
+                      VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT,
+                      VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, tlasBuffer, tlasMemory))
+    {
+        if (error) *error = QStringLiteral("failed to allocate TLAS storage");
+        return false;
+    }
+    VkAccelerationStructureCreateInfoKHR createInfo{};
+    createInfo.sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_CREATE_INFO_KHR;
+    createInfo.type = VK_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL_KHR;
+    createInfo.buffer = tlasBuffer;
+    createInfo.size = sizes.accelerationStructureSize;
+    if (pCreateAS(device, &createInfo, nullptr, &tlas) != VK_SUCCESS)
+    {
+        if (error) *error = QStringLiteral("vkCreateAccelerationStructureKHR(TLAS) failed");
+        return false;
+    }
+
+    VkBuffer scratchBuffer = VK_NULL_HANDLE;
+    VkDeviceMemory scratchMemory = VK_NULL_HANDLE;
+    if (!createBuffer(sizes.buildScratchSize,
+                      VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT,
+                      VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, scratchBuffer, scratchMemory))
+    {
+        if (error) *error = QStringLiteral("failed to allocate TLAS scratch");
+        return false;
+    }
+    VkBufferDeviceAddressInfo scratchAddrInfo{};
+    scratchAddrInfo.sType = VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO;
+    scratchAddrInfo.buffer = scratchBuffer;
+    const VkDeviceAddress scratchAddress = vkGetBufferDeviceAddress(device, &scratchAddrInfo);
+
+    buildInfo.mode = VK_BUILD_ACCELERATION_STRUCTURE_MODE_BUILD_KHR;
+    buildInfo.dstAccelerationStructure = tlas;
+    buildInfo.scratchData.deviceAddress = scratchAddress;
+    VkAccelerationStructureBuildRangeInfoKHR range{};
+    range.primitiveCount = instanceCount;
+    const VkAccelerationStructureBuildRangeInfoKHR *rangePtr = &range;
+
+    VkCommandBuffer tmp = VK_NULL_HANDLE;
+    VkCommandBufferAllocateInfo cbai{};
+    cbai.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
+    cbai.commandPool = commandPool;
+    cbai.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+    cbai.commandBufferCount = 1;
+    vkAllocateCommandBuffers(device, &cbai, &tmp);
+    VkCommandBufferBeginInfo beginInfo{};
+    beginInfo.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
+    beginInfo.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+    vkBeginCommandBuffer(tmp, &beginInfo);
+    VkMemoryBarrier crashBarrier{};
+    crashBarrier.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
+    crashBarrier.srcAccessMask = VK_ACCESS_ACCELERATION_STRUCTURE_WRITE_BIT_KHR;
+    crashBarrier.dstAccessMask = VK_ACCESS_ACCELERATION_STRUCTURE_READ_BIT_KHR;
+    vkCmdPipelineBarrier(tmp, VK_PIPELINE_STAGE_ACCELERATION_STRUCTURE_BUILD_BIT_KHR,
+                         VK_PIPELINE_STAGE_ACCELERATION_STRUCTURE_BUILD_BIT_KHR,
+                         0, 1, &crashBarrier, 0, nullptr, 0, nullptr);
+    pCmdBuildAS(tmp, 1, &buildInfo, &rangePtr);
+    vkEndCommandBuffer(tmp);
+    VkSubmitInfo submit{};
+    submit.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
+    submit.commandBufferCount = 1;
+    submit.pCommandBuffers = &tmp;
+    vkQueueSubmit(queue, 1, &submit, VK_NULL_HANDLE);
+    vkQueueWaitIdle(queue);
+    vkFreeCommandBuffers(device, commandPool, 1, &tmp);
+    vkDestroyBuffer(device, scratchBuffer, nullptr);
+    vkFreeMemory(device, scratchMemory, nullptr);
+
+    tlasValid = true;
+    tlasDirty = false;
+    updateRayQueryDescriptors();
+    return true;
+}
+
+bool Preview3DVulkanRenderer::Impl::createInstance(QString *error)
+{
+    uint32_t loaderVersion = VK_API_VERSION_1_0;
+    vkEnumerateInstanceVersion(&loaderVersion);
+    if (loaderVersion < VK_API_VERSION_1_2)
+    {
+        if (error) *error = QStringLiteral("Vulkan 1.2 or newer is required (loader %1.%2)")
+                .arg(VK_VERSION_MAJOR(loaderVersion)).arg(VK_VERSION_MINOR(loaderVersion));
+        return false;
+    }
+
+    QFile marker(QSettings().fileName());
+    Q_UNUSED(marker);
+
+    std::vector<const char *> layers;
+    std::vector<const char *> extensions;
+    const bool wantValidation = qEnvironmentVariableIsSet("QLC_PREVIEW3D_VULKAN_VALIDATION");
+    if (wantValidation)
+    {
+        uint32_t layerCount = 0;
+        vkEnumerateInstanceLayerProperties(&layerCount, nullptr);
+        std::vector<VkLayerProperties> available(layerCount);
+        vkEnumerateInstanceLayerProperties(&layerCount, available.data());
+        for (const VkLayerProperties &lp : available)
+        {
+            if (strcmp(lp.layerName, "VK_LAYER_KHRONOS_validation") == 0)
+            {
+                layers.push_back("VK_LAYER_KHRONOS_validation");
+                break;
+            }
+        }
+    }
+
+    VkApplicationInfo app{};
+    app.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO;
+    app.pApplicationName = "QLC+ 3D Preview";
+    app.applicationVersion = 421;
+    app.pEngineName = "QLC+ Preview3D Vulkan";
+    app.engineVersion = 2;
+    app.apiVersion = VK_API_VERSION_1_2;
+
+    VkInstanceCreateInfo info{};
+    info.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO;
+    info.pApplicationInfo = &app;
+    info.enabledLayerCount = uint32_t(layers.size());
+    info.ppEnabledLayerNames = layers.empty() ? nullptr : layers.data();
+    info.enabledExtensionCount = 0;
+    VkResult res = vkCreateInstance(&info, nullptr, &instance);
+    if (res != VK_SUCCESS)
+        return checkVk(res, "vkCreateInstance", error);
+    return true;
+}
+
+bool Preview3DVulkanRenderer::Impl::createDevice(QString *error)
+{
+    uint32_t count = 0;
+    vkEnumeratePhysicalDevices(instance, &count, nullptr);
+    if (count == 0)
+    {
+        if (error) *error = QStringLiteral("No Vulkan physical devices found");
+        return false;
+    }
+    std::vector<VkPhysicalDevice> devices(count);
+    vkEnumeratePhysicalDevices(instance, &count, devices.data());
+
+    int bestScore = -1;
+    VkPhysicalDevice best = VK_NULL_HANDLE;
+    VkPhysicalDeviceProperties bestProps{};
+    for (VkPhysicalDevice dev : devices)
+    {
+        VkPhysicalDeviceProperties props{};
+        vkGetPhysicalDeviceProperties(dev, &props);
+        if (props.apiVersion < VK_API_VERSION_1_2)
+            continue;
+        int score = 0;
+        if (props.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU)
+            score += 1000;
+        else if (props.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU)
+            score += 100;
+        score += int(props.limits.maxImageDimension2D / 1000);
+        if (score > bestScore)
+        {
+            bestScore = score;
+            best = dev;
+            bestProps = props;
+        }
+    }
+    if (best == VK_NULL_HANDLE)
+    {
+        if (error) *error = QStringLiteral("No Vulkan 1.2 capable physical device found");
+        return false;
+    }
+    physicalDevice = best;
+    deviceName = QString::fromUtf8(bestProps.deviceName);
+    apiVersionText = QStringLiteral("%1.%2.%3")
+            .arg(VK_VERSION_MAJOR(bestProps.apiVersion))
+            .arg(VK_VERSION_MINOR(bestProps.apiVersion))
+            .arg(VK_VERSION_PATCH(bestProps.apiVersion));
+    quint32 driverVersion = 0;
+    if (bestProps.vendorID == 0x10DE) // NVIDIA
+    {
+        driverVersion = (bestProps.driverVersion >> 22) & 0x3ff;
+        driverName = QStringLiteral("NVIDIA %1.%2").arg(driverVersion)
+                .arg((bestProps.driverVersion >> 14) & 0xff);
+    }
+    else if (bestProps.vendorID == 0x1002 || bestProps.vendorID == 0x1022)
+    {
+        driverName = QStringLiteral("AMD RADV %1.%2.%3")
+                .arg((bestProps.driverVersion >> 22) & 0x3ff)
+                .arg((bestProps.driverVersion >> 12) & 0x3ff)
+                .arg(bestProps.driverVersion & 0xfff);
+    }
+    else
+    {
+        driverName = QStringLiteral("driver %1").arg(bestProps.driverVersion);
+    }
+
+    uint32_t extCount = 0;
+    vkEnumerateDeviceExtensionProperties(best, nullptr, &extCount, nullptr);
+    std::vector<VkExtensionProperties> extProps(extCount);
+    vkEnumerateDeviceExtensionProperties(best, nullptr, &extCount, extProps.data());
+    auto hasExt = [&extProps](const char *name) {
+        for (const VkExtensionProperties &ep : extProps)
+            if (strcmp(ep.extensionName, name) == 0)
+                return true;
+        return false;
+    };
+
+    std::vector<const char *> deviceExtensions;
+    if (hasExt(VK_KHR_ACCELERATION_STRUCTURE_EXTENSION_NAME) &&
+        hasExt(VK_KHR_RAY_QUERY_EXTENSION_NAME) &&
+        hasExt(VK_KHR_DEFERRED_HOST_OPERATIONS_EXTENSION_NAME))
+    {
+        deviceExtensions.push_back(VK_KHR_ACCELERATION_STRUCTURE_EXTENSION_NAME);
+        deviceExtensions.push_back(VK_KHR_RAY_QUERY_EXTENSION_NAME);
+        deviceExtensions.push_back(VK_KHR_DEFERRED_HOST_OPERATIONS_EXTENSION_NAME);
+        accelerationStructure = true;
+        rayQuery = true;
+    }
+    if (hasExt(VK_KHR_BUFFER_DEVICE_ADDRESS_EXTENSION_NAME))
+        deviceExtensions.push_back(VK_KHR_BUFFER_DEVICE_ADDRESS_EXTENSION_NAME);
+
+    VkPhysicalDeviceFeatures2 features{};
+    features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
+    VkPhysicalDeviceVulkan12Features vk12{};
+    vk12.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES;
+    VkPhysicalDeviceRayQueryFeaturesKHR rqFeatures{};
+    rqFeatures.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_QUERY_FEATURES_KHR;
+    VkPhysicalDeviceAccelerationStructureFeaturesKHR asFeatures{};
+    asFeatures.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_FEATURES_KHR;
+    features.pNext = &vk12;
+    vk12.pNext = &asFeatures;
+    asFeatures.pNext = &rqFeatures;
+    vkGetPhysicalDeviceFeatures2(best, &features);
+
+    bufferDeviceAddress = vk12.bufferDeviceAddress != VK_FALSE;
+    rayQuery = rayQuery && rqFeatures.rayQuery != VK_FALSE;
+    accelerationStructure = accelerationStructure && asFeatures.accelerationStructure != VK_FALSE &&
+                            vk12.bufferDeviceAddress != VK_FALSE;
+    if (!accelerationStructure)
+        rayQuery = false;
+
+    VkPhysicalDeviceFeatures2 enable{};
+    enable.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
+    VkPhysicalDeviceVulkan12Features enable12{};
+    enable12.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES;
+    enable12.bufferDeviceAddress = bufferDeviceAddress ? VK_TRUE : VK_FALSE;
+    enable12.descriptorIndexing = VK_TRUE;
+    VkPhysicalDeviceAccelerationStructureFeaturesKHR enableAs{};
+    enableAs.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_FEATURES_KHR;
+    enableAs.accelerationStructure = accelerationStructure ? VK_TRUE : VK_FALSE;
+    VkPhysicalDeviceRayQueryFeaturesKHR enableRq{};
+    enableRq.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_QUERY_FEATURES_KHR;
+    enableRq.rayQuery = rayQuery ? VK_TRUE : VK_FALSE;
+    enable.pNext = &enable12;
+    enable12.pNext = &enableAs;
+    enableAs.pNext = &enableRq;
+
+    uint32_t familyCount = 0;
+    vkGetPhysicalDeviceQueueFamilyProperties(best, &familyCount, nullptr);
+    std::vector<VkQueueFamilyProperties> families(familyCount);
+    vkGetPhysicalDeviceQueueFamilyProperties(best, &familyCount, families.data());
+    for (uint32_t i = 0; i < familyCount; ++i)
+    {
+        if ((families[i].queueFlags & VK_QUEUE_GRAPHICS_BIT) &&
+            (families[i].queueFlags & VK_QUEUE_COMPUTE_BIT))
+        {
+            queueFamily = i;
+            break;
+        }
+    }
+    if (queueFamily == UINT32_MAX && familyCount > 0)
+        queueFamily = 0;
+
+    float priority = 1.0f;
+    VkDeviceQueueCreateInfo qci{};
+    qci.sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO;
+    qci.queueFamilyIndex = queueFamily;
+    qci.queueCount = 1;
+    qci.pQueuePriorities = &priority;
+    VkDeviceCreateInfo dci{};
+    dci.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO;
+    dci.pNext = &enable;
+    dci.queueCreateInfoCount = 1;
+    dci.pQueueCreateInfos = &qci;
+    dci.enabledExtensionCount = uint32_t(deviceExtensions.size());
+    dci.ppEnabledExtensionNames = deviceExtensions.empty() ? nullptr : deviceExtensions.data();
+    VkResult res = vkCreateDevice(best, &dci, nullptr, &device);
+    if (!checkVk(res, "vkCreateDevice", error))
+        return false;
+    vkGetDeviceQueue(device, queueFamily, 0, &queue);
+    vkGetPhysicalDeviceMemoryProperties(best, &memProps);
+    if (accelerationStructure)
+    {
+        pCreateAS = reinterpret_cast<PFN_vkCreateAccelerationStructureKHR>(
+                    vkGetDeviceProcAddr(device, "vkCreateAccelerationStructureKHR"));
+        pDestroyAS = reinterpret_cast<PFN_vkDestroyAccelerationStructureKHR>(
+                    vkGetDeviceProcAddr(device, "vkDestroyAccelerationStructureKHR"));
+        pGetASBuildSizes = reinterpret_cast<PFN_vkGetAccelerationStructureBuildSizesKHR>(
+                    vkGetDeviceProcAddr(device, "vkGetAccelerationStructureBuildSizesKHR"));
+        pCmdBuildAS = reinterpret_cast<PFN_vkCmdBuildAccelerationStructuresKHR>(
+                    vkGetDeviceProcAddr(device, "vkCmdBuildAccelerationStructuresKHR"));
+        pGetASDeviceAddress = reinterpret_cast<PFN_vkGetAccelerationStructureDeviceAddressKHR>(
+                    vkGetDeviceProcAddr(device, "vkGetAccelerationStructureDeviceAddressKHR"));
+        if (!pCreateAS || !pDestroyAS || !pGetASBuildSizes || !pCmdBuildAS || !pGetASDeviceAddress)
+            accelerationStructure = false;
+    }
+    return true;
+}
+
+bool Preview3DVulkanRenderer::Impl::createCommands(QString *error)
+{
+    VkCommandPoolCreateInfo cpi{};
+    cpi.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO;
+    cpi.flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
+    cpi.queueFamilyIndex = queueFamily;
+    if (!checkVk(vkCreateCommandPool(device, &cpi, nullptr, &commandPool),
+                 "vkCreateCommandPool", error))
+        return false;
+    VkCommandBufferAllocateInfo cbai{};
+    cbai.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
+    cbai.commandPool = commandPool;
+    cbai.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+    cbai.commandBufferCount = 1;
+    if (!checkVk(vkAllocateCommandBuffers(device, &cbai, &commandBuffer),
+                 "vkAllocateCommandBuffers", error))
+        return false;
+    VkFenceCreateInfo fci{};
+    fci.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
+    fci.flags = VK_FENCE_CREATE_SIGNALED_BIT;
+    if (!checkVk(vkCreateFence(device, &fci, nullptr, &fence), "vkCreateFence", error))
+        return false;
+    VkQueryPoolCreateInfo qpci{};
+    qpci.sType = VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO;
+    qpci.queryType = VK_QUERY_TYPE_TIMESTAMP;
+    qpci.queryCount = 2;
+    if (vkCreateQueryPool(device, &qpci, nullptr, &queryPool) == VK_SUCCESS)
+        timestamps = true;
+    VkPipelineCacheCreateInfo pcci{};
+    pcci.sType = VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO;
+    vkCreatePipelineCache(device, &pcci, nullptr, &pipelineCache);
+    return true;
+}
+
+Preview3DVulkanRenderer::Preview3DVulkanRenderer()
+    : m_impl(new Impl())
+{
+}
+
+Preview3DVulkanRenderer::~Preview3DVulkanRenderer()
+{
+    shutdown();
+    delete m_impl;
+}
+
+bool Preview3DVulkanRenderer::isSupported()
+{
+    uint32_t version = VK_API_VERSION_1_0;
+    vkEnumerateInstanceVersion(&version);
+    if (version < VK_API_VERSION_1_2)
+        return false;
+    VkInstanceCreateInfo info{};
+    info.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO;
+    VkApplicationInfo app{};
+    app.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO;
+    app.apiVersion = VK_API_VERSION_1_2;
+    info.pApplicationInfo = &app;
+    VkInstance instance = VK_NULL_HANDLE;
+    if (vkCreateInstance(&info, nullptr, &instance) != VK_SUCCESS)
+        return false;
+    uint32_t count = 0;
+    VkResult res = vkEnumeratePhysicalDevices(instance, &count, nullptr);
+    if (res != VK_SUCCESS)
+        count = 0;
+    vkDestroyInstance(instance, nullptr);
+    return count > 0;
+}
+
+bool Preview3DVulkanRenderer::initialize(QString *error)
+{
+    if (m_impl->initialized)
+        return true;
+    m_impl->deviceLost = false;
+    m_impl->lastError.clear();
+
+    if (!m_impl->createInstance(error) ||
+        !m_impl->createDevice(error) ||
+        !m_impl->createCommands(error) ||
+        !m_impl->createRenderPasses() ||
+        !m_impl->createTonemapResources() ||
+        !m_impl->createSceneResources(error))
+    {
+        if (error != nullptr && error->isEmpty())
+            *error = QStringLiteral("Vulkan renderer initialization failed");
+        shutdown();
+        return false;
+    }
+
+    if (m_impl->requestedTier == Tier::Auto)
+    {
+        if (m_impl->rayQuery && m_impl->accelerationStructure)
+            m_impl->activeTier = Tier::RtHw;
+        else
+            m_impl->activeTier = Tier::Raster;
+    }
+    else
+    {
+        if (m_impl->requestedTier == Tier::RtHw || m_impl->requestedTier == Tier::RtReduced)
+            m_impl->activeTier = (m_impl->rayQuery && m_impl->accelerationStructure)
+                    ? m_impl->requestedTier : Tier::Raster;
+        else
+            m_impl->activeTier = Tier::Raster;
+    }
+    m_impl->initialized = true;
+    return true;
+}
+
+void Preview3DVulkanRenderer::shutdown()
+{
+    if (m_impl == nullptr)
+        return;
+    m_impl->destroyDeviceObjects();
+    if (m_impl->instance != VK_NULL_HANDLE)
+    {
+        vkDestroyInstance(m_impl->instance, nullptr);
+        m_impl->instance = VK_NULL_HANDLE;
+    }
+    m_impl->initialized = false;
+}
+
+bool Preview3DVulkanRenderer::isInitialized() const
+{
+    return m_impl != nullptr && m_impl->initialized;
+}
+
+bool Preview3DVulkanRenderer::render(const Preview3DSceneFrame &frame, QImage &image,
+                                     QString *error)
+{
+    if (!m_impl->initialized)
+    {
+        if (error) *error = QStringLiteral("Vulkan renderer is not initialized");
+        return false;
+    }
+    const int width = qMax(1, int(frame.viewport.width() * qMax(0.25, frame.resolutionScale)));
+    const int height = qMax(1, int(frame.viewport.height() * qMax(0.25, frame.resolutionScale)));
+    if (!m_impl->ensureTarget(width, height, error))
+        return false;
+    m_impl->useRayQueryPipeline = false;
+    if (!m_impl->uploadGeometry(frame, width, height, error))
+        return false;
+    if (m_impl->activeTier != Tier::Raster && m_impl->rtPipeline != VK_NULL_HANDLE &&
+        m_impl->rayQuery && m_impl->accelerationStructure)
+    {
+        QString asError;
+        if (m_impl->buildAccelerationStructures(frame, &asError) && m_impl->tlasValid)
+            m_impl->useRayQueryPipeline = true;
+        else
+            m_impl->useRayQueryPipeline = false;
+    }
+    if (m_impl->uboMapped != nullptr)
+        static_cast<P3DUniforms *>(m_impl->uboMapped)->params[3] =
+                m_impl->useRayQueryPipeline ? 1.0f : 0.0f;
+    if (m_impl->useRayQueryPipeline)
+        ++m_impl->shadowRenders;
+
+    if (vkWaitForFences(m_impl->device, 1, &m_impl->fence, VK_TRUE, UINT64_MAX) != VK_SUCCESS)
+    {
+        if (error) *error = QStringLiteral("Vulkan fence wait failed");
+        return false;
+    }
+    vkResetFences(m_impl->device, 1, &m_impl->fence);
+
+    float exposure = 1.1f;
+    memcpy(m_impl->toneUniformMapped, &exposure, sizeof(float));
+
+    VkCommandBuffer cmd = m_impl->commandBuffer;
+    vkResetCommandBuffer(cmd, 0);
+    VkCommandBufferBeginInfo cbi{};
+    cbi.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
+    cbi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+    if (vkBeginCommandBuffer(cmd, &cbi) != VK_SUCCESS)
+    {
+        if (error) *error = QStringLiteral("vkBeginCommandBuffer failed");
+        return false;
+    }
+
+    if (m_impl->timestamps)
+        vkCmdResetQueryPool(cmd, m_impl->queryPool, 0, 2);
+    if (m_impl->timestamps)
+        vkCmdWriteTimestamp(cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, m_impl->queryPool, 0);
+
+    VkClearValue clearValues[2]{};
+    clearValues[0].color.float32[0] = frame.hazeColor.redF() * 0.3f;
+    clearValues[0].color.float32[1] = frame.hazeColor.greenF() * 0.3f;
+    clearValues[0].color.float32[2] = frame.hazeColor.blueF() * 0.3f;
+    clearValues[0].color.float32[3] = 1.0f;
+    clearValues[1].depthStencil.depth = 1.0f;
+    clearValues[1].depthStencil.stencil = 0;
+
+    VkRenderPassBeginInfo rpbi{};
+    rpbi.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
+    rpbi.renderPass = m_impl->hdrRenderPass;
+    rpbi.framebuffer = m_impl->hdrFramebuffer;
+    rpbi.renderArea = { { 0, 0 }, { uint32_t(width), uint32_t(height) } };
+    rpbi.clearValueCount = 2;
+    rpbi.pClearValues = clearValues;
+    vkCmdBeginRenderPass(cmd, &rpbi, VK_SUBPASS_CONTENTS_INLINE);
+    VkViewport sceneViewport{ 0, 0, float(width), float(height), 0, 1 };
+    VkRect2D sceneScissor{ { 0, 0 }, { uint32_t(width), uint32_t(height) } };
+    vkCmdSetViewport(cmd, 0, 1, &sceneViewport);
+    vkCmdSetScissor(cmd, 0, 1, &sceneScissor);
+    {
+        const bool useRt = m_impl->useRayQueryPipeline && m_impl->rtPipeline != VK_NULL_HANDLE;
+        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
+                          useRt ? m_impl->rtPipeline : m_impl->opaquePipeline);
+        const VkPipelineLayout layout = useRt ? m_impl->sceneRtPipelineLayout
+                                              : m_impl->scenePipelineLayout;
+        const VkDescriptorSet set = useRt ? m_impl->sceneRtSet : m_impl->sceneSet;
+        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 0, 1, &set, 0, nullptr);
+        VkDeviceSize offset = 0;
+        if (m_impl->staticVertexCount > 0)
+        {
+            vkCmdBindVertexBuffers(cmd, 0, 1, &m_impl->staticBuffer, &offset);
+            vkCmdDraw(cmd, uint32_t(m_impl->staticVertexCount), 1, 0, 0);
+        }
+        if (m_impl->fixtureVertexCount > 0)
+        {
+            vkCmdBindVertexBuffers(cmd, 0, 1, &m_impl->fixtureBuffer, &offset);
+            vkCmdDraw(cmd, uint32_t(m_impl->fixtureVertexCount), 1, 0, 0);
+        }
+        if (m_impl->lineVertexCount > 0)
+        {
+            vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_impl->linePipeline);
+            vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
+                                    m_impl->scenePipelineLayout, 0, 1, &m_impl->sceneSet, 0, nullptr);
+            vkCmdBindVertexBuffers(cmd, 0, 1, &m_impl->lineBuffer, &offset);
+            vkCmdDraw(cmd, uint32_t(m_impl->lineVertexCount), 1, 0, 0);
+        }
+        if (m_impl->beamVertexCount > 0)
+        {
+            vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_impl->beamPipeline);
+            vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
+                                    m_impl->scenePipelineLayout, 0, 1, &m_impl->sceneSet, 0, nullptr);
+            vkCmdBindVertexBuffers(cmd, 0, 1, &m_impl->beamBuffer, &offset);
+            vkCmdDraw(cmd, uint32_t(m_impl->beamVertexCount), 1, 0, 0);
+        }
+        if (m_impl->smokeVertexCount > 0)
+        {
+            vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_impl->smokePipeline);
+            vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
+                                    m_impl->scenePipelineLayout, 0, 1, &m_impl->sceneSet, 0, nullptr);
+            vkCmdBindVertexBuffers(cmd, 0, 1, &m_impl->smokeBuffer, &offset);
+            vkCmdDraw(cmd, uint32_t(m_impl->smokeVertexCount), 1, 0, 0);
+        }
+    }
+    vkCmdEndRenderPass(cmd);
+
+    VkImageMemoryBarrier barrier{};
+    barrier.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+    barrier.oldLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+    barrier.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    barrier.image = m_impl->hdrImage;
+    barrier.subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
+    barrier.srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+    barrier.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+    vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+                         VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0, 0, nullptr, 0,
+                         nullptr, 1, &barrier);
+
+    VkClearValue outClear{};
+    outClear.color.float32[0] = 0.0f;
+    outClear.color.float32[1] = 0.0f;
+    outClear.color.float32[2] = 0.0f;
+    outClear.color.float32[3] = 1.0f;
+    VkRenderPassBeginInfo outRp{};
+    outRp.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
+    outRp.renderPass = m_impl->outputRenderPass;
+    outRp.framebuffer = m_impl->outputFramebuffer;
+    outRp.renderArea = { { 0, 0 }, { uint32_t(width), uint32_t(height) } };
+    outRp.clearValueCount = 1;
+    outRp.pClearValues = &outClear;
+    vkCmdBeginRenderPass(cmd, &outRp, VK_SUBPASS_CONTENTS_INLINE);
+    VkViewport viewport{ 0, 0, float(width), float(height), 0, 1 };
+    VkRect2D scissor{ { 0, 0 }, { uint32_t(width), uint32_t(height) } };
+    vkCmdSetViewport(cmd, 0, 1, &viewport);
+    vkCmdSetScissor(cmd, 0, 1, &scissor);
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_impl->tonemapPipeline);
+    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
+                            m_impl->tonemapLayout, 0, 1, &m_impl->tonemapSet, 0, nullptr);
+    vkCmdDraw(cmd, 3, 1, 0, 0);
+    vkCmdEndRenderPass(cmd);
+
+    VkBufferImageCopy region{};
+    region.imageSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 };
+    region.imageExtent = { uint32_t(width), uint32_t(height), 1 };
+    vkCmdCopyImageToBuffer(cmd, m_impl->outputImage, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                           m_impl->stagingBuffer, 1, &region);
+
+    if (m_impl->timestamps)
+        vkCmdWriteTimestamp(cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, m_impl->queryPool, 1);
+
+    if (vkEndCommandBuffer(cmd) != VK_SUCCESS)
+    {
+        if (error) *error = QStringLiteral("vkEndCommandBuffer failed");
+        return false;
+    }
+
+    VkSubmitInfo submit{};
+    submit.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
+    submit.commandBufferCount = 1;
+    submit.pCommandBuffers = &cmd;
+    VkResult res = vkQueueSubmit(m_impl->queue, 1, &submit, m_impl->fence);
+    if (res == VK_ERROR_DEVICE_LOST)
+    {
+        m_impl->deviceLost = true;
+        if (error) *error = QStringLiteral("Vulkan device lost");
+        return false;
+    }
+    if (!checkVk(res, "vkQueueSubmit", error))
+        return false;
+    res = vkWaitForFences(m_impl->device, 1, &m_impl->fence, VK_TRUE, UINT64_MAX);
+    if (res == VK_ERROR_DEVICE_LOST)
+    {
+        m_impl->deviceLost = true;
+        if (error) *error = QStringLiteral("Vulkan device lost");
+        return false;
+    }
+    if (!checkVk(res, "vkWaitForFences", error))
+        return false;
+
+    if (m_impl->timestamps)
+    {
+        uint64_t stamps[2] = { 0, 0 };
+        if (vkGetQueryPoolResults(m_impl->device, m_impl->queryPool, 0, 2,
+                                  sizeof(stamps), stamps, sizeof(uint64_t),
+                                  VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WAIT_BIT) == VK_SUCCESS)
+        {
+            VkPhysicalDeviceProperties props{};
+            vkGetPhysicalDeviceProperties(m_impl->physicalDevice, &props);
+            const double ns = double(stamps[1] - stamps[0]) *
+                    double(props.limits.timestampPeriod);
+            m_impl->lastGpuMs = ns / 1e6;
+        }
+    }
+
+    void *mapped = nullptr;
+    if (vkMapMemory(m_impl->device, m_impl->stagingMemory, 0, m_impl->stagingSize, 0, &mapped) != VK_SUCCESS)
+    {
+        if (error) *error = QStringLiteral("vkMapMemory failed");
+        return false;
+    }
+    QImage result(width, height, QImage::Format_RGBA8888);
+    const int bytesPerLine = width * 4;
+    const uchar *src = static_cast<const uchar *>(mapped);
+    for (int y = 0; y < height; ++y)
+        memcpy(result.scanLine(y), src + y * bytesPerLine, bytesPerLine);
+    vkUnmapMemory(m_impl->device, m_impl->stagingMemory);
+
+    QImage logical = result;
+    if (qAbs(frame.resolutionScale - 1.0) > 0.001 && !frame.viewport.isEmpty())
+    {
+        logical = result.scaled(frame.viewport, Qt::IgnoreAspectRatio,
+                                Qt::SmoothTransformation);
+    }
+    logical.setDevicePixelRatio(frame.devicePixelRatio);
+    image = logical;
+    return true;
+}
+
+double Preview3DVulkanRenderer::lastGpuTimeMs() const { return m_impl->lastGpuMs; }
+int Preview3DVulkanRenderer::staticUploadCount() const { return m_impl->staticUploads; }
+int Preview3DVulkanRenderer::shadowRenderCount() const { return m_impl->shadowRenders; }
+
+QString Preview3DVulkanRenderer::diagnostics() const
+{
+    QString tier = tierName();
+    return QStringLiteral("Vulkan: %1 | %2 | API %3 | tier %4%5 | verts %6/%7/%8/%9/%10 | tlas %11")
+            .arg(m_impl->deviceName, m_impl->driverName, m_impl->apiVersionText, tier,
+                 m_impl->rayQuery ? QStringLiteral(" (ray query)") : QString())
+            .arg(m_impl->staticVertexCount).arg(m_impl->fixtureVertexCount)
+            .arg(m_impl->lineVertexCount).arg(m_impl->beamVertexCount)
+            .arg(m_impl->smokeVertexCount)
+            .arg(m_impl->tlasValid ? 1 : 0);
+}
+
+QString Preview3DVulkanRenderer::tierName() const
+{
+    switch (m_impl->activeTier)
+    {
+    case Tier::RtHw: return QStringLiteral("RT-HW");
+    case Tier::RtReduced: return QStringLiteral("RT-Reduced");
+    default: return QStringLiteral("Raster");
+    }
+}
+
+void Preview3DVulkanRenderer::setQualityTier(Tier tier)
+{
+    m_impl->requestedTier = tier;
+    if (m_impl->initialized)
+    {
+        if (tier == Tier::Raster || !m_impl->rayQuery || !m_impl->accelerationStructure)
+            m_impl->activeTier = Tier::Raster;
+        else if (tier == Tier::Auto)
+            m_impl->activeTier = Tier::RtHw;
+        else
+            m_impl->activeTier = tier;
+    }
+}
+
+Preview3DVulkanRenderer::Tier Preview3DVulkanRenderer::qualityTier() const
+{
+    return m_impl->activeTier;
+}
+
+bool Preview3DVulkanRenderer::isCrashMarkerSet()
+{
+    return QSettings().value(P3D_CRASH_KEY).toBool();
+}
+
+void Preview3DVulkanRenderer::setCrashMarker(bool on)
+{
+    QSettings settings;
+    if (on)
+        settings.setValue(P3D_CRASH_KEY, true);
+    else
+        settings.remove(P3D_CRASH_KEY);
+    settings.sync();
+}
+
+bool Preview3DVulkanRenderer::consumeCrashSkip(QString *reason)
+{
+    QSettings settings;
+    if (!settings.value(P3D_CRASH_KEY).toBool())
+        return false;
+    settings.remove(P3D_CRASH_KEY);
+    settings.sync();
+    if (reason != nullptr)
+        *reason = QStringLiteral("Vulkan was skipped once because the previous launch stopped "
+                                 "during Vulkan initialization. The normal 3D fallback is used; "
+                                 "select Vulkan manually to retry.");
+    return true;
+}

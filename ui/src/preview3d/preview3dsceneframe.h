@@ -109,6 +109,7 @@ struct Preview3DSceneFrame
     bool adaptiveQuality = false;
     double resolutionScale = 1.0;
     int msaaSamples = 0;
+    double ambient = 0.15;
     double hazeDensity = 0.018;
     double smokeHaze = 0.0;
     double smokeFog = 0.0;

@@ -34,6 +34,9 @@ private slots:
     void desktopEditsUseCommandController();
     void fixtureRemoveUndoRestoresMonitor();
     void preview3dSchemaV2RoundTrip();
+    void vulkanClearFrame();
+    void vulkanCrashGuardAndFallback();
+    void vulkanSceneFrameAndTiers();
 };
 
 #endif

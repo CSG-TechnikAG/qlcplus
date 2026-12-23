@@ -232,6 +232,11 @@ target_link_libraries(${module_name} PUBLIC
 if(TARGET qlcpluspreview3dcore)
     target_link_libraries(${module_name} PUBLIC qlcpluspreview3dcore)
 endif()
+if(TARGET qlcpluspreview3drender)
+    target_link_libraries(${module_name} PUBLIC qlcpluspreview3drender)
+    target_compile_definitions(${module_name} PRIVATE QLC_PREVIEW3D_VULKAN)
+    target_include_directories(${module_name} PUBLIC preview3d/render)
+endif()
 
 # The GPU 3D preview is a first-class part of QLC+ 4. Qt's OpenGL module is
 # required above, so an OpenGL-less Qt installation fails the configure step

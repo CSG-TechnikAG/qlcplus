@@ -104,6 +104,8 @@ public:
 
     /** Shadow/haze options used by GPU scene snapshots. */
     void setRenderSettings(const Preview3DRenderSettings &settings);
+    /** Ambient base light level (0..1), independent from fixture output. */
+    void setAmbientLevel(double level);
     /** Enable/disable fixture picking and dragging. */
     void setFixtureInteractive(bool on);
     bool isFixtureInteractive() const { return m_fixtureInteractive; }
@@ -256,6 +258,7 @@ private:
     Preview3DCommands *m_editCommands = NULL;
     Preview3DRenderBackend *m_renderBackend;
     Preview3DRenderSettings m_renderSettings;
+    double m_ambientLevel = 0.15;
     bool m_fixtureInteractive;
     int m_selectedFixture;
     bool m_dragFixture;

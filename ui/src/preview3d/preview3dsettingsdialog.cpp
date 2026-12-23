@@ -55,6 +55,8 @@ Preview3DSettingsDialog::Preview3DSettingsDialog(const Preview3DRenderSettings &
 
     m_rendererCombo = new QComboBox(renderBox);
     m_rendererCombo->addItem(tr("Auto"), int(Preview3DRenderer::Auto));
+    if (Preview3DRenderBackendFactory::vulkanBackendAvailable())
+        m_rendererCombo->addItem(tr("Vulkan"), int(Preview3DRenderer::Vulkan));
     m_rendererCombo->addItem(tr("OpenGL"), int(Preview3DRenderer::Gpu));
     m_rendererCombo->addItem(tr("Software"), int(Preview3DRenderer::Software));
     if (gpuAvailable == false)

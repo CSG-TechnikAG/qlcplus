@@ -340,6 +340,12 @@ void Preview3DView::setRenderBackend(Preview3DRenderBackend *backend)
     m_renderBackend = backend;
 }
 
+void Preview3DView::setAmbientLevel(double level)
+{
+    m_ambientLevel = qBound(0.0, level, 1.0);
+    update();
+}
+
 void Preview3DView::setRenderSettings(const Preview3DRenderSettings &settings)
 {
     m_renderSettings = settings;
@@ -438,6 +444,7 @@ Preview3DSceneFrame Preview3DView::sceneFrame() const
     frame.stageY = m_stageY;
     frame.showGrid = m_showGrid;
     frame.beamPreview = m_beamPreview;
+    frame.ambient = m_ambientLevel;
     frame.live = (m_fixtureScene != NULL && m_fixtureScene->isLive());
     frame.fixtureInteractive = m_fixtureInteractive;
     frame.selectedFixture = (m_selectedFixture >= 0) ? quint32(m_selectedFixture) : 0xFFFFFFFFu;
