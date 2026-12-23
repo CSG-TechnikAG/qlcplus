@@ -3,7 +3,7 @@
 Status: planning baseline  
 Date: 2026-12-23  
 Target: QLC+ 4 Qt Widgets UI (`ui/`), not QLC+ 5 (`qmlui/`)  
-Related documents: [Architecture](02-architecture.md) · [Delivery plan](03-delivery-plan.md) · [Index](README.md)
+Related documents: [Architecture](02-architecture.md) · [Delivery plan](03-delivery-plan.md) · [Open points](04-open-points.md) · [Index](README.md)
 
 This document records the current 3D Preview implementation, the agreed product
 decisions, and the feasibility verdict for each requirement. It deliberately
@@ -32,9 +32,11 @@ The recommended route is:
 4. Add **environment import** (one model per project, dimensions and alignment
    defined in the project) and **VR editing** for trusses and already-patched
    fixtures.
-5. Add **capability-gated passthrough** on the one path where it is available:
-   Windows + Meta Horizon Link + Meta OpenXR runtime with developer passthrough
-   enabled. The slider defaults to 0; unsupported runtimes disable it with an
+5. Add **capability-gated passthrough** on the two paths where it can exist:
+   any runtime that reports the standard `ALPHA_BLEND` environment blend mode
+   (WiVRn on Linux does this for headsets with passthrough), and Windows + Meta
+   Horizon Link through `XR_FB_passthrough`, which Meta restricts to developer
+   accounts. The slider defaults to 0; runtimes with neither disable it with an
    explanation.
 
 ### 1.1 Feasibility summary
@@ -52,7 +54,7 @@ The recommended route is:
 | VR construction/editing of trusses and fixtures | **Feasible — medium/high** | Create/remove trusses, add already-patched fixtures as placed instances, edit all 3D view properties. Patching/fixture-definition editing stays in the desktop UI. Editing is locked in Operate mode. |
 | Runs alongside normal app, disabled by default | **Feasible — high** | Separate probeable helper; main app remains responsive; runtime failure kills only the helper. Default setting off. |
 | Meta Quest 3 on Windows and Linux | **Feasible for PC VR — medium/high** | Windows: Meta Horizon Link (wired/Air Link) with Meta OpenXR runtime. Linux: WiVRn/Monado (recommended), ALVR/SteamVR as secondary. No native standalone Quest build. |
-| Passthrough with 0–100% slider, default 0 | **Windows/Meta only — medium** | `XR_FB_passthrough` over Quest Link requires Meta runtime developer features and consent. Quest Link usually reports only `OPAQUE`, so underlay + alpha composition support must be probed. Linux/other runtimes get disabled UI, not a crash or false promise. |
+| Passthrough with 0–100% slider, default 0 | **Feasible where the runtime offers it — medium** | Linux/WiVRn: standard `ALPHA_BLEND` blend mode, no developer account. Windows/Meta Link: `XR_FB_passthrough`, documented by Meta as a developer-only feature, so ordinary Windows users will normally see it disabled. Everything else gets disabled UI, not a crash or false promise. See section 4.8. |
 | VR is only the 3D view, not a control-surface replacement | **Feasible — scope guard** | VR contains view/navigation and 3D scene editing tools only. Functions, Virtual Console, patching, audio, and project management stay on desktop. |
 | Graceful fallback, never take down main app when possible | **Feasible — high** | Process isolation, startup timeouts, heartbeat, bounded queues, kill/restart policy, and explicit fallback to normal 3D view. |
 | macOS | **Normal app yes; VR no** | No mainstream OpenXR PC runtime for Quest 3 on macOS. Keep macOS compiling and unchanged; VR action unavailable/absent. |
@@ -60,8 +62,11 @@ The recommended route is:
 
 **Most important caveat:** the selected performance floor (mainstream gaming
 GPU, e.g. GTX 1660 / RX 580 class) and full real-time hardware raytracing are in
-tension. A GTX 1660 has no RT cores and an RX 580 lacks the modern Vulkan ray
-tracing feature set. The plan therefore guarantees an **interactive VR mode**
+tension. Neither card has ray tracing hardware. Reports conflict on whether
+NVIDIA exposes `VK_KHR_ray_query` on GTX cards at all, and on the RX 580 it is
+at best emulated in shaders by Mesa's RADV driver on Linux. The plan therefore
+assumes **no usable ray queries on the floor hardware** until M0 proves
+otherwise, and guarantees an **interactive VR mode**
 on that floor via adaptive quality and a raster/reduced-ray fallback, while
 claiming the full **hybrid RT visual tier** only on GPUs and runtimes that pass
 the measured budget. This is a target to validate in Milestone 0, not an
@@ -77,8 +82,15 @@ assumption.
   and `fixtureeditor/` when `qmlui=OFF` (the default). QLC+ 5 is separate under
   `qmlui/` and is out of scope.
 - `CMakeLists.txt` supports both Qt 5 and Qt 6 and selects `QT_MAJOR_VERSION`.
-  CI in `.github/workflows/build.yml` builds v4 and v5 with Qt 6.10.x, plus a v4
-  coverage job. Linux, Windows, and macOS packaging jobs exist.
+  CI in `.github/workflows/build.yml` builds v4 and v5 with Qt 6.10.x on Linux,
+  Windows, and macOS, plus a v4 coverage job on Linux. **There is no Qt 5 CI
+  job**, so "Qt 5 keeps working" is currently unverified and needs a new job
+  (delivery plan, WP 1.1).
+- The Windows CI build uses the **MinGW** Qt kit (`mingw_64`) and MSYS2, not
+  MSVC. Every new dependency (OpenXR loader, meshoptimizer, shader tools) must
+  build or link with MinGW.
+- No CMake file sets a C++ standard today; Qt 6 targets inherit C++17 from Qt.
+  New targets should request `cxx_std_17` explicitly.
 - `App` creates the 3D page as a normal tab:
   `new Preview3D(m_tab, m_doc)` in `ui/src/app.cpp`. `Preview3D` is a singleton
   accessed by tutorials and Virtual Console integrations.
@@ -88,7 +100,7 @@ assumption.
 
 ### 2.2 Existing 3D Preview architecture
 
-The feature lives in `ui/src/preview3d/` (about 11.7k lines including tests).
+The feature lives in `ui/src/preview3d/` (about 11.0k lines, plus about 0.5k lines of tests).
 Key pieces:
 
 | Piece | Files | What it does today |
@@ -101,7 +113,7 @@ Key pieces:
 | Trusses | `truss.*`, `trussscene.*`, `trusspanel.*` | Procedural line-segment trusses (box/triangle/ladder/junctions), linked groups with port transforms, XML persistence. |
 | Fixtures | `fixturescene.*`, `fixturepanel.*`, `preview3dbeamutils.*` | Builds `FixtureInstance` views of patched fixtures; reads 2D placement/yaw from `MonitorProperties`, stores 3D height/pitch in `Preview3D`; tracks live channel values, color wheels, gobos, prisms, strobe, moving-head direction, smoke/haze. |
 | Stage/room | `ui/src/stagegeometry/*` | Room cuboid and stage footprint/height; 3D Preview reads `StageGeometry::instance()->room()/stage()`. |
-| Tests | `ui/test/preview3d/*` | 8 test slots: backend names/settings, Auto/explicit/forced fallback, context loss, static GPU frame, effects/caching/adaptive scale, software counters. |
+| Tests | `ui/test/preview3d/*` | 9 test slots: backend names/settings, Auto/explicit/forced fallback, context loss, static GPU frame, effects/caching/adaptive scale, software counters. |
 
 ### 2.3 Renderer gaps relative to the requested feature
 
@@ -138,6 +150,25 @@ new engine must close.
 - Tests are wired into `ui/test`; new core/protocol tests can follow the same
   pattern.
 
+### 2.5 Existing behavior that must not be copied blindly
+
+Extracting the solver (delivery plan, WP 1.2) is a refactor of working code, but
+the audit found places where today's behavior is incomplete or differs from the
+target contract. Each needs a deliberate decision and a regression test.
+
+| Finding | Where | Consequence for this program |
+|---|---|---|
+| Per-head intensity **replaces** the combined intensity instead of multiplying it. | `FixtureScene::updateLive()`, per-head loop | A multi-head fixture with head dimmers ignores the master dimmer, a closed shutter, and strobe gating. The contract multiplies all gates; this is a visible bug fix. |
+| Pan, tilt, dimmer, and master use the 8-bit MSB only. | `buildLiveCache()`, `updateLive()` | Slow 16-bit moves step visibly, which is much more noticeable in a headset. The solver must combine MSB/LSB. |
+| The beam angle is always the maximum lens angle; zoom, focus, iris, frost, and framing channels are ignored. | `updateModel()` | These are new features, not a port. Estimate them separately from the refactor. |
+| Only Fixture Monitor item (head 0, linked 0) is read and written, although `MonitorProperties` supports per-head positions and linked copies. | `readFromMonitor()`, `writePosition()` | Linked copies of a fixture are missing in 3D. Placement identity must be `(fixtureId, headIndex, linkedIndex)`. |
+| "Visible" means "present in the Fixture Monitor". Hiding a fixture calls `MonitorProperties::removeFixture()`, which also drops its gel color, name, flags, and linked copies. | `setVisible()` | "Placed" and "visible" are one state today. Undo must capture and restore the complete monitor item set, not just a flag. |
+| Every renderable patched fixture always has a `FixtureInstance`; unplaced ones are only marked invisible. `isRenderable()` drops some types, such as most `Effect` fixtures. | `rebuild()`, `isRenderable()` | "Patched but not placed" is `!containsFixture(id)`. The contract's "never null" rule for unknown types changes which fixtures appear. |
+| Live values exist only in Operate mode. Design mode shows static colors. | `setLive()` | VR editing (Design only) and live lighting (Operate only) are never active together. This must be stated in the UI, or live preview in Design becomes a separate decision. |
+| Moving-head direction and fixture positions depend on the `StageGeometry::instance()` widget singleton. | `updateLive()`, `readFromMonitor()` | The core cannot call it. Calibration constants and room bounds must be copied into the snapshot. |
+| Smoke uses `QRandomGenerator::global()` and a wall-clock timer. | `updateSmoke()` | It is not reproducible, and two processes would show different smoke. It needs a seeded, fixed-step simulation. |
+| The world origin is a **corner of the stage**; the stage spans `(0,0)..(sx,sy)` and the room is offset around it. | `StageGeom::Stage`, `StageGeom::Room` | An imported model placed at `(0,0)` would be centered on the stage corner. Anchors must be relative to the room center. |
+
 ---
 
 ## 3. Agreed scope and decisions
@@ -149,7 +180,7 @@ Answers to the planning questions are treated as requirements:
 | Quest 3 mode | **PC VR only.** The desktop app renders; Quest 3 connects through a PC OpenXR runtime. No native Android/standalone build in this program. |
 | Ray tracing | **Hybrid real-time RT** for the first VR-capable release: ray-traced shadows/visibility, AO, specular reflections, limited bounce/ambient integration; no path tracer. |
 | Performance floor | **Mainstream gaming GPU** (GTX 1660 / RX 580 class must remain usable). Hardware RT is a tier/enhancement, not a floor requirement. |
-| Passthrough outside the supported path | **Capability-gated with clear UI.** Slider defaults to 0. If the runtime cannot do it, the control is disabled and explains why. |
+| Passthrough outside the supported path | **Capability-gated with clear UI.** Slider defaults to 0. If the runtime cannot do it, the control is disabled and explains why. (The decision is unchanged, but the set of capable runtimes is different from what was first assumed; see section 4.8.) |
 | "Construct fixtures" | **Add placed instances of already-patched fixtures** and edit all 3D view properties. Fixture patching, fixture definitions, and address editing remain desktop-only. |
 | Platforms/builds | **Qt 6 + OpenXR on Windows/Linux** is the VR feature; Qt 5 and macOS continue to build as non-VR QLC+ 4. macOS has no VR support promised. |
 
@@ -243,8 +274,8 @@ Quest 3 resolution. The architecture therefore has explicit tiers:
 
 | Tier | Target hardware | Lighting behavior | Expected role |
 |---|---|---|---|
-| **RT-HW** | RTX 20/30/40+, RX 6000/7000+, Arc | Ray-query shadows/AO/reflections/bounce at reduced or half resolution with temporal accumulation and denoising | Preferred quality on RT-capable GPUs. Must hit 72 Hz, target 90 Hz at tuned render scale. |
-| **RT-Reduced** | GTX 1660-class ray-query support or compute BVH, lower ray budget | Fewer rays, half/quarter-res effects, shorter temporal history, fewer active shadow lights | Optional intermediate tier if Milestone 0 proves the frame budget. |
+| **RT-HW** | RTX 20/30/40+, RX 6000/7000+; Arc only where the runtime supports it (Meta lists Arc as unsupported for Link) | Ray-query shadows/AO/reflections/bounce at reduced or half resolution with temporal accumulation and denoising | Preferred quality on RT-capable GPUs. Must hit 72 Hz, target 90 Hz at tuned render scale. |
+| **RT-Reduced** | Low-end RT-capable GPUs, or GPUs without ray queries through a compute-shader BVH | Fewer rays, half/quarter-res effects, shorter temporal history, fewer active shadow lights | Optional intermediate tier if Milestone 0 proves the frame budget. |
 | **Raster** | Mainstream floor including RX 580 | PBR lighting with cached/clustered shadow maps, SSAO/SSR-style approximations, volumetric beams using the shared collision world; no hardware ray queries | Guaranteed interactive VR fallback and normal-view fallback. Still benefits from the new engine, collision, fixture solver, ambient control, and environment import. |
 
 "Auto" selects a tier from Vulkan capabilities plus measured frame time and can
@@ -261,7 +292,9 @@ mainstream floor runs interactively and falls back cleanly.
   fixture bodies.
 - A CPU BVH for editing/picking, headless tests, and CPU beam previews.
 - A GPU two-level acceleration structure (BLAS per mesh/prototype, TLAS per
-  instance) for ray queries and raster shadow passes.
+  instance) for ray queries, built only on devices that support it.
+- On devices without acceleration structures, shadow maps drawn from the same
+  meshes and instances. The Raster tier must not depend on a TLAS.
 - Moving a truss or panning a fixture updates instance transforms, not the
   whole scene. Geometry edits (truss length/type, environment replacement,
   fixture model changes) rebuild only the affected BLAS; the TLAS is updated
@@ -314,15 +347,25 @@ architecture document for format limits and security rules.
 
 **Feasible for PC VR, medium/high confidence.** OpenXR with
 `XR_KHR_vulkan_enable2` is supported by the relevant PC runtimes: Meta's PC
-OpenXR runtime (Developer Mode), SteamVR on Windows/Linux, and Monado/WiVRn on
-Linux. The project will target:
+OpenXR runtime, SteamVR on Windows/Linux, and Monado/WiVRn on Linux. Running a
+self-built OpenXR app over Link may need "unknown sources" enabled; M0 records
+the exact settings on a clean machine. The project will target:
 
 - **Windows:** Meta Horizon Link (wired preferred, Air Link supported) with Meta
   as active OpenXR runtime; Quest 3. SteamVR is secondary.
 - **Linux:** WiVRn (recommended, native OpenXR runtime streaming to the Quest 3
   client), ALVR over SteamVR, and SteamVR direct as experimental alternatives.
-  Meta Horizon Link is Windows-only and is not a Linux requirement.
+  Meta Horizon Link is Windows-only and is not a Linux requirement. WiVRn
+  registers itself as the active OpenXR runtime only **while a headset is
+  connected**, so "no runtime" on Linux usually means "connect the headset
+  first", and the error text should say so. WiVRn's README also warns that it is
+  not well optimized for NVIDIA GPUs; test both vendors.
 - **macOS:** not supported.
+
+GPU support is limited by the runtime as well as by our renderer. Meta publishes
+its own list of GPUs supported by Horizon Link. M0 must check the floor cards
+(GTX 1660, RX 580) against the current list before the floor is promised on
+Windows.
 
 Risks are runtime heterogeneity, Vulkan swapchain differences (e.g. older Mesa
 or runtime bugs), AppImage/runtime discovery, and tracking/session edge cases.
@@ -343,15 +386,26 @@ before beta.
 
 ### 4.8 Passthrough
 
-**Feasible only on Windows + Meta runtime path; medium confidence, with clear
-fallback.** On Quest 3 PC VR, passthrough is exposed through Meta's
-`XR_FB_passthrough` extension and requires Meta Horizon Link developer runtime
-features / passthrough-over-Link consent. Quest Link commonly reports only
-`OPAQUE` blend mode, so the implementation must create a passthrough underlay
-and submit the projection layer with alpha composition (probing for the needed
-composition extension/flags). Meta's configuration is a developer feature, not
-a universal consumer default. SteamVR and Linux WiVRn do not provide this path
-for Quest 3.
+**Feasible where the runtime offers it; medium confidence, with clear
+fallback.** An earlier revision of this document said that only Windows + Meta
+could do this. That was wrong. There are two separate mechanisms:
+
+| Path | Mechanism | Who can use it | Status |
+|---|---|---|---|
+| **A. Environment blend mode** | Core OpenXR: the runtime lists `XR_ENVIRONMENT_BLEND_MODE_ALPHA_BLEND`; the app submits frames with that mode and a meaningful alpha channel. | Any user of a runtime that lists it. | WiVRn lists it when the headset reports passthrough support (checked in the v26.9 source, `server/driver/wivrn_hmd.cpp`). Not yet tested by us on hardware. |
+| **B. Passthrough layer** | `XR_FB_passthrough`: the app creates a passthrough layer and submits it below its projection layer. | On Meta Horizon Link, **developers only**: a developer account signed in on the PC app and the headset, plus *Settings → Beta → Developer Runtime Features* and *Passthrough over Meta Quest Link*. | Documented by Meta. The document describes USB-C and recommends at least 2 Gbps for color passthrough; it does not say whether Air Link works. |
+
+Consequences:
+
+- Path A is simpler, uses no vendor extension, and should be implemented first.
+- On Windows, passthrough cannot be advertised as an end-user feature as long as
+  Meta keeps it developer-only. The disabled-state text has to say so.
+- SteamVR and ALVR are unverified. The same probe decides; no special casing.
+- Known WiVRn risk: with H.264 or 8-bit HEVC streaming, dark opaque areas can
+  become partly transparent in passthrough
+  ([WiVRn/WiVRn#1082](https://github.com/WiVRn/WiVRn/issues/1082)). A lighting
+  preview is mostly dark, so this matters here. Test it in M0 and document the
+  codec setting if needed.
 
 The product behavior is therefore: probe extensions and blend modes; if
 available, enable the slider (0% = fully virtual, 100% = virtual rig/lights over
@@ -378,8 +432,8 @@ event loop. A separate `qlcplus-vr-host` process gives isolation:
 
 | Platform / build | Normal QLC+ 4 | VR mode | Renderer | Quest 3 connection | Passthrough |
 |---|---|---|---|---|---|
-| Windows 10/11 x64, Qt 6 | Yes | **Supported** | Vulkan v2; legacy OpenGL/software fallback | Meta Horizon Link (wired/Air Link) with Meta OpenXR runtime; SteamVR optional | Windows + Meta runtime + developer passthrough over Link; capability-gated, slider default 0 |
-| Linux x86_64, Qt 6 | Yes | **Supported** | Vulkan v2; legacy fallback | WiVRn/Monado recommended; ALVR/SteamVR experimental | Not available through typical Linux runtimes; disabled with reason |
+| Windows 10/11 x64, Qt 6 | Yes | **Supported** | Vulkan v2; legacy OpenGL/software fallback | Meta Horizon Link (wired/Air Link) with Meta OpenXR runtime; SteamVR optional | Path B on the Meta runtime, developer accounts only; capability-gated, slider default 0 |
+| Linux x86_64, Qt 6 | Yes | **Supported** | Vulkan v2; legacy fallback | WiVRn/Monado recommended; ALVR/SteamVR experimental | WiVRn through `ALPHA_BLEND` (path A), to be confirmed on hardware in M0; other runtimes by probe, disabled with reason if absent |
 | macOS, Qt 6 | Yes | **Not supported** | Existing renderer unchanged | None | Disabled |
 | Qt 5 builds (all OS) | Yes | **Not supported** | Existing software/OpenGL 3.3 behavior | None | Disabled |
 | QLC+ 5 (`qmlui/`) | Unchanged | Out of scope | N/A | N/A | N/A |
@@ -389,6 +443,11 @@ OpenXR loader in Windows NSIS and Linux packages/AppImage; architecture checks;
 runtime discovery diagnostics; GPU driver checks; and CI build/test coverage that
 does not require a headset. The Qt 6 requirement is consistent with existing CI
 and the current GPU 3D code; Qt 5 users keep the current experience.
+
+**AppImage note:** the OpenXR loader loads the runtime's shared library into the
+host process. An AppImage that puts its own `libstdc++` or other bundled
+libraries on `LD_LIBRARY_PATH` can break that library, or the Vulkan driver. The
+host must be tested from the AppImage specifically, not only from a local build.
 
 ---
 
@@ -411,7 +470,10 @@ and the current GPU 3D code; Qt 5 users keep the current experience.
 |---|---|---|
 | Mainstream GPU cannot sustain hybrid RT at 72 Hz | High / High | Tiered renderer and measured budgets; Raster/RT-Reduced fallbacks; Milestone 0 benchmark gate before promising quality tiers. |
 | OpenXR runtime differences (Meta, WiVRn, SteamVR) cause startup/swapchain failure | Medium / High | Capability probes; single Vulkan binding with runtime checks; helper isolation; Milestone 0 proof on Windows + Linux; runtime matrix. |
-| Passthrough unavailable or fragile due to Meta dev settings | Medium / High | Explicit capability check, disabled UI with guidance, default 0, no failure path to main app; Windows-only claim. |
+| Passthrough unavailable to ordinary Windows users because Meta keeps it developer-only | High / Medium | Implement the standard blend-mode path first; explicit capability check, disabled UI with guidance, default 0, no failure path to main app; no end-user passthrough claim on Windows. |
+| Video compression corrupts alpha, so dark areas turn transparent | Medium / Medium | M0 hardware test on WiVRn with each codec; document the required codec or disable passthrough for affected setups. |
+| A Vulkan driver crash in the **normal** 3D view takes down QLC+ (this renderer runs in-process, unlike VR) | Medium / High | Crash guard: record "Vulkan starting" before init and clear it after the first good frames; if it is still set at next launch, `Auto` skips Vulkan (architecture, section 7.5). |
+| Planned dependencies do not build with the MinGW toolchain used by Windows CI | Medium / Medium | Build the OpenXR loader and other libraries with MinGW in M0, before any code depends on them. |
 | VR interaction is confusing or uncomfortable | Medium / High | Simple tool model, comfort defaults, wrist/radial menus, property steppers, usability tests at M6 gate. |
 | "All fixture edge cases" expands indefinitely | Medium / Medium | Written semantics contract + test matrix + explicit unsupported fallback; fixtures library regression suite. |
 | Renderer rewrite causes visual/perf regressions in normal 3D | Medium / Medium | Keep legacy renderers behind settings; parity/golden tests; migrate normal view at M2 with Auto fallback. |
@@ -431,8 +493,9 @@ and the current GPU 3D code; Qt 5 users keep the current experience.
   pass; normal 3D Preview has no functional regression.
 - **Gate 2 (end of M2):** engine v2 renders normal 3D with PBR/cached geometry
   and meets normal-view performance; Auto fallback to existing renderers works.
-- **Gate 3 (end of M3):** RT tiers meet budget on their declared hardware, or
-  the tier is not advertised; Raster tier holds the mainstream floor.
+- **Gate 3 (end of M3):** RT tiers meet budget on their declared hardware in the
+  offscreen stereo benchmark, or the tier is not advertised; Raster tier holds
+  the mainstream floor. Gate 5 repeats the measurement in the headset.
 - **Gate 4 (end of M4):** environment import/dimension/persistence round-trip and
   collision integration pass.
 - **Gate 5 (end of M5):** host lifecycle, IPC, and OpenXR session recovery pass
@@ -457,8 +520,9 @@ with explicit engineering discipline:
 - **Treat mainstream GPU support and hardware raytracing as separate claims.**
   Ship a solid raster/RT-reduced VR floor and make RT-HW quality adaptive and
   honest about hardware.
-- **Accept the passthrough boundary.** Windows + Meta runtime is the supported
-  path for Quest 3; Linux and other runtimes must disable the control clearly.
+- **Let the runtime decide about passthrough.** Use the standard blend mode where
+  it exists (WiVRn on Linux), treat Meta Link passthrough as a developer-only
+  extra, and disable the control clearly everywhere else.
 - **Keep VR isolated and optional.** Sidecar process, explicit opt-in, 3D-view
   scope, and immutable snapshots are the safety mechanisms that make "never
   crash the main app when possible" credible.
