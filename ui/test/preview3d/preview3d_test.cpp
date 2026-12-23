@@ -503,4 +503,66 @@ void Preview3D_Test::multiHeadRespectsMasterAndShutter()
     QCOMPARE(fi->liveHeadIntensity.at(1), 0.0);
 }
 
+void Preview3D_Test::hidingFixturePreservesMonitorData()
+{
+    std::unique_ptr<QLCFixtureDef> def(new QLCFixtureDef());
+    def->setManufacturer("QLC+ Test");
+    def->setModel("Dimmer");
+    def->setType(QLCFixtureDef::Dimmer);
+    addTestChannel(def.get(), "Dimmer", QLCChannel::Intensity,
+                   QLCChannel::IntensityDimmer);
+    QLCFixtureMode *mode = new QLCFixtureMode(def.get());
+    mode->setName("Default");
+    mode->insertChannel(def->channels().at(0), 0);
+    def->addMode(mode);
+
+    Doc doc(NULL);
+    Fixture *fx = new Fixture(&doc);
+    fx->setFixtureDefinition(def.get(), mode);
+    fx->setName("Dimmer");
+    fx->setAddress(0);
+    fx->setChannels(1);
+    QVERIFY(doc.addFixture(fx));
+    const quint32 fid = fx->id();
+
+    MonitorProperties *mp = doc.monitorProperties();
+    mp->setFixturePosition(fid, 0, 0, QVector3D(1200, 800, 0));
+    mp->setFixtureGelColor(fid, 0, 0, QColor(255, 64, 32));
+    mp->setFixtureName(fid, 0, 0, "Front wash");
+    mp->setFixtureFlags(fid, 0, 0, MonitorProperties::HiddenFlag |
+                        MonitorProperties::InvertedPanFlag);
+    mp->setFixturePosition(fid, 1, 1, QVector3D(1500, 900, 0));
+    mp->setFixtureGelColor(fid, 1, 1, QColor(32, 128, 255));
+    const QList<quint32> ids = mp->fixtureIDList(fid);
+
+    FixtureScene scene(&doc);
+    FixtureInstance *fi = scene.instance(fid);
+    QVERIFY(fi != NULL);
+    QVERIFY(fi->visible);
+
+    scene.setVisible(fid, false);
+    fi = scene.instance(fid);
+    QVERIFY(fi != NULL);
+    QVERIFY(!fi->visible);
+    QVERIFY(mp->containsFixture(fid));
+    QCOMPARE(mp->fixtureIDList(fid), ids);
+    QCOMPARE(mp->fixtureGelColor(fid, 0, 0), QColor(255, 64, 32));
+    QCOMPARE(mp->fixtureName(fid, 0, 0), QString("Front wash"));
+    QCOMPARE(mp->fixtureFlags(fid, 0, 0), quint32(MonitorProperties::HiddenFlag |
+                                                  MonitorProperties::InvertedPanFlag));
+    QCOMPARE(mp->fixtureGelColor(fid, 1, 1), QColor(32, 128, 255));
+
+    scene.setVisible(fid, true);
+    fi = scene.instance(fid);
+    QVERIFY(fi != NULL);
+    QVERIFY(fi->visible);
+    QCOMPARE(mp->fixtureIDList(fid), ids);
+    QCOMPARE(mp->fixtureGelColor(fid, 0, 0), QColor(255, 64, 32));
+    QCOMPARE(mp->fixtureName(fid, 0, 0), QString("Front wash"));
+
+    // Removing the item from the monitor still hides it in 3D.
+    mp->removeFixture(fid);
+    QVERIFY(!scene.instance(fid)->visible);
+}
+
 QTEST_MAIN(Preview3D_Test)

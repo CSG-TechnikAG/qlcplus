@@ -377,9 +377,12 @@ void FixtureScene::rebuild()
             const Extras ex = m_extras.value(fi.id, Extras());
             fi.pos.setZ(ex.height);
             fi.pitch = ex.pitch;
-            // "Visible" mirrors what is placed in the Fixture Monitor's 2D view.
+            // 3D visibility is a view flag independent from the Fixture
+            // Monitor item, so hiding never deletes monitor data. An unplaced
+            // fixture is still not shown in 3D.
             MonitorProperties *mp = (m_doc != NULL) ? m_doc->monitorProperties() : NULL;
-            fi.visible = (mp != NULL) ? mp->containsFixture(fi.id) : true;
+            const bool placed = (mp != NULL) ? mp->containsFixture(fi.id) : true;
+            fi.visible = placed && ex.visible;
 
             out << fi;
         }
@@ -1498,31 +1501,27 @@ void FixtureScene::setHeight(quint32 id, double height)
 }
 
 void FixtureScene::setVisible(quint32 id, bool visible)
-{    MonitorProperties *mp = (m_doc != NULL) ? m_doc->monitorProperties() : NULL;
-    if (mp == NULL)
-        return;
-
+{
     FixtureInstance *fi = instance(id);
     if (fi == NULL)
         return;
 
+    MonitorProperties *mp = (m_doc != NULL) ? m_doc->monitorProperties() : NULL;
+
+    // Visibility is a 3D view flag. Hiding keeps every Fixture Monitor item
+    // (gel, name, flags, linked copies) intact; only an explicit remove action
+    // deletes monitor data.
+    m_extras[id].visible = visible;
     fi->visible = visible;
 
-    if (visible)
+    if (visible && mp != NULL && !mp->containsFixture(id))
     {
-        // Placing it makes it appear in the Fixture Monitor's 2D view too.
-        StageGeom::Room r(0, 1, 0, 1, 0, 4);
-        if (StageGeometry::instance() != NULL)
-            r = StageGeometry::instance()->room();
-        const QVector3D p = fi->pos;
-        writePosition(id, p);
+        // Showing an unplaced fixture places it in the Fixture Monitor too.
+        writePosition(id, fi->pos);
         mp->setFixtureFlags(id, 0, 0, 0);
     }
-    else
-    {
-        // Removing it from the Monitor hides it here as well.
-        mp->removeFixture(id);
-    }
+
+    emit changed();
 }
 
 bool FixtureScene::saveXML(QXmlStreamWriter *doc) const
