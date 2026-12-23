@@ -56,6 +56,16 @@ QString sectionName(int section)
     return QString::fromLatin1(kSectionNames[section]);
 }
 
+int dropRoleFromName(const QString &name)
+{
+    const QString n = name.trimmed().toUpper();
+    if (n == "FAKE" || n == "TEASE")
+        return DropFake;
+    if (n == "FIRST" || n == "MAIN" || n == "SECOND")
+        return DropMain;
+    return n == "FINAL" ? int(DropFinal) : -1;
+}
+
 int sectionFromLabel(const QString &label)
 {
     QString l = label.trimmed().toLower();
@@ -267,7 +277,8 @@ int genreFromText(const QString &text, bool *metal)
             || has("breakbeat"))
         return GenreDnb;
     if (has("hardstyle") || has("hardcore") || has("gabber") || has("hard dance")
-            || has("rawstyle") || has("frenchcore") || has("uptempo"))
+            || has("rawstyle") || has("frenchcore") || has("uptempo") || has("hands up") || has("jumpstyle")
+            || has("hard trance"))
         return GenreHard;
     if (has("dubstep") || has("riddim") || has("bass house") || has("trap edm")
             || has("future bass") || has("brostep") || has("bass music"))

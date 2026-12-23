@@ -158,6 +158,9 @@ produce for the light show mode, in order of importance for the show:
 | `curves` | `hopSec` 1.0, `arousal[]`, `valence[]` over time | slow dramaturgy |
 | `cues[]` | `{sec, name, type}` memory/hot cues if known | operator orientation |
 | `patterns` | optional: which parts of the song repeat, overall and per stem (section 3.2.1) | the same light for the same music |
+| `sections[].intensity`, `sections[].role` | optional: how big a part is, and what a drop means for the song (section 3.2.2) | the first drop holds back, fake drops break off, the final one gets everything |
+| `hooks[]` | optional: synth lines and vocal lines that repeat and stand out, note by note (section 3.2.3) | every note lights its own lamps |
+| `character.families`, `valencePct`, `arousalPct`, `warmth` | optional: genre shares and calibrated mood (section 3.2.4) | light style, effects, colours, bulbs |
 
 Rules:
 
@@ -217,6 +220,66 @@ How QLC++ uses it:
   pattern may be brighter in a drop than in the intro.
 - Sliders set by the operator (pattern variance, darkness, speed, ...) win.
 - Without `patterns` the show works as before; QLC++ does not guess.
+
+#### 3.2.2 Size and role of the sections (optional)
+
+```json
+{ "startSec": 61.05, "endSec": 91.77, "type": "DROP", "occurrence": 1, "confidence": 0.93,
+  "intensity": 0.84, "role": "FIRST" }
+```
+
+| Field | Meaning |
+|---|---|
+| `intensity` | 0..1, how big this section is compared with the rest of **this** song: 1.0 = its biggest moment. Not loudness alone, club masters are equally loud everywhere: density, bass, brightness, stereo width and number of layers count. For every section |
+| `role` | only for `DROP` and `CHORUS`. `FAKE`: breaks off or falls back after a few bars, the real one follows. `FIRST` / `MAIN`: a full drop, but not the biggest. `FINAL`: the biggest moment, at most one per type |
+
+Without `role` QLC++ estimates it from the curves. It gives a `FINAL` drop
+everything, the others 77 to 88 % (fewer effects, no white, no strobe) and a
+`FAKE` one about 60 %. A drop or chorus with a small `intensity` gets less, unless
+it is the `FINAL` one. In all other sections `intensity` sets the brightness. A drop straight after another one keeps a section of its
+own if the roles differ.
+
+#### 3.2.3 `hooks` - repeating melodies and voices (optional)
+
+```json
+"hooks": [
+  { "layer": "other", "id": "h1", "startSec": 61.05, "endSec": 76.41,
+    "prominence": 0.86, "confidence": 0.9,
+    "notes": [ { "sec": 61.05, "lengthSec": 0.21, "pitch": 69, "strength": 0.9 } ] }
+]
+```
+
+| Field | Meaning |
+|---|---|
+| `layer` | `other` (synth, guitar, piano...) or `vocals` |
+| `id` | the same motif has the same id, also later in the song |
+| `startSec`, `endSec` | on downbeats. Spans of both layers together may overlap; QLC++ then follows the more prominent one |
+| `prominence` | 0..1, how much a listener notices it in the mix |
+| `confidence` | 0..1; QLC++ ignores hooks below 0.4 |
+| `notes[]` | every note of the span: `sec` (start), `lengthSec`, `pitch` (MIDI note, leave it out if there is none), `strength` 0..1. For chords the highest note |
+
+QLC++ shows the most prominent hooks always and most of the others. Long ones
+pause every fourth phrase of four bars.
+
+Without `hooks` QLC++ looks for repeating rhythms in the 50 ms curves of the
+stems. It cannot see pitches there, so notes light lamps in the order of the
+motif instead of by their height.
+
+#### 3.2.4 Genre shares and calibrated mood (optional)
+
+```json
+"character": {
+  "genreFamily": "ROCK", "genreConfidence": 0.71,
+  "families": { "ROCK": 0.71, "POP": 0.18, "BALLAD": 0.11 },
+  "valence": 0.61, "arousal": 0.59, "valencePct": 0.38, "arousalPct": 0.55, "warmth": 0.72
+}
+```
+
+| Field | Meaning |
+|---|---|
+| `families` | shares of all QLC++ families above 0.03, together 1. They decide the light style: club, dark, melodic, festival, pop, concert, urban or calm |
+| `valencePct`, `arousalPct` | place of the song among many songs of all genres, 0..1. The raw model values lie between 0.45 and 0.75 for nearly every song and hardly tell them apart |
+| `warmth` | 0 cold, digital, hard .. 1 warm, organic, soft. Decides warm colours and whether real bulbs play |
 
 ### 3.3 `annotations` – per-song overrides (tier 4)
 

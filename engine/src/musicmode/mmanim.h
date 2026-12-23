@@ -36,19 +36,34 @@ enum LampAnim
     AnimWave,           //!< a soft wave
     AnimGap,            //!< all but one lamp: the dark one runs through the rig
     AnimBuildUp,        //!< the lamps come in one after the other, then all go out together
+    // soft ones
+    AnimBreathe,        //!< all lamps breathe, slightly after each other
+    AnimRipple,         //!< soft rings from the middle to the ends
+    AnimTwinkle,        //!< single lamps glow up and fade at different times
+    AnimBalance,        //!< the light swings from one side to the other
+    AnimCrossfade,      //!< even and odd lamps fade into each other
+    AnimComet,          //!< a bright lamp with a tail
+    AnimCollapse,       //!< two comets from the ends meet in the middle
+    // rhythmic ones
+    AnimTresillo,       //!< even and odd lamps in the rhythm 3-3-2
+    AnimHeartbeat,      //!< two beats of the heart, then a rest
+    AnimQuarters,       //!< another quarter of the lamps on every step
+    AnimZigzag,         //!< first lamp, last lamp, second, last but one...
+    AnimSpot,           //!< one lamp stands out, the others keep a glow
     AnimCount
 };
 QString animName(int anim);
 
 struct AnimCard
 {
-    AnimCard() : type(AnimNone), stepBeats(1), depth(0), mirror(false), duotone(false), off(false), cut(0.5), slotOn(1), slotOff(0), seed(0) { }
+    AnimCard() : type(AnimNone), stepBeats(1), depth(0), mirror(false), duotone(false), off(false), soft(0), cut(0.5), slotOn(1), slotOff(0), seed(0) { }
     int type;
     double stepBeats;   //!< length of one step
     double depth;       //!< 0 = no effect .. 1 = lamps that are off get dark
     bool mirror;        //!< both sides run the same picture
     bool duotone;       //!< lamps that are off show the second colour
     bool off;           //!< those lamps are really dark
+    double soft;        //!< 0 hard steps .. 1 slow fades
     double cut;         //!< how much darker those lamps are at full depth
     int slotOn, slotOff;
     quint32 seed;

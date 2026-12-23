@@ -54,6 +54,8 @@ public:
     /** Large-area flashes in the last second (safety monitor). */
     int flashesLastSecond(qint64 nowMs) const;
     int suppressedFlashes() const { return m_suppressed; }
+    /** A target on the stage whose beam would go on at eye height into the crowd is moved to the floor. */
+    Vec3 clearOfCrowd(const RigFixture &rf, const Vec3 &target, const Rig &rig) const;
 
 private:
     struct EmitterOut
@@ -93,6 +95,7 @@ private:
         double panVel, tiltVel;         //!< degrees per second
         Vec3 aimed;
         QVector<double> heads;
+        QVector<double> bulbs;          //!< level of every bulb, they follow slowly
         QVector<EmitterOut> row;        //!< pictures of the LED rows, slowed down a little
     };
 
@@ -103,6 +106,9 @@ private:
                          const MusicalState &s, const Rig &rig) const;
     /** The effect of the LED rows on one LED. */
     void applyPixelShow(const ShowPlan &p, const RoleCard &c, const Emitter &e, EmitterOut &out) const;
+    /** 0..1: does the hook light this lamp now? */
+    double hookLevel(const ShowPlan &p, const MusicalState &s, int lamp, int count) const;
+    void renderBulbs(const ShowPlan &p, const MusicalState &s, const RigFixture &rf, const Rig &rig, double dt, DmxFrame &frame);
     bool alternationMatch(int alt, int index, const Emitter &e, int head, const Rig &rig) const;
     double pixelValue(const ShowPlan &p, const RoleCard &c, double u, int count, int head, quint32 key,
                       const MusicalState &s) const;

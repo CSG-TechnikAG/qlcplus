@@ -18,6 +18,7 @@
 #include <QString>
 #include <QVector>
 
+#include "mmsong.h"
 #include "mmsources.h"
 
 namespace MusicMode
@@ -142,6 +143,17 @@ struct MusicalState
     double riser;               //!< progress of a running riser (-1 none)
     double downlifter;          //!< progress of a running downlifter (-1 none)
 
+    // --- the song as a whole ---
+    SongProfile song;
+    double power;               //!< share of the show this drop or chorus may use, 1 = everything
+    int dropRole;               //!< DropRole of the current drop or chorus
+    double strength;            //!< 0..1: how big the analyzer rates this section within the song, -1 unknown
+    double fullness;            //!< 0..1: how full this bar is compared with its section
+    int hook;                   //!< repeating melody or vocal line that plays now, index in song.hooks, -1 none
+    double hookSince;           //!< beats since its last note
+    double hookPlace;           //!< 0..1: height or place of that note
+    double hookStrength, hookLength;
+
     // --- events (6.4), this frame ---
     QList<StateEvent> events;
 
@@ -264,6 +276,7 @@ private:
                        const DeckCalc *rhythm, const LiveFeatures &live,
                        double liveNorm, const QList<LiveEvent> &events);
     void computeCharacter(const DeckCalc *master);
+    void computeSong();
     void applyForced();
     void addEvent(const StateEvent &e);
     double liveNormalise(double rms);
@@ -326,6 +339,7 @@ private:
     double m_forceBuildEndBeat;
 
     qint64 m_genreChangeMs;
+    QString m_songKey;
 };
 
 } // namespace MusicMode
