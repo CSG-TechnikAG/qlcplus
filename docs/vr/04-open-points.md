@@ -1,7 +1,6 @@
 # QLC+ 4 VR Mode — Open Points
 
-Status: decisions D1–D7 settled 2026-12-23; remaining items are verification, technical details, and bug fixes  
-Date: 2026-12-23  
+Status: decisions D1–D7 settled 2026-12-23; remaining items are verification, technical details, and bug fixes.<br>
 Related documents: [Baseline and feasibility](01-baseline-and-feasibility.md) · [Architecture](02-architecture.md) · [Delivery plan](03-delivery-plan.md) · [Index](README.md)
 
 This is the only list of open points. The other documents link here instead of

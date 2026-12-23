@@ -1,7 +1,6 @@
 # QLC+ 4 VR Mode — Target Architecture
 
-Status: proposed architecture  
-Date: 2026-12-23  
+Status: architecture with decisions D1–D7 applied. Date: 2026-12-23<br>
 Target: QLC+ 4 Qt Widgets UI (`ui/`), Qt 6 for VR, Windows and Linux  
 Related documents: [Baseline and feasibility](01-baseline-and-feasibility.md) · [Delivery plan](03-delivery-plan.md) · [Open points](04-open-points.md) · [Index](README.md)
 
@@ -426,6 +425,11 @@ The authoritative collision geometry is a list of triangle meshes with transform
    is excluded with instance masks and bias.
 5. **Optional stage/floor safety geometry** when the imported environment omits
    a floor.
+
+Per D6, the legacy software fallback is the exception: it uses cuboid-only
+bounds for its preview and beam display and shows a notice, while the
+authoritative collision world above (including the imported environment) applies
+to Vulkan, the OpenGL fallback, and VR.
 
 Objects are identified by stable `(type, id, subPart)` keys. Triangles carry a
 material/occluder class so ray queries can classify results (surface, glass/

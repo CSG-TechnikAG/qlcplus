@@ -1,7 +1,6 @@
 # QLC+ 4 VR Mode — Baseline Audit and Feasibility
 
-Status: planning baseline  
-Date: 2026-12-23  
+Status: baseline and feasibility with decisions D1–D7 applied. Date: 2026-12-23<br>
 Target: QLC+ 4 Qt Widgets UI (`ui/`), not QLC+ 5 (`qmlui/`)  
 Related documents: [Architecture](02-architecture.md) · [Delivery plan](03-delivery-plan.md) · [Open points](04-open-points.md) · [Index](README.md)
 
