@@ -7,6 +7,10 @@ add_library(${module_name} STATIC
     lighting/fixturedescriptor.h
     lighting/fixturelightsolver.cpp lighting/fixturelightsolver.h
     lighting/smokesimulation.cpp lighting/smokesimulation.h
+    collision/bvh.cpp collision/bvh.h
+    collision/collisionmesh.cpp collision/collisionmesh.h
+    collision/collisionbuilders.cpp collision/collisionbuilders.h
+    collision/collisionworld.cpp collision/collisionworld.h
     protocol/snapshotcodec.cpp protocol/snapshotcodec.h
 )
 

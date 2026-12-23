@@ -165,6 +165,7 @@ Preview3DView::Preview3DView(QWidget *parent)
     , m_selectedFixture(-1)
     , m_dragFixture(false)
     , m_occludersDirty(true)
+    , m_useBvhCollision(!qEnvironmentVariableIsSet("QLC_PREVIEW3D_LEGACY_BEAM_COLLISION"))
     , m_fpsFrames(0)
     , m_fps(0.0)
     , m_lastFrameMs(0.0)
@@ -212,6 +213,7 @@ void Preview3DView::setScene(double roomX0, double roomX1,
     m_zTop = qMax(zTop, zFloor + 0.01);
     m_stageX = qMax(0.0, stageX);
     m_stageY = qMax(0.0, stageY);
+    m_occludersDirty = true;
 
     // Keep the whole room in view while the size is being edited, unless the
     // user has already taken control of the camera.
@@ -1361,6 +1363,24 @@ void Preview3DView::rasterDome(SoftwareRaster &r, const QVector3D &base, const Q
 Preview3DView::BeamHit Preview3DView::beamHit(const QVector3D &origin, const QVector3D &dir) const
 {
     BeamHit hit;
+    if (m_useBvhCollision)
+    {
+        rebuildOccluders();
+        preview3d::CollisionQuery query;
+        query.includeEmissive = false;
+        const preview3d::CollisionHit ch = m_beamCollision.closestHit(origin, dir, query);
+        if (ch.hit)
+        {
+            hit.t = qMax(0.05, ch.t);
+            hit.point = origin + dir * float(hit.t);
+            hit.normal = ch.normal;
+            return hit;
+        }
+        hit.t = 0.05;
+        hit.point = origin + dir * 0.05f;
+        hit.normal = QVector3D(0.0, 0.0, 1.0);
+        return hit;
+    }
 
     // Slab test against the room box: find where the ray leaves it.
     double tmax = 1e9;
@@ -1498,6 +1518,16 @@ bool rayCapsule(const QVector3D &o, const QVector3D &d,
 
 double Preview3DView::beamRay(const QVector3D &origin, const QVector3D &dir) const
 {
+    if (m_useBvhCollision)
+    {
+        rebuildOccluders();
+        preview3d::CollisionQuery query;
+        query.includeEmissive = false;
+        const preview3d::CollisionHit ch = m_beamCollision.closestHit(origin, dir, query);
+        return ch.hit ? qMax(0.05, ch.t) : 1e9;
+    }
+
+    rebuildOccluders();
     double t = 1e9;
     double tb;
 
@@ -1705,13 +1735,56 @@ void Preview3DView::invalidateOccluders()
     m_occludersDirty = true;
 }
 
+void Preview3DView::setBvhBeamCollision(bool on)
+{
+    if (m_useBvhCollision == on)
+        return;
+    m_useBvhCollision = on;
+    m_occludersDirty = true;
+    update();
+}
+
 void Preview3DView::rebuildOccluders() const
 {
     if (m_occludersDirty == false)
         return;
 
     m_occluders.clear();
-    if (m_scene != NULL)
+    if (m_useBvhCollision)
+    {
+        m_beamCollision.clear();
+        preview3d::RoomBounds bounds;
+        bounds.minX = m_rx0;
+        bounds.maxX = m_rx1;
+        bounds.minY = m_ry0;
+        bounds.maxY = m_ry1;
+        bounds.minZ = m_zFloor;
+        bounds.maxZ = m_zTop;
+        bounds.stageX = m_stageX;
+        bounds.stageY = m_stageY;
+        m_beamCollision.addRoomStage(bounds);
+        if (m_scene != NULL)
+        {
+            for (const Truss &t : m_scene->trusses())
+            {
+                if (!t.visible)
+                    continue;
+                preview3d::TrussPiece piece;
+                piece.id = t.id;
+                piece.type = static_cast<preview3d::TrussType>(int(t.type));
+                piece.profile = static_cast<preview3d::TrussType>(int(t.profile));
+                piece.length = t.length;
+                piece.width = t.width;
+                piece.height = t.height;
+                piece.bayLength = t.bayLength;
+                piece.pos = t.pos;
+                piece.rot = t.rot;
+                piece.visible = t.visible;
+                m_beamCollision.addTruss(piece);
+            }
+        }
+    }
+    else if (m_scene != NULL)
     {
         for (const Truss &t : m_scene->trusses())
         {

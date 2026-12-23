@@ -15,6 +15,9 @@
 #include "lighting/fixturelightsolver.h"
 #include "lighting/smokesimulation.h"
 #include "scene/coordinatesystem.h"
+#include "collision/collisionmesh.h"
+#include "collision/collisionbuilders.h"
+#include "collision/collisionworld.h"
 
 using namespace preview3d;
 
@@ -1183,15 +1186,36 @@ void Preview3DContract_Test::contract30_effects()
 
 void Preview3DContract_Test::contract31_environmentContract()
 {
-    // Solver emission is independent from the environment descriptor; the
-    // collision-side transparent/alpha-masked material contract is exercised
-    // by the collision test corpus.
     EnvironmentDesc env;
     QVERIFY(env.collision);
     QCOMPARE(env.mode, EnvironmentMode::Cuboid);
     env.mode = EnvironmentMode::Imported;
     env.name = "room.glb";
     env.collision = true;
+
+    // Imported environment materials: opaque/masked block rays, blended do
+    // not; double-sided walls block from both sides.
+    QList<CollisionTriangle> triangles;
+    CollisionTriangle opaque;
+    opaque.a = QVector3D(0, 0, 0); opaque.b = QVector3D(1, 0, 0); opaque.c = QVector3D(0, 1, 0);
+    opaque.material = CollisionMaterial::Opaque;
+    CollisionTriangle masked = opaque;
+    masked.material = CollisionMaterial::Masked;
+    masked.a = QVector3D(2, 0, 0); masked.b = QVector3D(3, 0, 0); masked.c = QVector3D(2, 1, 0);
+    CollisionTriangle blended = opaque;
+    blended.material = CollisionMaterial::Blended;
+    blended.a = QVector3D(4, 0, 0); blended.b = QVector3D(5, 0, 0); blended.c = QVector3D(4, 1, 0);
+    triangles << opaque << masked << blended;
+    CollisionMesh mesh = collisionMeshFromTriangles("env", triangles);
+    QCOMPARE(mesh.triangles.size(), 2);
+    CollisionWorld world;
+    QVERIFY(world.addPrototype("env", mesh));
+    world.addInstance(CollisionObjectKey{ CollisionObjectType::Environment, 0, 0 },
+                      "env", QQuaternion(), QVector3D());
+    QVERIFY(world.anyHit(QVector3D(0.2f, 0.2f, 1), QVector3D(0, 0, -1)));
+    QVERIFY(world.anyHit(QVector3D(0.2f, 0.2f, -1), QVector3D(0, 0, 1)));
+    QVERIFY(world.anyHit(QVector3D(2.2f, 0.2f, 1), QVector3D(0, 0, -1)));
+    QVERIFY(!world.anyHit(QVector3D(4.2f, 0.2f, 1), QVector3D(0, 0, -1)));
 
     FixtureDescriptor d = makeSpot();
     FixturePlacement p = makePlacement(1);

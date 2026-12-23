@@ -29,6 +29,8 @@
 #include "fixturedescriptoradapter.h"
 #include "lighting/fixturelightsolver.h"
 #include "qlcfixturedefcache.h"
+#include "preview3dview.h"
+#include "trussscene.h"
 #include "../../../engine/test/common/resource_paths.h"
 
 void Preview3D_Test::backendNamesRoundTrip()
@@ -674,6 +676,43 @@ void Preview3D_Test::fixtureDescriptorAdapterCoversLibrary()
     QVERIFY(!seenTypes.isEmpty());
     QVERIFY(bodies > 0);
     Q_UNUSED(fallbackEffects);
+}
+
+void Preview3D_Test::bvhBeamCollisionSwitch()
+{
+    Preview3DView view;
+    view.setScene(-3.0, 3.0, -3.0, 3.0, -0.5, 4.0, 4.0, 3.0);
+    TrussScene trusses;
+    Truss truss;
+    truss.id = 1;
+    truss.pos = QVector3D(0.0f, 0.0f, 2.5f);
+    truss.type = Truss::Box;
+    truss.profile = Truss::Box;
+    truss.length = 4.0;
+    truss.width = 0.3;
+    truss.height = 0.3;
+    truss.bayLength = 0.5;
+    trusses.addTruss(truss);
+    view.setTrussScene(&trusses);
+
+    QVERIFY(view.bvhBeamCollision());
+    double tStage = view.beamRay(QVector3D(1.0f, 1.0f, 2.0f), QVector3D(0, 0, -1));
+    QVERIFY(qAbs(tStage - 2.0) < 0.05);
+    double tCeiling = view.beamRay(QVector3D(1.0f, 1.0f, 1.0f), QVector3D(0, 0, 1));
+    QVERIFY(qAbs(tCeiling - 3.0) < 0.05);
+    double tWall = view.beamRay(QVector3D(0.0f, 0.0f, 1.0f), QVector3D(1, 0, 0));
+    QVERIFY(qAbs(tWall - 3.0) < 0.05);
+    const Preview3DView::BeamHit hit = view.beamHit(QVector3D(0.0f, 0.15f, 3.5f),
+                                                    QVector3D(0, 0, -1));
+    QVERIFY(hit.t > 0.5 && hit.t < 1.2);
+    QVERIFY(hit.normal.length() > 0.9f);
+
+    view.setBvhBeamCollision(false);
+    QVERIFY(!view.bvhBeamCollision());
+    double legacyStage = view.beamRay(QVector3D(1.0f, 1.0f, 2.0f), QVector3D(0, 0, -1));
+    QVERIFY(qAbs(legacyStage - tStage) < 0.05);
+    double legacyTruss = view.beamRay(QVector3D(0.0f, 0.15f, 3.5f), QVector3D(0, 0, -1));
+    QVERIFY(qAbs(legacyTruss - hit.t) < 0.05);
 }
 
 QTEST_MAIN(Preview3D_Test)

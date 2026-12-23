@@ -27,6 +27,7 @@ private slots:
     void multiHeadRespectsMasterAndShutter();
     void hidingFixturePreservesMonitorData();
     void fixtureDescriptorAdapterCoversLibrary();
+    void bvhBeamCollisionSwitch();
 };
 
 #endif
