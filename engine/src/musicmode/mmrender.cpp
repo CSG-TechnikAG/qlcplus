@@ -643,6 +643,76 @@ void Renderer::applyPixelShow(const ShowPlan &p, const RoleCard &c, const Emitte
     out.color = now.color;
 }
 
+double Renderer::hookLevel(const ShowPlan &p, const MusicalState &s, int lamp, int count) const
+{
+    if (s.hookSince > 8.0 || count < 1)
+        return 0.0;
+    // many lamps: a pair on both sides plays every note, few lamps: one of them
+    const bool pairs = count >= 6;
+    const int places = pairs ? (count + 1) / 2 : count;
+    const int own = pairs ? qMin(lamp, count - 1 - lamp) : lamp;
+    const int hit = qBound(0, int(s.hookPlace * places), places - 1);
+    if (own != hit)
+        return 0.0;
+    const double ring = p.hook.vocals ? qMax(0.9, 1.3 * s.hookLength) : qMax(0.45, 1.1 * s.hookLength);
+    return (0.6 + 0.4 * s.hookStrength) * std::exp(-s.hookSince / ring);
+}
+
+/** Real bulbs glow and breathe. Their level never jumps: a filament is slow, and
+ *  switching it all the time looks bad and wears it out. */
+void Renderer::renderBulbs(const ShowPlan &p, const MusicalState &s, const RigFixture &rf, const Rig &rig, double dt, DmxFrame &frame)
+{
+    FixtureState &st = m_state[rf.id];
+    const int own = int(rf.heads.size()), count = qMax(1, rig.bulbCount());
+    if (st.bulbs.size() != own)
+        st.bulbs.fill(0.0, own);
+    const double bars = (s.hasClock ? s.beat : s.nowMs / 500.0) / qMax(1, s.beatsPerBar);
+    const double turn = 2.0 * M_PI;
+    const bool off = p.blackout || p.look == LookStopped || p.look == LookCutBlack;
+    const double master = p.grandMaster * p.maxIntensity * (rf.config.intensityLimit / 100.0);
+    double most = 0.0;
+    for (int h = 0; h < own; h++)
+    {
+        const int i = rf.bulbIndex + h;
+        const double along = double(i) / count;
+        double v = 0.0;
+        if (off == false && p.bulbs > 0.0)
+        {
+            switch (p.look == LookHouseLights ? -1 : p.bulbPattern)
+            {
+            case -1: v = 1.0; break;
+            case BulbWander:
+            {
+                // one of them stands out and hands over to a neighbour every two bars
+                const double at = 0.5 * bars;
+                const double away = qAbs(std::remainder(at - i, double(count)));
+                v = 0.30 + 0.70 * smooth01(1.2 - away);
+                break;
+            }
+            case BulbTurns: v = 0.62 + 0.38 * std::sin(turn * bars / 4.0 + (i % 2 ? M_PI : 0.0)); break;
+            case BulbMelody: v = 0.45 + 0.55 * clamp01(s.melody >= 0.0 ? s.melody : 0.5) * (0.75 + 0.25 * std::sin(turn * (bars / 4.0 + along))); break;
+            case BulbRise: v = 0.20 + 0.80 * smooth01(count * 1.15 * qMax(0.0, s.sectionProgress) - i); break;
+            default: v = 0.80 + 0.20 * std::sin(turn * (bars / 4.0 - 0.5 * along)); break;
+            }
+            v *= p.bulbs * master;
+        }
+        double &level = st.bulbs[h];
+        // at most so much per second, whatever happens to the target
+        const double wanted = (v - level) * (1.0 - std::exp(-dt / (v > level ? 0.7 : (off ? 0.5 : 1.4))));
+        level = clamp01(level + qBound(-(off ? 1.6 : 0.6) * dt, wanted, 0.6 * dt));
+        if (v <= 0.0 && level < 0.004)
+            level = 0.0;
+        most = qMax(most, level);
+        for (quint32 ch : rf.heads.at(h).dimmer)
+            put(frame, rf, ch, dimmerValue(rf.fixture->channel(ch), level));
+    }
+    FixtureOutput fo;
+    fo.fixtureId = rf.id;
+    fo.intensity = most;
+    fo.color = LightColor::white(2700).toRgb();
+    m_outputs << fo;
+}
+
 Renderer::EmitterOut Renderer::baseEmitter(const ShowPlan &p, const RoleCard &c, const RigFixture &rf,
                                            const Emitter &e, int head, int heads, const MusicalState &s,
                                            const Rig &rig) const
@@ -709,6 +779,25 @@ Renderer::EmitterOut Renderer::baseEmitter(const ShowPlan &p, const RoleCard &c,
         }
         else
             I *= lerp(1.0, v, anim.depth);
+    }
+    // the repeating melody plays on the lamps
+    if (p.hook.depth > 0.0 && row == false && lamp >= 0 && p.beatCoupled && halted(p.look) == false)
+    {
+        if (rf.isMover == false)
+        {
+            const double v = hookLevel(p, s, lamp, rig.lampCount());
+            I = I * (1.0 - 0.62 * p.hook.depth * (1.0 - v));
+            I = qMax(I, v * p.hook.depth * clamp01(0.35 + 0.95 * c.intensity));
+            if (c.white == false && c.fixedColor == false && v > 0.05)
+            {
+                LightColor note = p.palette.slot(p.hook.slot, p.rainbowStep);
+                if (note.isWhite() == false)
+                    note.sat = clamp01(note.sat * c.satMul);
+                out.color = LightColor::mix(out.color, note, smooth01(1.6 * v));
+            }
+        }
+        else if (p.hook.vocals)
+            I *= lerp(1.0, 0.55 + 0.6 * std::exp(-s.hookSince / qMax(0.8, s.hookLength)), p.hook.depth);
     }
     if (p.pixelAnim.type != AnimNone && row == false && heads > 1 && rf.isMover == false && p.beatCoupled)
     {
@@ -873,11 +962,25 @@ Vec3 Renderer::shapeTarget(const ShowPlan &p, const MoveCard &m, const RigFixtur
         const PathPoint pt = pathPoint(m.path, isStepPath(m.path) ? steps : cycles, rf.moverIndex, rig.moverCount());
         const double a = pt.a * m.size, b = pt.b * m.size;
         Vec3 t;
-        if (m.zone == ZoneAudience)
+        const double halfW = qMax(1.5, (rig.roomMax().x - rig.roomMin().x) / 2.0);
+        const double far = qMax(4.0, rig.roomMax().y), ceiling = qMax(rig.eyeHigh() + 1.0, rig.roomMax().z);
+        const int zone = m.zone == ZoneSplit ? (rf.moverIndex % 2 ? int(ZoneAudience) : int(ZoneStage)) : m.zone;
+        const double up = 0.5 + 0.5 * b;
+        if (zone == ZoneSky)
+            t = Vec3(a * halfW * 1.1, P.y + 1.0 + 4.0 * up, ceiling + 2.5);
+        else if (zone == ZoneRoom)
+            t = Vec3(a * halfW * 1.2, lerp(2.0, far, up), qMax(rig.eyeHigh() + 1.0, ceiling - 0.2));
+        else if (zone == ZoneSides)
+        {
+            const double side = P.x > 0.05 || (P.x > -0.05 && rf.moverIndex % 2) ? -1.0 : 1.0;
+            t = Vec3(side * (halfW + 0.3), lerp(1.5, 0.85 * far, 0.5 + 0.5 * a), lerp(rig.eyeHigh() + 0.8, ceiling + 0.5, up));
+        }
+        else if (zone == ZoneCrowd)
+            t = Vec3(a * halfW * 0.9, lerp(1.8, qMax(4.0, 0.75 * far), up), rig.eyeHigh() - 0.5);
+        else if (zone == ZoneAudience)
         {
             // beams over the heads of the audience, never into their eyes
-            const double halfW = qMax(1.5, (rig.roomMax().x - rig.roomMin().x) / 2.0);
-            t = Vec3(a * halfW, qMax(4.0, rig.roomMax().y + 3.0), 0.0);
+            t = Vec3(a * halfW, far + 3.0, 0.0);
             t.z = rig.eyeHigh() + 0.8 + 0.45 * qMax(3.0, t.y - P.y) * (0.5 + 0.5 * b);
         }
         else
@@ -976,11 +1079,27 @@ Vec3 Renderer::shapeTarget(const ShowPlan &p, const MoveCard &m, const RigFixtur
     return t;
 }
 
+Vec3 Renderer::clearOfCrowd(const RigFixture &rf, const Vec3 &target, const Rig &rig) const
+{
+    const Vec3 P = rf.emitter.pos;
+    const double ahead = target.y - P.y;
+    if (target.y > 0.3 || ahead < 0.05 || target.z <= 0.0)
+        return target;
+    // the height of the beam from the first row to a few metres behind it
+    bool eyes = false;
+    for (double y : { 0.8, 2.0, 4.0 })
+    {
+        const double z = P.z + (target.z - P.z) * (y - P.y) / ahead;
+        eyes = eyes || (z > rig.eyeLow() - 0.3 && z < rig.eyeHigh() + 0.2);
+    }
+    return eyes ? Vec3(target.x, target.y, 0.0) : target;
+}
+
 Vec3 Renderer::beamSafety(const ShowPlan &p, const RigFixture &rf, const Vec3 &target, const Rig &rig,
                           double &intensityScale) const
 {
     // 19.3: narrow beams never enter the eye-level band above the audience
-    Vec3 t = target;
+    Vec3 t = clearOfCrowd(rf, target, rig);
     intensityScale = 1.0;
     const bool narrow = rf.fixtureClass == ClassMoverBeam || rf.beamDeg <= 10.0;
     const bool audience = t.y > 0.3;
@@ -1297,6 +1416,18 @@ DmxFrame Renderer::render(const ShowPlan &directed, const MusicalState &s, const
         if (m_hats.isEmpty() == false && m_hats.last() <= s.beat)
             m_music.hat = s.beat - m_hats.last();
     }
+    if (plan.hook.depth > 0.0 && s.hook >= 0 && s.hook < s.song.hooks.size())
+    {
+        const QVector<HookSpan::Note> &notes = s.song.hooks.at(s.hook).notes;
+        for (int i = int(notes.size()) - 1; i >= 0 && m_music.notes.size() < 6; i--)
+        {
+            const double since = s.beat - notes.at(i).beat;
+            if (since > 6.0)
+                break;
+            if (since >= 0.0)
+                m_music.notes << PixelMusic::Note{ since, notes.at(i).place, notes.at(i).strength, notes.at(i).length };
+        }
+    }
 
     // base look crossfade
     if (m_hasLast == false)
@@ -1362,6 +1493,11 @@ DmxFrame Renderer::render(const ShowPlan &directed, const MusicalState &s, const
         const RigFixture &rf = fixtures.at(fi);
         if (rf.role == RoleAtmos)
             continue;
+        if (rf.bulbs)
+        {
+            renderBulbs(plan, s, rf, rig, dt, frame);
+            continue;
+        }
         FixtureState &st = m_state[rf.id];
 
         const int role = rf.role;
@@ -1590,7 +1726,7 @@ DmxFrame Renderer::render(const ShowPlan &directed, const MusicalState &s, const
             }
             else
             {
-                const double limited = st.trough + 0.45;
+                const double limited = st.trough + (cap < 1.0 ? 0.30 : 0.45);
                 const double scale = level > 1e-4 ? qMin(1.0, limited / level) : 1.0;
                 QVector<EmitterOut> &outs = headOut[rf.id];
                 for (int h = 0; h < outs.size(); h++)
@@ -1678,7 +1814,7 @@ DmxFrame Renderer::render(const ShowPlan &directed, const MusicalState &s, const
             st.hasTarget = true;
             if (focus > 0.0 && plan.houseLights == false)
             {
-                const Vec3 performer = moveTarget(plan, plan.move, rf, s, rig, true);
+                const Vec3 performer = clearOfCrowd(rf, moveTarget(plan, plan.move, rf, s, rig, true), rig);
                 target = target + (performer - target) * focus;
                 beamScale = focus < 1.0 ? lerp(beamScale, 1.0, focus) : 1.0;
             }
@@ -1698,6 +1834,11 @@ DmxFrame Renderer::render(const ShowPlan &directed, const MusicalState &s, const
             }
             else
                 aim(rf, target, rig, speed, dt, st);
+            // through the crowd only while the beam really moves, and not at full power
+            const bool crowd = (plan.move.path != PathNone && plan.move.zone == ZoneCrowd)
+                    || (blending && m_from.move.path != PathNone && m_from.move.zone == ZoneCrowd);
+            if (crowd && st.target.y > 0.3 && st.target.z < rig.eyeHigh() && plan.houseLights == false && plan.headTest == false)
+                beamScale *= 0.7 * smooth01((std::hypot(st.panVel, st.tiltVel) - 5.0) / 14.0);
             if (plan.houseLights)
                 beamScale = 0.0;
         }

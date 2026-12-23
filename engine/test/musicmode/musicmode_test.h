@@ -56,6 +56,14 @@ private slots:
     void patternParsing();
     void fogSwitch();
     void lockedChannelsStayFree();
+    void stylesFollowTheSong_data();
+    void stylesFollowTheSong();
+    void dropsKeepAReserve();
+    void measuredSections();
+    void beamsStayOutOfTheFirstRows();
+    void hooksPlayOnTheLamps();
+    void bulbsAreSlow();
+    void beamsThroughTheCrowd();
     void ledBarsFormOneRow();
     void pixelShowsUseEveryLed();
     void ledRowPlaysTheSong();

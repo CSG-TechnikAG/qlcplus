@@ -71,6 +71,16 @@ int sectionFromLabel(const QString &label);
 /** True for the peak sections DROP and CHORUS. */
 inline bool isPeakSection(int s) { return s == SecDrop || s == SecChorus; }
 
+/** What a drop (or chorus) means for the song. */
+enum DropRole
+{
+    DropFake = 0,       //!< breaks off again, the real one follows
+    DropMain,           //!< a full drop, but not the last word
+    DropFinal           //!< the biggest moment of the song
+};
+/** "FAKE", "FIRST", "MAIN", "FINAL"; -1 if nothing matches. */
+int dropRoleFromName(const QString &name);
+
 /** Looks (Section 11 + 21 + moments). The base look of the show. */
 enum Look
 {

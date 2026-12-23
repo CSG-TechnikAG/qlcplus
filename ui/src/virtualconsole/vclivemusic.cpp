@@ -2021,11 +2021,12 @@ void VCLiveMusic::updateConceptUI()
     QString info;
     if (artist.isEmpty() == false)
         info = artist + QString("  •  ");
-    info += tr("%1 BPM  •  %2  •  E%3  •  T%4")
+    info += tr("%1 BPM  •  %2  •  %5  •  E%3  •  T%4")
             .arg(s.bpm > 0 ? QString::number(s.bpm, 'f', 1) : QString("--"))
             .arg(MusicMode::sectionName(s.section))
             .arg(plan.energyBand)
-            .arg(s.tier);
+            .arg(s.tier)
+            .arg(MusicMode::lightStyleName(plan.style));
     m_infoLabel->setText(m_infoLabel->fontMetrics().elidedText(
                              info, Qt::ElideRight, qMax(40, m_infoLabel->width() - 2)));
     m_infoLabel->setToolTip(m_concept->rigSummary().join("\n"));
@@ -2038,6 +2039,9 @@ void VCLiveMusic::updateConceptUI()
     QStringList tip;
     tip << tr("Look: %1 (L%2)").arg(plan.lookLabel).arg(plan.escalation);
     tip << tr("Palette: %1").arg(plan.palette.id);
+    tip << tr("Light style: %1 (%2)").arg(MusicMode::lightStyleName(plan.style), MusicMode::genreName(s.genre));
+    if (s.planned && s.power < 0.99)
+        tip << tr("Holds back for a bigger part: %1 %").arg(int(100.0 * s.power + 0.5));
     tip << tr("Sources: %1").arg(hub->registry().sources().size());
     tip << m_concept->rigWarnings();
     m_sceneLabel->setToolTip(tip.join("\n"));

@@ -16,6 +16,7 @@
 #include <QStringList>
 #include <QVector>
 
+#include "mmsong.h"
 #include "mmtypes.h"
 
 namespace MusicMode
@@ -41,21 +42,21 @@ const QList<Palette> &paletteLibrary();
 int paletteIndex(const QString &id);
 Palette paletteById(const QString &id);
 
-/** Harmonic Color mode (9.2.4): hues from the Camelot key. */
-Palette harmonicPalette(const QString &camelot, double valence, double arousal);
+/** Hue that belongs to a Camelot key, -1 = unknown. Related keys have related colours. */
+double keyHue(const QString &camelot);
 
 /** Lighting bank hint (Appendix A.3): palette ids, empty for none. */
 QStringList bankPaletteHint(int bank);
 
 /** Automatic palette selection (9.2.3). `recent` = palette ids of the last
  *  tracks (most recent first). Returns the library index. */
-int choosePalette(double valence, double arousal, int genre, double genreConfidence,
-                  const QStringList &recent, quint32 seed, int rbBank);
+int choosePalette(double valence, double arousal, double warmth, int style, int second, double secondShare,
+                  const QStringList &recent, quint32 seed, int rbBank, double keyHue = -1.0);
 
 /** The colour schemes of a song, one for every Section. All of them belong
  *  together: they come from the palette of the song, `song`. */
-QVector<Palette> sectionPalettes(const Palette &song, double valence, double arousal, int genre,
-                                 double genreConfidence, quint32 seed);
+QVector<Palette> sectionPalettes(const Palette &song, double valence, double arousal, double warmth, int style,
+                                 quint32 seed);
 
 struct GenreProfile
 {
@@ -77,8 +78,10 @@ struct GenreProfile
 GenreProfile genreProfile(int genre, bool metal);
 /** Profile blending: universal + confidence x (family - universal). */
 GenreProfile blendedGenreProfile(int genre, double confidence, bool metal);
-/** Preferred palettes of a family (15.3). */
-QStringList genrePalettes(int genre);
+/** Palettes that suit a light style. */
+QStringList stylePalettes(int style);
+/** 0 cold .. 1 warm. */
+double paletteWarmth(const Palette &palette);
 
 struct VenueProfile
 {

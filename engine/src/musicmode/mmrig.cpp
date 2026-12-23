@@ -28,7 +28,7 @@ RigFixture::RigFixture()
     : id(0), fixture(NULL), model(ModelGeneric), fixtureClass(ClassUnknown), role(RoleWash)
     , roles(0), wheelOffValue(0), gobo1Open(0), gobo2Open(0), prismOff(0), prismOn(-1)
     , hasMasterDimmer(false), hasColorMix(false), hasWhite(false), hasAmber(false), hasUv(false)
-    , isMover(false), isPixel(false), isTungsten(false), isSmartBulb(false)
+    , isMover(false), isPixel(false), isTungsten(false), isSmartBulb(false), bulbs(false), bulbIndex(0)
     , noDimmerChannel(false), panMax(540), tiltMax(270), beamDeg(25), latencyMs(10)
     , moveSpeedDegPerSec(360), visualWeight(0.6), yaw(0), pitch(0), mounting(MountStanding)
     , mirrorPartner(0), cluster(0), calibrated(false), panK(0), panT(0), tiltK(0), tiltT(0)
@@ -1468,6 +1468,13 @@ void Rig::numberLamps()
     for (int i = 0; i < heads.size(); i++)
         m_fixtures[heads.at(i)].moverIndex = i;
     m_moverCount = heads.size();
+    m_bulbCount = 0;
+    for (RigFixture &rf : m_fixtures)
+    {
+        rf.bulbIndex = m_bulbCount;
+        if (rf.bulbs)
+            m_bulbCount += int(rf.heads.size());
+    }
     m_lampCount = lamps.size();
     if (lamps.isEmpty())
         return;
@@ -1536,6 +1543,19 @@ void Rig::rankEmitters()
         rf.emitter.count = rf.heads.at(rf.heads.size() / 2).emitter.count;
         rf.emitter.u = rf.heads.at(rf.heads.size() / 2).emitter.u;
     }
+}
+
+/** Fixtures whose definition is missing are plain dimmer channels as well. Their
+ *  name tells that a moving head or an LED lamp is no pack of dimmers. */
+static bool looksLikeDimmers(const RigFixture &rf)
+{
+    if (rf.model != ModelGeneric)
+        return false;
+    const QString name = rf.name.toLower();
+    for (const char *word : { "led", "spot", "wash", "beam", "moving", "head", "strobe", "derby", "laser", "rgb", "fog", "haz", "scan" })
+        if (name.contains(QLatin1String(word)))
+            return false;
+    return name.startsWith("mh ") == false && rf.fixture->channels() <= 48;
 }
 
 /*****************************************************************************
@@ -1609,6 +1629,30 @@ void Rig::build(Doc *doc, const QList<RigFixtureConfig> &configs,
             rf.isSmartBulb = true;
         if (rf.isTungsten)
             rf.latencyMs = 200;
+        // a dimmer pack: every channel has a lamp of its own
+        rf.bulbs = fx->type() == QLCFixtureDef::Dimmer && rf.fixtureClass == ClassTungsten
+                && (cfg.role == RoleAuto || cfg.role == RoleWarm) && looksLikeDimmers(rf);
+        if (rf.bulbs)
+        {
+            QList<quint32> channels = rf.dimmer;
+            for (const RigHead &head : rf.heads)
+                channels << head.dimmer;
+            std::sort(channels.begin(), channels.end());
+            rf.heads.clear();
+            rf.dimmer.clear();
+            for (quint32 ch : channels)
+            {
+                if (rf.mayUse(ch) == false)
+                    continue;
+                RigHead head;
+                head.index = int(rf.heads.size());
+                head.dimmer << ch;
+                head.hasDimmer = true;
+                rf.heads << head;
+            }
+            rf.hasMasterDimmer = false;
+            rf.noDimmerChannel = false;
+        }
         if (rf.isSmartBulb)
             rf.latencyMs = 300;
 

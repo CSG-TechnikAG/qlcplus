@@ -40,11 +40,13 @@ add_library(${module_name} SHARED
     musicmode/mmtypes.cpp musicmode/mmtypes.h
     musicmode/mmsources.cpp musicmode/mmsources.h
     musicmode/mmlegacy.cpp musicmode/mmlegacy.h
+    musicmode/mmsong.cpp musicmode/mmsong.h
     musicmode/mmstate.cpp musicmode/mmstate.h
     musicmode/mmrig.cpp musicmode/mmrig.h
     musicmode/mmprofiles.cpp musicmode/mmprofiles.h
     musicmode/mmdirector.cpp musicmode/mmdirector.h
     musicmode/mmcontrols.cpp musicmode/mmcontrols.h
+    musicmode/mmstyles.cpp musicmode/mmstyles.h
     musicmode/mmrender.cpp musicmode/mmrender.h
     musicmode/mmpaths.cpp musicmode/mmpaths.h
     musicmode/mmanim.cpp musicmode/mmanim.h

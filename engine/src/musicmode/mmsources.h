@@ -75,7 +75,7 @@ struct SectionSpan
 {
     SectionSpan() : start(0), end(0), type(SecUnknown), occurrence(0),
                     confidence(0.8), hasFill(false), fillStart(0), rbMood(-1),
-                    rbKind(-1) { }
+                    rbKind(-1), intensity(-1), role(-1) { }
     double start;
     double end;
     int type;
@@ -86,6 +86,25 @@ struct SectionSpan
     double fillStart;
     int rbMood;         //!< rekordbox mood 1 high / 2 mid / 3 low, -1 unknown
     int rbKind;
+    double intensity;   //!< 0..1 compared with the rest of the song, -1 unknown
+    int role;           //!< DropRole, -1 unknown
+};
+
+/** A melody or vocal line that repeats and stands out. */
+struct HookInfo
+{
+    HookInfo() : start(0), end(0), vocals(false), prominence(0.7) { }
+    struct Note
+    {
+        Note() : sec(0), length(0.2), pitch(-1), strength(1) { }
+        double sec, length;
+        double pitch;       //!< MIDI note, -1 unknown
+        double strength;    //!< 0..1
+    };
+    double start, end;      //!< seconds
+    bool vocals;
+    double prominence;      //!< 0..1
+    QVector<Note> notes;
 };
 
 /** What patterns are told apart in: the whole song and its stems. */
@@ -124,16 +143,22 @@ struct Cue
 struct Character
 {
     Character() : arousal(-1), valence(-1), aggressiveness(-1), danceability(-1),
-                  halfTime(-1), genre(-1), genreConfidence(0), metal(false) { }
+                  valencePct(-1), arousalPct(-1), warmth(-1),
+                  halfTime(-1), genre(-1), genreConfidence(0), metal(false) { std::fill(families, families + GenreCount, 0.0); }
     double arousal;
     double valence;
     double aggressiveness;
     double danceability;
+    double valencePct;  //!< place among many songs, 0..1, -1 unknown
+    double arousalPct;
+    double warmth;      //!< 0 cold .. 1 warm sound, -1 unknown
     int halfTime;       //!< -1 unknown
     int genre;          //!< Genre or -1
     double genreConfidence;
     bool metal;
+    double families[GenreCount];    //!< shares of the genre families, all 0 = unknown
     QStringList genres;
+    QVector<double> genreShares;    //!< one for each of the genres
     QStringList moods;
 };
 
@@ -190,6 +215,7 @@ struct TrackAnalysis
     QList<SectionSpan> sections;
     QList<TimedEvent> events;
     QList<PatternSpan> patterns[PatLayerCount];
+    QList<HookInfo> hooks;
     QList<Cue> cues;
     QString key;                //!< Camelot code (e.g. 8A) when known
     int mode;                   //!< 0 minor, 1 major, -1 unknown
