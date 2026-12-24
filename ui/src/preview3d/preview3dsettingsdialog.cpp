@@ -30,6 +30,10 @@
 Preview3DSettingsDialog::Preview3DSettingsDialog(const Preview3DRenderSettings &settings,
                                                  bool gpuAvailable,
                                                  const QString &diagnostics,
+                                                 const preview3d::vr::VrSettings &vrSettings,
+                                                 bool vrBuildAvailable,
+                                                 bool passthroughAvailable,
+                                                 const QString &passthroughExplanation,
                                                  QWidget *parent)
     : QDialog(parent)
     , m_initial(settings)
@@ -42,6 +46,7 @@ Preview3DSettingsDialog::Preview3DSettingsDialog(const Preview3DRenderSettings &
     , m_statusCheck(NULL)
     , m_fpsCheck(NULL)
     , m_diagnostics(NULL)
+    , m_vrInitial(vrSettings)
 {
     setWindowTitle(tr("3D Preview Settings"));
     setModal(true);
@@ -166,6 +171,87 @@ Preview3DSettingsDialog::Preview3DSettingsDialog(const Preview3DRenderSettings &
     diagnosticsLayout->addLayout(actionLayout);
     layout->addWidget(diagnosticsBox, 1);
 
+    QGroupBox *vrBox = new QGroupBox(tr("VR mode"), this);
+    QFormLayout *vrForm = new QFormLayout(vrBox);
+    QLabel *vrInfo = new QLabel(vrBox);
+    vrInfo->setWordWrap(true);
+    vrInfo->setText(vrBuildAvailable
+                    ? tr("VR is opt-in and runs in an isolated host process. VR is off by default.")
+                    : tr("VR mode is not available in this build or on this platform."));
+    vrForm->addRow(vrInfo);
+    m_vrEnabledCheck = new QCheckBox(tr("Enable VR mode"), vrBox);
+    m_vrEnabledCheck->setObjectName("preview3dVrEnabled");
+    m_vrEnabledCheck->setChecked(vrSettings.enabled);
+    m_vrEnabledCheck->setEnabled(vrBuildAvailable);
+    vrForm->addRow(QString(), m_vrEnabledCheck);
+
+    m_vrTierCombo = new QComboBox(vrBox);
+    m_vrTierCombo->addItem(tr("Auto"), QStringLiteral("auto"));
+    m_vrTierCombo->addItem(tr("RT-HW"), QStringLiteral("rt-hw"));
+    m_vrTierCombo->addItem(tr("RT-Reduced"), QStringLiteral("rt-reduced"));
+    m_vrTierCombo->addItem(tr("Raster"), QStringLiteral("raster"));
+    int vrTierIndex = m_vrTierCombo->findData(vrSettings.qualityTier);
+    m_vrTierCombo->setCurrentIndex(vrTierIndex >= 0 ? vrTierIndex : 0);
+    vrForm->addRow(tr("VR quality tier"), m_vrTierCombo);
+
+    m_vrScaleSpin = new QDoubleSpinBox(vrBox);
+    m_vrScaleSpin->setRange(50.0, 150.0);
+    m_vrScaleSpin->setDecimals(0);
+    m_vrScaleSpin->setSingleStep(5.0);
+    m_vrScaleSpin->setSuffix(QStringLiteral(" %"));
+    m_vrScaleSpin->setValue(qBound(50.0, vrSettings.renderScale * 100.0, 150.0));
+    vrForm->addRow(tr("VR render scale"), m_vrScaleSpin);
+
+    m_passthroughSpin = new QDoubleSpinBox(vrBox);
+    m_passthroughSpin->setObjectName("preview3dVrPassthrough");
+    m_passthroughSpin->setRange(0.0, 100.0);
+    m_passthroughSpin->setDecimals(0);
+    m_passthroughSpin->setSingleStep(5.0);
+    m_passthroughSpin->setSuffix(QStringLiteral(" %"));
+    m_passthroughSpin->setValue(qBound(0.0, vrSettings.passthroughBlend * 100.0, 100.0));
+    m_passthroughSpin->setEnabled(passthroughAvailable);
+    vrForm->addRow(tr("Passthrough blend"), m_passthroughSpin);
+    QLabel *ptNote = new QLabel(vrBox);
+    ptNote->setWordWrap(true);
+    ptNote->setText(passthroughExplanation.isEmpty()
+                    ? tr("Passthrough is disabled until the active OpenXR runtime reports support.")
+                    : passthroughExplanation);
+    vrForm->addRow(ptNote);
+
+    m_snapTurnCombo = new QComboBox(vrBox);
+    m_snapTurnCombo->addItem(tr("Off"), 0);
+    m_snapTurnCombo->addItem(tr("15 degrees"), 15);
+    m_snapTurnCombo->addItem(tr("30 degrees"), 30);
+    m_snapTurnCombo->addItem(tr("45 degrees"), 45);
+    m_snapTurnCombo->setCurrentIndex(qMax(0, m_snapTurnCombo->findData(vrSettings.snapTurnDegrees)));
+    vrForm->addRow(tr("Snap turn"), m_snapTurnCombo);
+
+    m_leftHandedCheck = new QCheckBox(tr("Left-handed controls"), vrBox);
+    m_leftHandedCheck->setChecked(vrSettings.leftHanded);
+    vrForm->addRow(QString(), m_leftHandedCheck);
+    m_vignetteCheck = new QCheckBox(tr("Comfort vignette during movement"), vrBox);
+    m_vignetteCheck->setChecked(vrSettings.comfortVignette);
+    vrForm->addRow(QString(), m_vignetteCheck);
+    m_seatedCheck = new QCheckBox(tr("Seated mode"), vrBox);
+    m_seatedCheck->setChecked(vrSettings.seatedMode);
+    vrForm->addRow(QString(), m_seatedCheck);
+    m_seatedOffsetSpin = new QDoubleSpinBox(vrBox);
+    m_seatedOffsetSpin->setRange(-1.0, 2.0);
+    m_seatedOffsetSpin->setDecimals(2);
+    m_seatedOffsetSpin->setSingleStep(0.05);
+    m_seatedOffsetSpin->setSuffix(QStringLiteral(" m"));
+    m_seatedOffsetSpin->setValue(vrSettings.seatedOffset);
+    vrForm->addRow(tr("Seated offset"), m_seatedOffsetSpin);
+    m_hapticsCheck = new QCheckBox(tr("Controller haptics"), vrBox);
+    m_hapticsCheck->setChecked(vrSettings.haptics);
+    vrForm->addRow(QString(), m_hapticsCheck);
+
+    m_setupCheckButton = new QPushButton(tr("Check my VR setup..."), vrBox);
+    vrForm->addRow(QString(), m_setupCheckButton);
+    connect(m_setupCheckButton, &QPushButton::clicked,
+            this, &Preview3DSettingsDialog::setupCheckRequested);
+    layout->insertWidget(0, vrBox);
+
     QDialogButtonBox *buttons = new QDialogButtonBox(
                 QDialogButtonBox::Ok | QDialogButtonBox::Cancel | QDialogButtonBox::Reset, this);
     buttons->button(QDialogButtonBox::Reset)->setText(tr("Reset to software"));
@@ -196,6 +282,23 @@ Preview3DRenderSettings Preview3DSettingsDialog::settings() const
     out.showHints = m_hintsCheck->isChecked();
     out.showRenderStatus = m_statusCheck->isChecked();
     out.showFps = m_fpsCheck->isChecked();
+    return out;
+}
+
+preview3d::vr::VrSettings Preview3DSettingsDialog::vrSettings() const
+{
+    preview3d::vr::VrSettings out = m_vrInitial;
+    out.enabled = m_vrEnabledCheck->isChecked();
+    out.qualityTier = m_vrTierCombo->currentData().toString();
+    out.renderScale = qBound(0.5, m_vrScaleSpin->value() / 100.0, 1.5);
+    out.passthroughBlend = qBound(0.0, m_passthroughSpin->value() / 100.0, 1.0);
+    out.snapTurnDegrees = m_snapTurnCombo->currentData().toInt();
+    out.leftHanded = m_leftHandedCheck->isChecked();
+    out.comfortVignette = m_vignetteCheck->isChecked();
+    out.seatedMode = m_seatedCheck->isChecked();
+    out.seatedOffset = m_seatedOffsetSpin->value();
+    out.haptics = m_hapticsCheck->isChecked();
+    out.normalize();
     return out;
 }
 

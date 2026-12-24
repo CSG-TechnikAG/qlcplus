@@ -39,6 +39,7 @@ enum class CommandType : quint16
 };
 
 QString commandTypeName(CommandType type);
+bool commandTypeFromName(const QString &name, CommandType &type);
 
 struct EditCommand
 {

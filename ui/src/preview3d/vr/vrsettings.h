@@ -1,0 +1,59 @@
+/*
+  Q Light Controller Plus
+  vrsettings.h
+
+  Per-user VR and comfort settings (QSettings, never project XML).
+*/
+
+#ifndef VRSETTINGS_H
+#define VRSETTINGS_H
+
+#include <QString>
+#include <QVariantMap>
+
+namespace preview3d
+{
+namespace vr
+{
+
+struct VrSettings
+{
+    bool enabled = false;              // opt-in, default off
+    QString qualityTier = QStringLiteral("auto");
+    double renderScale = 1.0;
+    double passthroughBlend = 0.0;     // 0..1, default opaque
+    int snapTurnDegrees = 30;          // 0 = off, 15/30/45
+    bool smoothTurn = false;
+    double smoothTurnSpeed = 90.0;     // deg/s
+    double movementSpeed = 2.0;        // m/s
+    bool comfortVignette = true;
+    bool seatedMode = false;
+    double seatedOffset = 0.0;         // m
+    bool leftHanded = false;
+    bool haptics = true;
+    double panelScale = 1.0;
+    double panelDistance = 0.65;
+    double gridSnap = 0.25;            // 0.1/0.25/0.5
+    int angleSnap = 15;                // 5/15/45
+    bool selectionSync = false;
+    double desktopFpsWhileVr = 15.0;
+    double originX = 0.0;
+    double originY = 0.0;
+    double originZ = 0.0;
+    double originYaw = 0.0;
+
+    void normalize();
+    bool operator==(const VrSettings &o) const;
+    bool operator!=(const VrSettings &o) const { return !(*this == o); }
+
+    QVariantMap toVariantMap() const;
+    static VrSettings fromVariantMap(const QVariantMap &map);
+
+    static VrSettings load();
+    void save() const;
+};
+
+} // namespace vr
+} // namespace preview3d
+
+#endif // VRSETTINGS_H

@@ -37,6 +37,20 @@ QString commandTypeName(CommandType type)
     return QStringLiteral("Unknown");
 }
 
+bool commandTypeFromName(const QString &name, CommandType &type)
+{
+    for (int i = int(CommandType::MoveTruss); i <= int(CommandType::SetLighting); ++i)
+    {
+        const CommandType candidate = CommandType(i);
+        if (commandTypeName(candidate) == name)
+        {
+            type = candidate;
+            return true;
+        }
+    }
+    return false;
+}
+
 namespace CommandCodec
 {
 

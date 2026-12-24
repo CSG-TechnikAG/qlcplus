@@ -18,9 +18,13 @@
 
 #include <QWidget>
 #include <QSharedPointer>
+#include <QMap>
+#include <QList>
 
 #include "preview3drenderbackend.h"
 #include "environment/environmentasset.h"
+#include "vr/vrsettings.h"
+#include "vr/vrsupervisor.h"
 
 #define KXMLQLCPreview3D          QStringLiteral("Preview3D")
 
@@ -41,6 +45,7 @@ class Doc;
 class Preview3DRenderBackend;
 class Preview3DCommands;
 class Preview3DEnvironmentDialog;
+class QTimer;
 namespace preview3d { class EnvironmentImportJob; }
 
 /** @addtogroup ui_preview3d UI
@@ -86,6 +91,13 @@ public:
     QString environmentFallbackNotice() const { return m_environmentFallbackNotice; }
     preview3d::EnvironmentDesc environmentDescriptor() const;
 
+    /** VR supervisor/settings accessors (for tests and integrations). */
+    preview3d::vr::VrSupervisor *vrSupervisor() const { return m_vrSupervisor; }
+    preview3d::vr::VrSettings vrSettings() const { return m_vrSettings; }
+    void applyVrSettings(const preview3d::vr::VrSettings &settings);
+    QAction *vrAction() const { return m_vrAction; }
+    QByteArray buildVrSceneSnapshot() const;
+
     /*********************************************************************
      * Load & Save
      *********************************************************************/
@@ -114,6 +126,11 @@ private slots:
                                        const QByteArray &assetBytes,
                                        const QString &linkedPath,
                                        const QString &linkedHash);
+    void slotVrToggled();
+    void slotVrSnapshotFlush();
+    void slotVrSceneChanged();
+    void slotVrLiveChanged();
+    void slotVrEditRequest(const preview3d::vr::EditRequestMessage &request);
     void updateUndoActions();
     void updateSceneExtensions();
 
@@ -125,6 +142,7 @@ private:
     QString diagnosticsText() const;
     void refreshEnvironment();
     void refreshEnvironmentDialogState();
+    void updateVrUi();
     void cancelEnvironmentJob();
     void startLinkedEnvironmentImport(const preview3d::EnvironmentDesc &environment,
                                       const QString &resolvedPath,
@@ -158,6 +176,12 @@ private:
     Preview3DCommands *m_editCommands = NULL;
     Preview3DEnvironmentDialog *m_environmentDialog = NULL;
     QSharedPointer<const preview3d::EnvironmentAsset> m_environmentAsset;
+    preview3d::vr::VrSupervisor *m_vrSupervisor = NULL;
+    preview3d::vr::VrSettings m_vrSettings;
+    QAction *m_vrAction = NULL;
+    QTimer *m_vrSnapshotTimer = NULL;
+    QMap<quint64, preview3d::vr::EditResultMessage> m_vrEditResults;
+    QList<quint64> m_vrEditOrder;
     preview3d::EnvironmentDesc m_environmentApplied;
     QString m_environmentFallbackNotice;
     QString m_loadedEnvironmentHash;

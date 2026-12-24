@@ -41,6 +41,7 @@ private slots:
     void openglSimplifiedEnvironmentFrame();
     void softwareEnvironmentCuboidNoticeAndCollision();
     void environmentImportDialogPersistenceFallback();
+    void vrSettingsDialogAndDisabledDefault();
 };
 
 #endif

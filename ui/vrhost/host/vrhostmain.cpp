@@ -1,0 +1,443 @@
+/*
+  Q Light Controller Plus
+  vrhostmain.cpp
+*/
+
+#include <QCoreApplication>
+#include <QDateTime>
+#include <QTimer>
+
+#include "vrhostmain.h"
+#include "environment/environmentasset.h"
+#include "environment/environmentimportjob.h"
+#include "protocol/snapshotcodec.h"
+
+namespace preview3d
+{
+namespace vr
+{
+
+namespace
+{
+qint64 nowMs()
+{
+    return QDateTime::currentMSecsSinceEpoch();
+}
+}
+
+HostMain::HostMain(const QString &endpoint, const QString &token,
+                   const QString &cacheDir, bool mockMode,
+                   const QString &mockFailure, const QString &mockPassthrough,
+                   QObject *parent)
+    : QObject(parent)
+    , m_endpoint(endpoint)
+    , m_token(token)
+    , m_cacheDir(cacheDir)
+    , m_mockMode(mockMode)
+    , m_mockFailure(mockFailure)
+    , m_mockPassthrough(mockPassthrough)
+{
+    m_ipc = new VrIpcConnection(this);
+    connect(m_ipc, &VrIpcConnection::connected, this, &HostMain::slotConnected);
+    connect(m_ipc, &VrIpcConnection::disconnected, this, &HostMain::slotDisconnected);
+    connect(m_ipc, &VrIpcConnection::frameReceived, this, &HostMain::slotFrameReceived);
+    connect(m_ipc, &VrIpcConnection::protocolError, this, &HostMain::slotProtocolError);
+
+    m_frameTimer = new QTimer(this);
+    m_frameTimer->setInterval(20);
+    connect(m_frameTimer, &QTimer::timeout, this, &HostMain::slotFrameTick);
+
+    m_heartbeatTimer = new QTimer(this);
+    m_heartbeatTimer->setInterval(250);
+    connect(m_heartbeatTimer, &QTimer::timeout, this, &HostMain::slotHeartbeatTick);
+
+    m_mainWatchdogTimer = new QTimer(this);
+    m_mainWatchdogTimer->setInterval(250);
+    connect(m_mainWatchdogTimer, &QTimer::timeout, this, &HostMain::slotMainWatchdog);
+
+    if (m_mockMode || m_mockFailure == QStringLiteral("hang-startup"))
+    {
+        m_runtimeName = QStringLiteral("Mock OpenXR");
+        m_runtimeVersion = QStringLiteral("1.0");
+        m_apiVersion = QStringLiteral("1.1.0");
+        m_gpuName = QStringLiteral("Mock GPU");
+        m_tier = QStringLiteral("Raster");
+        m_extensions << QStringLiteral("XR_KHR_vulkan_enable2")
+                     << QStringLiteral("XR_EXT_local_floor");
+    }
+    else
+    {
+        m_runtimeName.clear();
+    }
+}
+
+HostMain::~HostMain()
+{
+    if (m_ipc != nullptr)
+    {
+        m_ipc->disconnect(this);
+        m_ipc->close();
+    }
+}
+
+int HostMain::run()
+{
+    m_ipc->connectToServer(m_endpoint);
+    if (!m_ipc->waitForConnected(3000))
+    {
+        sendFatal(QStringLiteral("ipcConnectFailed"),
+                  QStringLiteral("VR host could not connect to endpoint %1").arg(m_endpoint));
+        return 2;
+    }
+    return 0;
+}
+
+void HostMain::sendFatal(const QString &code, const QString &message, bool quit)
+{
+    if (m_ipc != nullptr && m_ipc->isConnected())
+    {
+        FatalMessage fatal;
+        fatal.code = code;
+        fatal.message = message;
+        m_ipc->send(MessageType::Fatal, encodeFatal(fatal));
+    }
+    if (quit)
+        quitSoon(1, 30);
+}
+
+void HostMain::quitSoon(int code, int delayMs)
+{
+    m_exitCode = code;
+    QTimer::singleShot(delayMs, qApp, [code]() { QCoreApplication::exit(code); });
+}
+
+void HostMain::slotConnected()
+{
+    if (m_mockFailure == QStringLiteral("hang-startup"))
+        return;
+    sendHello();
+}
+
+void HostMain::slotDisconnected()
+{
+    QCoreApplication::exit(m_exitCode);
+}
+
+void HostMain::slotProtocolError(const QString &message)
+{
+    if (!m_mockMode || m_mockFailure.isEmpty())
+        qWarning("VR host IPC error: %s", qPrintable(message));
+}
+
+void HostMain::sendHello()
+{
+    Hello hello;
+    hello.protocolVersion = kProtocolVersion;
+    hello.token = m_token;
+    hello.hostBuild = QStringLiteral("4.21");
+    hello.platform = QSysInfo::prettyProductName();
+    hello.runtimeName = m_runtimeName;
+    hello.runtimeVersion = m_runtimeVersion;
+    hello.apiVersion = m_apiVersion;
+    hello.extensions = m_extensions;
+    hello.gpu = m_gpuName;
+    hello.tier = m_tier;
+    hello.hostPid = int(QCoreApplication::applicationPid());
+    if (m_mockMode)
+    {
+        if (m_mockFailure == QStringLiteral("runtime"))
+        {
+            hello.runtimeName.clear();
+            hello.runtimeVersion.clear();
+            hello.apiVersion.clear();
+            hello.passthroughReason = QStringLiteral("runtimeUnavailable");
+            hello.warnings << QStringLiteral("No active OpenXR runtime (mock failure)");
+        }
+        else if (m_mockFailure == QStringLiteral("vulkan"))
+        {
+            hello.passthroughReason = QStringLiteral("vulkanUnavailable");
+            hello.warnings << QStringLiteral("Vulkan initialization failed (mock failure)");
+        }
+        else if (m_mockPassthrough == QStringLiteral("blend"))
+        {
+            hello.passthroughAlphaBlend = true;
+            hello.passthroughReason = QStringLiteral("blendMode");
+        }
+        else if (m_mockPassthrough == QStringLiteral("fb"))
+        {
+            hello.passthroughFbLayer = true;
+            hello.passthroughReason = QStringLiteral("fbLayer");
+        }
+        else
+        {
+            hello.passthroughReason = QStringLiteral("runtimeUnsupported");
+        }
+    }
+    else
+    {
+        hello.passthroughReason = QStringLiteral("runtimeUnavailable");
+        hello.warnings << QStringLiteral("OpenXR runtime path is not initialized");
+    }
+    m_ipc->send(MessageType::Hello, encodeHello(hello));
+
+    if (m_mockMode && m_mockFailure == QStringLiteral("crash"))
+        quitSoon(3, 80);
+}
+
+void HostMain::handleWelcome(const QByteArray &payload)
+{
+    Welcome welcome;
+    QString error;
+    if (!decodeWelcome(payload, welcome, &error))
+    {
+        sendFatal(QStringLiteral("invalidWelcome"), error);
+        return;
+    }
+    QString code, message;
+    if (!validateHandshake(welcome.protocolVersion, welcome.token, m_token,
+                           kProtocolVersion, &code, &message))
+    {
+        sendFatal(code, message);
+        return;
+    }
+    m_welcomeReceived = true;
+    m_sceneRevision = welcome.revision;
+    m_hostSettings = welcome.settings;
+    m_animationEpochNs = welcome.animationEpochNs;
+    if (m_cacheDir.isEmpty())
+        m_cacheDir = welcome.cacheDir;
+    loadAssetManifest(welcome.assetHashes);
+
+    if (m_mockMode && m_mockFailure == QStringLiteral("runtime"))
+    {
+        sendFatal(QStringLiteral("runtimeUnavailable"),
+                  QStringLiteral("No active OpenXR runtime or headset was found (mock)."));
+        return;
+    }
+    if (m_mockMode && m_mockFailure == QStringLiteral("vulkan"))
+    {
+        sendFatal(QStringLiteral("vulkanInitFailed"),
+                  QStringLiteral("Vulkan renderer initialization failed (mock)."));
+        return;
+    }
+    if (m_mockMode && m_mockFailure == QStringLiteral("crash"))
+        return;
+
+    m_sessionState = QStringLiteral("running");
+    sendState(QStringLiteral("running"));
+    m_renderRunning = true;
+    m_frameNumber = 0;
+    m_lastPongMs = nowMs();
+    m_pongSeen = false;
+    if (!(m_mockMode && m_mockFailure == QStringLiteral("hang-render")))
+        m_frameTimer->start();
+    m_heartbeatTimer->start();
+    m_mainWatchdogTimer->start();
+    if (m_mockMode && m_mockFailure == QStringLiteral("crash-after-ready"))
+        quitSoon(4, 100);
+}
+
+void HostMain::loadAssetManifest(const QStringList &hashes)
+{
+    for (const QString &hash : hashes)
+    {
+        if (hash.isEmpty())
+            continue;
+        QString error;
+        const QSharedPointer<const EnvironmentAsset> asset =
+                EnvironmentAsset::fromStore(hash, &error);
+        if (asset == nullptr)
+        {
+            sendFatal(QStringLiteral("assetCacheError"),
+                      QStringLiteral("Environment asset %1 could not be loaded from the cache: %2")
+                      .arg(hash, error));
+            return;
+        }
+    }
+}
+
+void HostMain::sendState(const QString &state, const QStringList &errors)
+{
+    StateMessage msg;
+    msg.state = state;
+    msg.tier = m_tier;
+    msg.renderScale = m_hostSettings.value("renderScale", 1.0).toDouble();
+    msg.frameMs = m_mockMode ? 11.1 : 0.0;
+    msg.gpuMs = m_mockMode ? 5.5 : 0.0;
+    msg.tracking = m_mockMode ? QStringLiteral("valid") : QStringLiteral("unknown");
+    msg.errors = errors;
+    m_sessionState = state;
+    m_ipc->send(MessageType::Ready, encodeState(msg));
+}
+
+void HostMain::slotFrameTick()
+{
+    if (m_renderRunning)
+        ++m_frameNumber;
+}
+
+void HostMain::slotHeartbeatTick()
+{
+    if (!m_renderRunning || !m_welcomeReceived)
+        return;
+    sendHeartbeat();
+}
+
+void HostMain::sendHeartbeat()
+{
+    HeartbeatMessage hb;
+    hb.frameNumber = (m_mockMode && m_mockFailure == QStringLiteral("hang-render"))
+            ? 0 : m_frameNumber;
+    hb.frameMs = m_mockMode ? 11.1 : 0.0;
+    hb.gpuMs = m_mockMode ? 5.5 : 0.0;
+    hb.steadyNs = steadyNowNs();
+    m_ipc->send(MessageType::Heartbeat, encodeHeartbeat(hb));
+}
+
+void HostMain::slotMainWatchdog()
+{
+    if (!m_welcomeReceived || m_mockMode)
+        return;
+    if (nowMs() - m_lastPongMs > 5000)
+    {
+        sendFatal(QStringLiteral("mainAppUnresponsive"),
+                  QStringLiteral("The main QLC+ application stopped answering pings."));
+    }
+}
+
+void HostMain::handlePong(const QByteArray &payload)
+{
+    quint64 sequence = 0;
+    QString error;
+    if (!decodePong(payload, sequence, &error))
+    {
+        slotProtocolError(error);
+        return;
+    }
+    m_lastPongMs = nowMs();
+    m_pongSeen = true;
+}
+
+void HostMain::handleSceneSnapshot(const QByteArray &payload)
+{
+    SceneSnapshotMessage msg;
+    QString error;
+    if (!decodeSceneSnapshot(payload, msg, &error))
+    {
+        slotProtocolError(error);
+        return;
+    }
+    Preview3DScene scene;
+    if (!SceneSnapshotCodec::decode(msg.sceneBytes, scene, &error))
+    {
+        slotProtocolError(error);
+        return;
+    }
+    m_sceneRevision = msg.revision;
+    m_sceneSnapshot = msg.sceneBytes;
+}
+
+void HostMain::handleLiveState(const QByteArray &payload)
+{
+    LiveStateMessage msg;
+    QString error;
+    if (!decodeLiveState(payload, msg, &error))
+    {
+        slotProtocolError(error);
+        return;
+    }
+    SceneLiveState live;
+    if (!SceneSnapshotCodec::decodeLiveState(msg.liveBytes, live, &error))
+    {
+        slotProtocolError(error);
+        return;
+    }
+    m_lastLive = msg;
+}
+
+void HostMain::handleSettings(const QByteArray &payload)
+{
+    SettingsMessage msg;
+    QString error;
+    if (!decodeSettings(payload, msg, &error))
+    {
+        slotProtocolError(error);
+        return;
+    }
+    if (msg.stop)
+    {
+        m_renderRunning = false;
+        m_frameTimer->stop();
+        m_heartbeatTimer->stop();
+        m_mainWatchdogTimer->stop();
+        sendBye(QStringLiteral("normal"));
+        return;
+    }
+    m_hostSettings = msg.values;
+    if (msg.recenter)
+    {
+        UiEventMessage event;
+        event.name = QStringLiteral("recentered");
+        event.data = QVariantMap();
+        m_ipc->send(MessageType::UiEvent, encodeUiEvent(event));
+    }
+}
+
+void HostMain::sendBye(const QString &reason)
+{
+    ByeMessage bye;
+    bye.reason = reason;
+    m_ipc->send(MessageType::Bye, encodeBye(bye));
+    quitSoon(0, 80);
+}
+
+void HostMain::slotFrameReceived(const Frame &frame)
+{
+    QString error;
+    switch (frame.type)
+    {
+    case MessageType::Welcome:
+        if (!m_welcomeReceived)
+            handleWelcome(frame.payload);
+        break;
+    case MessageType::SceneSnapshot:
+        if (m_welcomeReceived)
+            handleSceneSnapshot(frame.payload);
+        break;
+    case MessageType::LiveState:
+        if (m_welcomeReceived)
+            handleLiveState(frame.payload);
+        break;
+    case MessageType::Settings:
+        if (m_welcomeReceived)
+            handleSettings(frame.payload);
+        break;
+    case MessageType::Stop:
+        if (m_welcomeReceived)
+        {
+            m_renderRunning = false;
+            m_frameTimer->stop();
+            m_heartbeatTimer->stop();
+            m_mainWatchdogTimer->stop();
+            sendBye(QStringLiteral("normal"));
+        }
+        break;
+    case MessageType::Pong:
+        handlePong(frame.payload);
+        break;
+    case MessageType::Fatal:
+    {
+        FatalMessage fatal;
+        if (decodeFatal(frame.payload, fatal, &error))
+            qWarning("VR host received fatal from main: %s: %s",
+                     qPrintable(fatal.code), qPrintable(fatal.message));
+        quitSoon(5, 30);
+        break;
+    }
+    default:
+        break;
+    }
+}
+
+} // namespace vr
+} // namespace preview3d

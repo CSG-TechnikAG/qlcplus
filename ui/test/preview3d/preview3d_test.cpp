@@ -37,10 +37,14 @@
 #include "vulkanrenderer.h"
 #endif
 #include "persistence/preview3dschema.h"
+#include "protocol/snapshotcodec.h"
 #include "environment/environmentimporter.h"
 #include "environment/environmentasset.h"
 #include "environment/assetstore.h"
 #include "preview3denvironmentdialog.h"
+#include "preview3dsettingsdialog.h"
+#include "vr/vrsupervisor.h"
+#include "vr/vrsettings.h"
 #include <QXmlStreamWriter>
 #include <QXmlStreamReader>
 #include <QBuffer>
@@ -1786,6 +1790,64 @@ void Preview3D_Test::environmentImportDialogPersistenceFallback()
     QVERIFY(linkedValid.editCommands()->setEnvironment(linkedOk));
     QTRY_VERIFY_WITH_TIMEOUT(linkedValid.environmentAsset() != NULL, 10000);
     QCOMPARE(linkedValid.environmentAsset()->hash, imported.hash);
+}
+
+
+void Preview3D_Test::vrSettingsDialogAndDisabledDefault()
+{
+    QSettings settings;
+    settings.remove("preview3d/vr");
+    settings.sync();
+    {
+        Doc doc(NULL);
+        Preview3D page(NULL, &doc);
+        QVERIFY(page.vrSupervisor() != NULL);
+        QVERIFY(page.vrAction() != NULL);
+        QCOMPARE(page.vrSettings().enabled, false);
+        QCOMPARE(page.vrSupervisor()->state(), preview3d::vr::VrState::Disabled);
+        QVERIFY(!page.vrAction()->isVisible());
+
+        preview3d::vr::VrSettings enabled;
+        enabled.enabled = true;
+        enabled.passthroughBlend = 0.3;
+        enabled.snapTurnDegrees = 15;
+        page.applyVrSettings(enabled);
+        if (preview3d::vr::VrSupervisor::buildSupportsVr())
+        {
+            QCOMPARE(page.vrSupervisor()->state(), preview3d::vr::VrState::Available);
+            QVERIFY(page.vrAction()->isVisible());
+            QCOMPARE(page.vrAction()->text(), QString("Start VR"));
+        }
+
+        const QByteArray snapshot = page.buildVrSceneSnapshot();
+        preview3d::Preview3DScene scene;
+        QString error;
+        QVERIFY2(preview3d::SceneSnapshotCodec::decode(snapshot, scene, &error),
+                 qPrintable(error));
+        QCOMPARE(scene.livePreview, false);
+        page.setLivePreviewEnabled(true);
+        QVERIFY2(preview3d::SceneSnapshotCodec::decode(page.buildVrSceneSnapshot(), scene, &error),
+                 qPrintable(error));
+        QCOMPARE(scene.livePreview, true);
+        page.setLivePreviewEnabled(false);
+
+        Preview3DSettingsDialog dialog(Preview3DRenderSettings(), true, "diagnostics",
+                                       page.vrSettings(), true, false,
+                                       "Passthrough unavailable in this test", NULL);
+        QCheckBox *vrEnabled = dialog.findChild<QCheckBox *>("preview3dVrEnabled");
+        QDoubleSpinBox *passthrough = dialog.findChild<QDoubleSpinBox *>("preview3dVrPassthrough");
+        QVERIFY(vrEnabled != NULL);
+        QVERIFY(passthrough != NULL);
+        QVERIFY(vrEnabled->isChecked());
+        QVERIFY(!passthrough->isEnabled());
+        QCOMPARE(dialog.vrSettings().enabled, true);
+        QVERIFY(qAbs(dialog.vrSettings().passthroughBlend - 0.3) < 1e-6);
+        QCOMPARE(dialog.vrSettings().snapTurnDegrees, 15);
+        vrEnabled->setChecked(false);
+        QCOMPARE(dialog.vrSettings().enabled, false);
+    }
+    settings.remove("preview3d/vr");
+    settings.sync();
 }
 
 QTEST_MAIN(Preview3D_Test)

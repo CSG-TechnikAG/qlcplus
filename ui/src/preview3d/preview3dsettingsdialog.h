@@ -13,6 +13,7 @@
 #include <QDialog>
 
 #include "preview3drenderbackend.h"
+#include "vr/vrsettings.h"
 
 class QCheckBox;
 class QComboBox;
@@ -26,16 +27,23 @@ class Preview3DSettingsDialog final : public QDialog
 public:
     Preview3DSettingsDialog(const Preview3DRenderSettings &settings,
                             bool gpuAvailable, const QString &diagnostics,
+                            const preview3d::vr::VrSettings &vrSettings = preview3d::vr::VrSettings(),
+                            bool vrBuildAvailable = false,
+                            bool passthroughAvailable = false,
+                            const QString &passthroughExplanation = QString(),
                             QWidget *parent = NULL);
 
     /** Settings selected by the user. */
     Preview3DRenderSettings settings() const;
+    preview3d::vr::VrSettings vrSettings() const;
 
 signals:
     /** Ask Preview3D to capture the current preview image. */
     void capturePreviewRequested();
     /** Ask Preview3D to open the environment dialog. */
     void environmentRequested();
+    /** Ask Preview3D to run the setup probe in a separate process. */
+    void setupCheckRequested();
 
 private slots:
     void slotCopyDiagnostics();
@@ -53,6 +61,18 @@ private:
     QCheckBox *m_statusCheck;
     QCheckBox *m_fpsCheck;
     QPlainTextEdit *m_diagnostics;
+    preview3d::vr::VrSettings m_vrInitial;
+    QCheckBox *m_vrEnabledCheck = NULL;
+    QComboBox *m_vrTierCombo = NULL;
+    QDoubleSpinBox *m_vrScaleSpin = NULL;
+    QDoubleSpinBox *m_passthroughSpin = NULL;
+    QComboBox *m_snapTurnCombo = NULL;
+    QCheckBox *m_leftHandedCheck = NULL;
+    QCheckBox *m_vignetteCheck = NULL;
+    QCheckBox *m_seatedCheck = NULL;
+    QDoubleSpinBox *m_seatedOffsetSpin = NULL;
+    QCheckBox *m_hapticsCheck = NULL;
+    QPushButton *m_setupCheckButton = NULL;
 };
 
 #endif // PREVIEW3DSETTINGSDIALOG_H

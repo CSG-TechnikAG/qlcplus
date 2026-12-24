@@ -18,4 +18,26 @@ if(QLC_BUILD_VR)
         RUNTIME DESTINATION ${INSTALLROOT}/${BINDIR}
         BUNDLE DESTINATION ${INSTALLROOT}/${BINDIR}
     )
+
+    add_executable(qlcplus-vr-host
+        main.cpp
+        host/vrhostmain.cpp host/vrhostmain.h
+    )
+    target_compile_features(qlcplus-vr-host PRIVATE cxx_std_17)
+    target_include_directories(qlcplus-vr-host PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/host
+        ${CMAKE_CURRENT_SOURCE_DIR}/../src/preview3d/vr
+        ${CMAKE_CURRENT_SOURCE_DIR}/../src/preview3d/core
+    )
+    target_link_libraries(qlcplus-vr-host PRIVATE
+        Qt${QT_MAJOR_VERSION}::Core
+        Qt${QT_MAJOR_VERSION}::Gui
+        Qt${QT_MAJOR_VERSION}::Network
+        qlcplusvripc
+        qlcpluspreview3dcore
+    )
+    install(TARGETS qlcplus-vr-host
+        RUNTIME DESTINATION ${INSTALLROOT}/${BINDIR}
+        BUNDLE DESTINATION ${INSTALLROOT}/${BINDIR}
+    )
 endif()

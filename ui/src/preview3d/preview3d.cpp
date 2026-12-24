@@ -26,6 +26,8 @@
 #include <QTextStream>
 #include <QPointer>
 #include <QFileInfo>
+#include <QTimer>
+#include <QPointer>
 
 #include "preview3d.h"
 #include "qlcconfig.h"
@@ -48,6 +50,8 @@
 #include "environment/environmentimporter.h"
 #include "environment/environmentasset.h"
 #include "environment/assetstore.h"
+#include "protocol/snapshotcodec.h"
+#include "environment/environmentimportjob.h"
 #include "persistence/preview3dschema.h"
 
 Preview3D *Preview3D::s_instance = NULL;
@@ -159,6 +163,11 @@ Preview3D::Preview3D(QWidget *parent, Doc *doc)
     m_environmentAction->setToolTip(tr("Import and align a 3D environment model"));
     connect(m_environmentAction, &QAction::triggered, this, &Preview3D::slotEnvironment);
 
+    m_vrAction = m_toolbar->addAction(AppIcons::icon("3dview", 24), tr("Start VR"));
+    m_vrAction->setVisible(false);
+    m_vrAction->setToolTip(tr("Start the isolated OpenXR VR host"));
+    connect(m_vrAction, &QAction::triggered, this, &Preview3D::slotVrToggled);
+
     QWidget *spacer = new QWidget(m_toolbar);
     spacer->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
     m_toolbar->addWidget(spacer);
@@ -196,10 +205,15 @@ Preview3D::Preview3D(QWidget *parent, Doc *doc)
     connect(m_editCommands, &Preview3DCommands::historyStateChanged,
             this, &Preview3D::updateUndoActions);
     if (m_doc != NULL)
-        connect(m_doc, &Doc::modeChanged, this, [this](Doc::Mode) {
+        connect(m_doc, &Doc::modeChanged, this, [this](Doc::Mode mode) {
             if (m_editCommands != NULL)
                 m_editCommands->updateOperateMode();
+            if (m_vrSupervisor != NULL &&
+                m_vrSupervisor->state() == preview3d::vr::VrState::Running)
+                m_vrSupervisor->sendSettings(m_vrSettings,
+                                             mode == Doc::Operate ? 1 : 0, false);
             updateUndoActions();
+            updateRenderStatus();
         });
 
     m_ambientSpin = new QDoubleSpinBox(m_toolbar);
@@ -217,7 +231,31 @@ Preview3D::Preview3D(QWidget *parent, Doc *doc)
     });
     connect(m_editCommands, &Preview3DCommands::environmentOrLightingChanged,
             this, &Preview3D::updateSceneExtensions);
+
+    m_vrSettings = preview3d::vr::VrSettings::load();
+    m_vrSupervisor = new preview3d::vr::VrSupervisor(this);
+    m_vrSupervisor->setSettings(m_vrSettings);
+    m_vrSnapshotTimer = new QTimer(this);
+    m_vrSnapshotTimer->setSingleShot(true);
+    m_vrSnapshotTimer->setInterval(50);
+    connect(m_vrSnapshotTimer, &QTimer::timeout, this, &Preview3D::slotVrSnapshotFlush);
+    connect(m_vrSupervisor, &preview3d::vr::VrSupervisor::stateChanged, this,
+            [this](preview3d::vr::VrState, const QString &) { updateVrUi(); });
+    connect(m_vrSupervisor, &preview3d::vr::VrSupervisor::hostInfoChanged,
+            this, &Preview3D::updateVrUi);
+    connect(m_vrSupervisor, &preview3d::vr::VrSupervisor::hostStateChanged, this,
+            [this](const QString &) { updateRenderStatus(); });
+    connect(m_vrSupervisor, &preview3d::vr::VrSupervisor::editRequestReceived,
+            this, &Preview3D::slotVrEditRequest);
+    connect(m_vrSupervisor, &preview3d::vr::VrSupervisor::probeFinished, this,
+            [this](bool, const QString &summary) {
+        QMessageBox::information(this, tr("VR Setup Check"), summary);
+    });
+    connect(m_editCommands->controller(), &preview3d::Preview3DEditController::sceneChanged,
+            this, &Preview3D::slotVrSceneChanged);
+    connect(m_fixtureScene, &FixtureScene::liveChanged, this, &Preview3D::slotVrLiveChanged);
     updateSceneExtensions();
+    updateVrUi();
 
     m_undoAction = m_toolbar->addAction(AppIcons::icon("undo-2", 24), tr("Undo"));
     m_undoAction->setShortcut(QKeySequence::Undo);
@@ -254,6 +292,8 @@ Preview3D::Preview3D(QWidget *parent, Doc *doc)
 
 Preview3D::~Preview3D()
 {
+    if (m_vrSupervisor != NULL)
+        m_vrSupervisor->stopAndWait(800);
     cancelEnvironmentJob();
     if (m_view != NULL)
         m_view->setRenderBackend(NULL);
@@ -276,6 +316,14 @@ Preview3D *Preview3D::instance()
 
 void Preview3D::clearContents()
 {
+    if (m_vrSupervisor != NULL)
+    {
+        m_vrSupervisor->stopAndWait();
+        m_vrEditResults.clear();
+        m_vrEditOrder.clear();
+    }
+    if (m_vrSnapshotTimer != NULL)
+        m_vrSnapshotTimer->stop();
     m_loading = true;
     if (m_trussScene != NULL)
         m_trussScene->clear();
@@ -311,6 +359,7 @@ void Preview3D::clearContents()
     m_allowNewerSchemaSave = false;
     updateUndoActions();
     updateSceneExtensions();
+    updateVrUi();
 }
 
 void Preview3D::slotRendererChanged(int index)
@@ -335,9 +384,19 @@ void Preview3D::slotSettings()
 {
     Preview3DSettingsDialog dialog(m_renderSettings,
                                    Preview3DRenderBackendFactory::gpuBackendAvailable(),
-                                   diagnosticsText(), this);
+                                   diagnosticsText(),
+                                   m_vrSettings,
+                                   preview3d::vr::VrSupervisor::buildSupportsVr(),
+                                   m_vrSupervisor != NULL &&
+                                       m_vrSupervisor->passthroughCurrentlyAvailable(),
+                                   m_vrSupervisor != NULL
+                                       ? m_vrSupervisor->passthroughExplanation()
+                                       : QString(),
+                                   this);
     connect(&dialog, &Preview3DSettingsDialog::capturePreviewRequested,
             this, &Preview3D::slotCapturePreview);
+    connect(&dialog, &Preview3DSettingsDialog::setupCheckRequested, this,
+            [this]() { if (m_vrSupervisor != NULL) m_vrSupervisor->checkSetup(); });
     bool openEnvironment = false;
     connect(&dialog, &Preview3DSettingsDialog::environmentRequested, this,
             [&dialog, &openEnvironment]() {
@@ -348,6 +407,7 @@ void Preview3D::slotSettings()
         return;
 
     applyRenderSettings(dialog.settings());
+    applyVrSettings(dialog.vrSettings());
     if (openEnvironment)
         showEnvironmentDialog();
 }
@@ -483,6 +543,8 @@ void Preview3D::updateRenderStatus()
             text += tr("  \u00b7  Newer schema loaded");
         if (!m_environmentFallbackNotice.isEmpty())
             text += tr("  \u00b7  Environment fallback: cuboid");
+        if (m_vrSettings.enabled && m_vrSupervisor != NULL)
+            text += tr("  \u00b7  %1").arg(m_vrSupervisor->stateText());
     }
     m_renderStatusLabel->setText(text);
     m_renderStatusLabel->setToolTip(diagnosticsText());
@@ -570,6 +632,9 @@ QString Preview3D::diagnosticsText() const
         lines << tr("Environment fallback: %1")
                  .arg(m_environmentFallbackNotice.isEmpty() ? tr("none") : m_environmentFallbackNotice);
     }
+
+    if (m_vrSupervisor != NULL)
+        lines << m_vrSupervisor->diagnosticsText();
 
     return lines.join(QStringLiteral("\n"));
 }
@@ -1206,6 +1271,177 @@ void Preview3D::slotEnvironmentApplyRequested(const preview3d::EnvironmentDesc &
     }
 }
 
+void Preview3D::applyVrSettings(const preview3d::vr::VrSettings &settings)
+{
+    preview3d::vr::VrSettings normalized = settings;
+    normalized.normalize();
+    const bool changed = (normalized != m_vrSettings);
+    m_vrSettings = normalized;
+    if (changed)
+        m_vrSettings.save();
+    if (m_vrSupervisor != NULL)
+        m_vrSupervisor->setSettings(m_vrSettings);
+    updateVrUi();
+}
+
+void Preview3D::updateVrUi()
+{
+    if (m_vrAction != NULL)
+    {
+        const bool show = preview3d::vr::VrSupervisor::buildSupportsVr() &&
+                m_vrSettings.enabled;
+        m_vrAction->setVisible(show);
+        if (m_vrSupervisor != NULL)
+        {
+            const preview3d::vr::VrState state = m_vrSupervisor->state();
+            const bool stopping = state == preview3d::vr::VrState::Stopping;
+            const bool active = state == preview3d::vr::VrState::Starting ||
+                    state == preview3d::vr::VrState::Running || stopping;
+            m_vrAction->setText(active ? tr("Stop VR") : tr("Start VR"));
+            m_vrAction->setEnabled(stopping ? false :
+                                   (state == preview3d::vr::VrState::Available ||
+                                    state == preview3d::vr::VrState::Failed ||
+                                    state == preview3d::vr::VrState::Starting ||
+                                    state == preview3d::vr::VrState::Running));
+            m_vrAction->setToolTip(m_vrSupervisor->stateText());
+        }
+    }
+    updateRenderStatus();
+}
+
+QByteArray Preview3D::buildVrSceneSnapshot() const
+{
+    if (m_editCommands == NULL)
+        return QByteArray();
+    preview3d::Preview3DScene scene = m_editCommands->controller()->scene();
+    if (m_gridAction != NULL)
+        scene.gridVisible = m_gridAction->isChecked();
+    if (m_beamPreviewAction != NULL)
+        scene.beamPreview = m_beamPreviewAction->isChecked();
+    if (m_livePreviewAction != NULL)
+        scene.livePreview = m_livePreviewAction->isChecked();
+    scene.environment = m_editCommands->environmentDesc();
+    scene.lighting = m_editCommands->lightingSettings();
+    scene.assetHashes.clear();
+    if (scene.environment.mode == preview3d::EnvironmentMode::Imported &&
+        !scene.environment.sourceHash.isEmpty())
+        scene.assetHashes << scene.environment.sourceHash;
+    return preview3d::SceneSnapshotCodec::encode(scene);
+}
+
+void Preview3D::slotVrToggled()
+{
+    if (m_vrSupervisor == NULL)
+        return;
+    const preview3d::vr::VrState state = m_vrSupervisor->state();
+    if (state == preview3d::vr::VrState::Starting ||
+        state == preview3d::vr::VrState::Running ||
+        state == preview3d::vr::VrState::Stopping)
+    {
+        m_vrSupervisor->stop();
+        updateVrUi();
+        return;
+    }
+    if (!m_vrSettings.enabled)
+        return;
+    const preview3d::Preview3DScene scene =
+            m_editCommands != NULL ? m_editCommands->controller()->scene()
+                                   : preview3d::Preview3DScene();
+    preview3d::vr::VrSessionContext context;
+    context.revision = scene.revision;
+    context.mode = (m_doc != NULL && m_doc->mode() == Doc::Operate) ? 1 : 0;
+    context.sceneSnapshot = buildVrSceneSnapshot();
+    context.assetHashes = scene.assetHashes;
+    if (context.assetHashes.isEmpty() &&
+        scene.environment.mode == preview3d::EnvironmentMode::Imported &&
+        !scene.environment.sourceHash.isEmpty())
+        context.assetHashes << scene.environment.sourceHash;
+    context.cacheDir = preview3d::EnvironmentAssetStore::cacheDirectory();
+    m_vrSupervisor->setSessionContext(context);
+    m_vrSupervisor->setSettings(m_vrSettings);
+    m_vrSupervisor->start();
+    updateVrUi();
+}
+
+void Preview3D::slotVrSceneChanged()
+{
+    if (m_vrSupervisor == NULL || m_vrSnapshotTimer == NULL)
+        return;
+    const preview3d::vr::VrState state = m_vrSupervisor->state();
+    if (state != preview3d::vr::VrState::Starting &&
+        state != preview3d::vr::VrState::Running)
+        return;
+    if (!m_vrSnapshotTimer->isActive())
+        m_vrSnapshotTimer->start();
+}
+
+void Preview3D::slotVrSnapshotFlush()
+{
+    if (m_vrSupervisor == NULL || m_editCommands == NULL)
+        return;
+    const preview3d::vr::VrState state = m_vrSupervisor->state();
+    if (state != preview3d::vr::VrState::Starting &&
+        state != preview3d::vr::VrState::Running)
+        return;
+    const QByteArray snapshot = buildVrSceneSnapshot();
+    m_vrSupervisor->sendSceneSnapshot(m_editCommands->controller()->scene().revision,
+                                      snapshot);
+}
+
+void Preview3D::slotVrLiveChanged()
+{
+    if (m_vrSupervisor == NULL || m_fixtureScene == NULL)
+        return;
+    const preview3d::vr::VrState state = m_vrSupervisor->state();
+    if (state != preview3d::vr::VrState::Starting &&
+        state != preview3d::vr::VrState::Running)
+        return;
+    const preview3d::SceneLiveState live = m_fixtureScene->liveState();
+    if (live.source == preview3d::LiveSource::None && live.fixtures.isEmpty())
+        return;
+    const QByteArray bytes = preview3d::SceneSnapshotCodec::encodeLiveState(live);
+    m_vrSupervisor->sendLiveState(live.sequence, int(live.source), bytes);
+}
+
+void Preview3D::slotVrEditRequest(const preview3d::vr::EditRequestMessage &request)
+{
+    if (m_vrSupervisor == NULL || m_editCommands == NULL)
+        return;
+    auto it = m_vrEditResults.constFind(request.transactionId);
+    if (it != m_vrEditResults.constEnd())
+    {
+        m_vrSupervisor->sendEditResult(it.value());
+        return;
+    }
+    preview3d::EditCommand command;
+    preview3d::EditResult result;
+    if (!preview3d::commandTypeFromName(request.commandType, command.type))
+    {
+        result.code = preview3d::EditResult::InvalidCommand;
+        result.reason = tr("Unknown VR edit command: %1").arg(request.commandType);
+        result.accepted = false;
+        result.revision = m_editCommands->controller()->scene().revision;
+    }
+    else
+    {
+        command.params = request.params;
+        command.baseRevision = request.baseRevision;
+        result = m_editCommands->controller()->apply(command);
+    }
+    preview3d::vr::EditResultMessage message;
+    message.transactionId = request.transactionId;
+    message.accepted = result.accepted;
+    message.code = int(result.code);
+    message.reason = result.reason;
+    message.revision = result.revision;
+    m_vrSupervisor->sendEditResult(message);
+    m_vrEditResults.insert(request.transactionId, message);
+    m_vrEditOrder << request.transactionId;
+    while (m_vrEditOrder.size() > 128)
+        m_vrEditResults.remove(m_vrEditOrder.takeFirst());
+    updateUndoActions();
+}
+
 bool Preview3D::isLivePreviewEnabled() const
 {
     return (m_livePreviewAction != NULL) && m_livePreviewAction->isChecked();
@@ -1223,6 +1459,7 @@ void Preview3D::slotLivePreviewToggled(bool on)
 {
     if (m_fixtureScene != NULL)
         m_fixtureScene->setLivePreview(on);
+    slotVrSceneChanged();
     updateRenderStatus();
 }
 
@@ -1230,12 +1467,14 @@ void Preview3D::slotGridToggled(bool on)
 {
     if (m_view != NULL)
         m_view->setGridVisible(on);
+    slotVrSceneChanged();
 }
 
 void Preview3D::slotBeamPreviewToggled(bool on)
 {
     if (m_view != NULL)
         m_view->setBeamPreview(on);
+    slotVrSceneChanged();
 }
 
 void Preview3D::slotTrussToggled(bool on)
