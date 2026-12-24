@@ -171,6 +171,9 @@ Post-M8 real-hardware fixes:
   directional cone, and the white bar is slightly dimmer; multi-head
   ColorChanger floods (e.g. Eurolite CLS-18) use the multi-head LED bar model
   with a brighter flood calibration.
+- Preview 3D fixture panel: toggling Visible on a patched-but-unplaced fixture
+  (e.g. Generic Smoke) now places it into the Fixture Monitor and 3D scene via
+  PlaceFixture (undoable); toggling off hides it while keeping Monitor data.
 
 M8 release checklist status:
 - Default-off and rollback: VR settings default `enabled=false`; disabling VR stops the host; deleting the helper leaves normal QLC+ 4 and projects working.

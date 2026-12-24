@@ -567,8 +567,25 @@ bool Preview3DCommands::setFixtureFields(quint32 id, double x, double y, double 
 {
     const FixturePlacement *p = findPlacementIn(m_controller.scene(),
                                                FixturePlacementKey{ id, 0, 0 });
-    if (p == nullptr || !p->placed)
+    if (p == nullptr)
         return false;
+    if (!p->placed)
+    {
+        if (!visible)
+            return true; // unplaced fixtures are already hidden
+        // Toggling Visible on a patched-but-unplaced fixture (e.g. a newly
+        // patched smoke machine) places it in the Monitor and 3D scene.
+        FixturePlacement placement = *p;
+        placement.pos = QVector3D(float(x), float(y), float(z));
+        placement.yaw = yaw;
+        placement.pitch = pitch;
+        placement.placed = true;
+        placement.visible = true;
+        EditCommand cmd;
+        cmd.type = CommandType::PlaceFixture;
+        cmd.params["placement"] = CommandCodec::placementToVariant(placement);
+        return applyResult(m_controller.apply(cmd));
+    }
     QVariantMap props;
     const QVector3D pos{ float(x), float(y), float(z) };
     if ((p->pos - pos).length() > 1e-4f)

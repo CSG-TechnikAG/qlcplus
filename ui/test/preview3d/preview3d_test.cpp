@@ -30,6 +30,7 @@
 #include "lighting/fixturelightsolver.h"
 #include "qlcfixturedefcache.h"
 #include "preview3dview.h"
+#include "fixturepanel.h"
 #include "trussscene.h"
 #include "preview3d.h"
 #include "preview3deditadapter.h"
@@ -974,6 +975,82 @@ void Preview3D_Test::hidingFixturePreservesMonitorData()
     // Removing the item from the monitor still hides it in 3D.
     mp->removeFixture(fid);
     QVERIFY(!scene.instance(fid)->visible);
+}
+
+void Preview3D_Test::unplacedSmokeFixtureVisibilityToggle()
+{
+    std::unique_ptr<QLCFixtureDef> def(new QLCFixtureDef());
+    def->setManufacturer("Generic");
+    def->setModel("Generic Smoke");
+    def->setType(QLCFixtureDef::Smoke);
+    addTestChannel(def.get(), "Pump", QLCChannel::Intensity,
+                   QLCChannel::IntensityMasterDimmer);
+    QLCFixtureMode *mode = new QLCFixtureMode(def.get());
+    mode->setName("Normal");
+    mode->insertChannel(def->channels().at(0), 0);
+    QLCPhysical ph;
+    ph.setWidth(250);
+    ph.setHeight(250);
+    ph.setDepth(400);
+    ph.setPowerConsumption(500);
+    mode->setPhysical(ph);
+    def->addMode(mode);
+
+    Doc doc(NULL);
+    Fixture *fx = new Fixture(&doc);
+    fx->setFixtureDefinition(def.get(), mode);
+    fx->setName("Generic Smoke");
+    fx->setAddress(0);
+    fx->setChannels(1);
+    QVERIFY(doc.addFixture(fx));
+    const quint32 fid = fx->id();
+    MonitorProperties *mp = doc.monitorProperties();
+    QVERIFY(!mp->containsFixture(fid));
+
+    Preview3D page(NULL, &doc);
+    Preview3DCommands *commands = page.editCommands();
+    FixtureScene *scene = page.fixtureScene();
+    QVERIFY(commands != NULL && scene != NULL);
+    const FixtureInstance *fi = scene->instance(fid);
+    QVERIFY(fi != NULL);
+    QCOMPARE(fi->model, FixtureModel::Smoke);
+    QVERIFY(!fi->placed);
+    QVERIFY(!fi->visible);
+
+    FixturePanel *panel = page.findChild<FixturePanel *>();
+    QVERIFY(panel != NULL);
+    QCheckBox *visibleBox = panel->findChild<QCheckBox *>();
+    QVERIFY(visibleBox != NULL);
+    QVERIFY(!visibleBox->isChecked());
+
+    // Toggling Visible must place an unplaced patched fixture (smoke machine)
+    // into the Monitor and 3D scene.
+    visibleBox->setChecked(true);
+    fi = scene->instance(fid);
+    QVERIFY(fi != NULL);
+    QVERIFY(fi->placed);
+    QVERIFY(fi->visible);
+    QVERIFY(mp->containsFixture(fid));
+
+    // The placement is undoable like any other 3D edit.
+    QVERIFY(commands->controller()->canUndo());
+    QVERIFY(commands->undo());
+    fi = scene->instance(fid);
+    QVERIFY(!fi->placed);
+    QVERIFY(!fi->visible);
+    QVERIFY(!mp->containsFixture(fid));
+    QVERIFY(commands->redo());
+    fi = scene->instance(fid);
+    QVERIFY(fi->placed);
+    QVERIFY(fi->visible);
+    QVERIFY(mp->containsFixture(fid));
+
+    // Toggling off hides it in 3D but keeps the Monitor placement.
+    visibleBox->setChecked(false);
+    fi = scene->instance(fid);
+    QVERIFY(fi->placed);
+    QVERIFY(!fi->visible);
+    QVERIFY(mp->containsFixture(fid));
 }
 
 void Preview3D_Test::fixtureDescriptorAdapterCoversLibrary()

@@ -27,6 +27,7 @@ private slots:
     void multiHeadRespectsMasterAndShutter();
     void fixtureLayoutAndWhiteBarCalibration();
     void hidingFixturePreservesMonitorData();
+    void unplacedSmokeFixtureVisibilityToggle();
     void fixtureDescriptorAdapterCoversLibrary();
     void bvhBeamCollisionSwitch();
     void designLivePreviewToggle();
