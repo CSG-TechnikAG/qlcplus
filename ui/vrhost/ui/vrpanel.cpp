@@ -737,6 +737,7 @@ QString vrIconName(VrIconType icon)
     case VrIconType::Truss:   return QStringLiteral("frame");
     case VrIconType::Link:    return QStringLiteral("vr-link");
     case VrIconType::Fixture: return QStringLiteral("fixtures");
+    case VrIconType::Molleton: return QStringLiteral("vr-molleton");
     case VrIconType::Align:   return QStringLiteral("vr-align");
     case VrIconType::Cog:     return QStringLiteral("settings-2");
     case VrIconType::Design:  return QStringLiteral("pencil-ruler");

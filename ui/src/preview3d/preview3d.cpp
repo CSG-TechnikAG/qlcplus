@@ -795,6 +795,8 @@ bool Preview3D::saveXML(QXmlStreamWriter *doc) const
             }
             preview3d::Preview3DSchema::writeEnvironment(doc, environment, assetBytes);
         }
+        if (!preview3d::Preview3DSchema::isDefaultMolleton(m_editCommands->molletonSides()))
+            preview3d::Preview3DSchema::writeMolleton(doc, m_editCommands->molletonSides());
     }
 
     doc->writeEndElement(); // Preview3D
@@ -824,6 +826,7 @@ bool Preview3D::loadXML(QXmlStreamReader &root)
     QByteArray environmentAssetBytes;
     QString environmentError;
     bool environmentReadOk = true;
+    quint8 molletonSides = 0;
 
     m_loading = true;
 
@@ -857,6 +860,10 @@ bool Preview3D::loadXML(QXmlStreamReader &root)
         {
             environmentReadOk = preview3d::Preview3DSchema::readEnvironment(
                         root, environment, &environmentAssetBytes, &environmentError);
+        }
+        else if (root.name() == KXMLQLCPreview3DMolleton)
+        {
+            preview3d::Preview3DSchema::readMolleton(root, molletonSides);
         }
         else
         {
@@ -921,7 +928,7 @@ bool Preview3D::loadXML(QXmlStreamReader &root)
     if (m_editCommands != NULL)
     {
         m_editCommands->rebuildSceneFromUi(true);
-        m_editCommands->loadSceneExtensions(lighting, environment);
+        m_editCommands->loadSceneExtensions(lighting, environment, molletonSides);
     }
     updateUndoActions();
     updateSceneExtensions();
@@ -1426,6 +1433,11 @@ void Preview3D::slotVrToggled()
 
 void Preview3D::slotVrSceneChanged()
 {
+    if (m_view != NULL)
+    {
+        m_view->invalidateOccluders();
+        m_view->update();
+    }
     if (m_vrSupervisor == NULL || m_vrSnapshotTimer == NULL)
         return;
     const preview3d::vr::VrState state = m_vrSupervisor->state();
@@ -1504,6 +1516,8 @@ void Preview3D::slotVrEditRequest(const preview3d::vr::EditRequestMessage &reque
     message.code = int(result.code);
     message.reason = result.reason;
     message.revision = result.revision;
+    if (result.accepted && m_doc != NULL)
+        m_doc->setModified();
     m_vrSupervisor->sendEditResult(message);
     m_vrEditResults.insert(request.transactionId, message);
     m_vrEditOrder << request.transactionId;

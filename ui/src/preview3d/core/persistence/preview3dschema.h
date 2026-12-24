@@ -18,9 +18,11 @@
 #include <QXmlStreamWriter>
 
 #include "scene/preview3dscene.h"
+#include "scene/molleton.h"
 
 #define KXMLQLCPreview3DLighting    QStringLiteral("Lighting")
 #define KXMLQLCPreview3DEnvironment QStringLiteral("Environment")
+#define KXMLQLCPreview3DMolleton    QStringLiteral("Molleton")
 
 namespace preview3d
 {
@@ -48,8 +50,12 @@ public:
                                 QByteArray *normalizedAsset = nullptr,
                                 QString *error = nullptr);
 
+    static void writeMolleton(QXmlStreamWriter *writer, quint8 sides);
+    static bool readMolleton(QXmlStreamReader &reader, quint8 &sides);
+
     static bool isDefaultLighting(const LightingSettings &lighting);
     static bool isDefaultEnvironment(const EnvironmentDesc &environment);
+    static bool isDefaultMolleton(quint8 sides) { return (sides & kMolletonAllSides) == 0; }
 };
 
 } // namespace preview3d

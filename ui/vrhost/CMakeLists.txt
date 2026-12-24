@@ -60,7 +60,8 @@ if(QLC_BUILD_VR)
             ui/icons/lucide/play.svg
             ui/icons/custom/fixtures.svg
             ui/icons/custom/vr-link.svg
-            ui/icons/custom/vr-align.svg)
+            ui/icons/custom/vr-align.svg
+            ui/icons/custom/vr-molleton.svg)
     target_compile_features(qlcplus-vr-host PRIVATE cxx_std_17)
     target_include_directories(qlcplus-vr-host PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/host

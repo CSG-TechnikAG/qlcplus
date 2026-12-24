@@ -18,6 +18,7 @@
 #include "host/hostscene.h"
 #include "protocol/snapshotcodec.h"
 #include "scene/trussgeometry.h"
+#include "scene/molleton.h"
 
 using namespace preview3d;
 using namespace preview3d::vr;
@@ -52,6 +53,31 @@ Preview3DScene baseScene()
     t2.id = 2;
     t2.pos = QVector3D(4.0f, 0.5f, 3.0f);
     scene.trusses << t2;
+    return scene;
+}
+
+
+Preview3DScene stageScene()
+{
+    Preview3DScene scene;
+    scene.revision = 3;
+    scene.room = RoomBounds{ -1, 5, -1, 5, -0.5, 4.0, 4.0, 3.0 };
+    auto addTruss = [&](const QVector3D &pos, double length, double yaw) {
+        TrussPiece t;
+        t.id = scene.trusses.size() + 1;
+        t.type = TrussType::Box;
+        t.profile = TrussType::Box;
+        t.length = length;
+        t.width = 0.3;
+        t.height = 0.3;
+        t.pos = pos;
+        t.rot = QQuaternion::fromAxisAndAngle(QVector3D(0, 0, 1), float(yaw));
+        scene.trusses << t;
+    };
+    addTruss(QVector3D(2.0f, 0.0f, 2.6f), 4.0, 0.0);
+    addTruss(QVector3D(2.0f, 4.0f, 2.6f), 4.0, 0.0);
+    addTruss(QVector3D(0.0f, 2.0f, 2.6f), 4.0, 90.0);
+    addTruss(QVector3D(4.0f, 2.0f, 2.6f), 4.0, 90.0);
     return scene;
 }
 
@@ -1318,6 +1344,142 @@ void VrInteraction_Test::hostSceneZeroDmxStaysDarkAndBeamToggle()
                 1.0, QSize(160, 120), 1.0, settings, 0.0);
     QVERIFY(frame.fixtures[0].liveIntensity > 0.9);
     QVERIFY(frame.beams.isEmpty());
+}
+
+
+void VrInteraction_Test::stageMolletonToolOverlayAndHostFrame()
+{
+    Preview3DScene scene = stageScene();
+    VrSettings settings;
+    VrHostUi ui;
+    ui.update(settings, false, false, 0.2, VrSelection(), scene,
+              {}, {}, {}, true, QStringLiteral("blend"), VrTool::Select, false);
+    QVERIFY(ui.bottomBar().widget("tool_molleton") != nullptr);
+    QVERIFY(ui.bottomBar().widget("tool_molleton")->enabled);
+    QCOMPARE(ui.bottomBar().widget("tool_molleton")->icon, VrIconType::Molleton);
+    QVERIFY(ui.radialPanel().widget("tool_molleton") != nullptr);
+    QVERIFY(ui.radialPanel().widget("tool_molleton")->enabled);
+    VrUiEvent ev;
+    VrUiCommand cmd;
+    ev.widgetId = "tool_molleton";
+    QVERIFY(ui.processEvent(ev, cmd));
+    QCOMPARE(cmd.type, VrUiCommandType::ToolSelected);
+    QCOMPARE(cmd.intValue, int(VrTool::Molleton));
+
+    // Without a stage-shaped truss footprint the tool stays disabled.
+    VrHostUi noStageUi;
+    noStageUi.update(settings, false, false, 0.2, VrSelection(), baseScene(),
+                     {}, {}, {}, true, QStringLiteral("blend"), VrTool::Select, false);
+    QVERIFY(!noStageUi.bottomBar().widget("tool_molleton")->enabled);
+
+    VrInteraction interaction;
+    interaction.setScene(scene);
+    interaction.setTool(VrTool::Molleton);
+    VrInputFrame frame;
+    frame.trackingValid = true;
+    frame.dominant.valid = true;
+    frame.dominant.aimOrigin = QVector3D(2.0f, 3.0f, 1.2f);
+    frame.dominant.aimDirection = QVector3D(0, 1, 0);
+    interaction.processInput(frame);
+    QCOMPARE(interaction.preview().hoverMolleton, int(MolletonSide::Front));
+    frame.dominant.triggerPressed = true;
+    frame.dominant.triggerDown = true;
+    interaction.processInput(frame);
+    EditRequestMessage req;
+    QVERIFY(interaction.takeRequest(req));
+    QCOMPARE(req.commandType, QString("SetMolleton"));
+    QCOMPARE(req.params.value("side").toInt(), int(MolletonSide::Front));
+    QCOMPARE(req.params.value("enabled").toBool(), true);
+    interaction.deliverEditResult(EditResultMessage{ req.transactionId, true, 0, QString(), 4, QVariantMap() });
+
+    scene.molletonSides = quint8(1u << int(MolletonSide::Front));
+    scene.revision = 4;
+    interaction.setScene(scene);
+    frame = VrInputFrame();
+    frame.trackingValid = true;
+    frame.dominant.valid = true;
+    frame.dominant.aimOrigin = QVector3D(2.0f, 3.0f, 1.2f);
+    frame.dominant.aimDirection = QVector3D(0, 1, 0);
+    frame.dominant.triggerPressed = true;
+    frame.dominant.triggerDown = true;
+    interaction.processInput(frame);
+    QVERIFY(interaction.takeRequest(req));
+    QCOMPARE(req.commandType, QString("SetMolleton"));
+    QCOMPARE(req.params.value("enabled").toBool(), false);
+    interaction.deliverEditResult(EditResultMessage{ req.transactionId, true, 0, QString(), 5, QVariantMap() });
+
+    // Host frame exposes all detected walls with per-side enable state; the
+    // active curtain also participates in CPU collision for beams/placement.
+    HostSceneTranslator translator;
+    QString error;
+    QVERIFY2(translator.updateSnapshot(SceneSnapshotCodec::encode(scene), &error),
+             qPrintable(error));
+    Preview3DSceneFrame sceneFrame = translator.buildFrame(
+                QVector3D(2.0f, 1.0f, 1.3f), QVector3D(2.0f, 4.0f, 1.3f),
+                QVector3D(0, 0, 1), qDegreesToRadians(70.0), QSize(160, 120), 1.0,
+                settings, 0.0);
+    QCOMPARE(sceneFrame.molletonSurfaces.size(), 4);
+    int enabledCount = 0;
+    for (const Preview3DMolletonSurfaceSnapshot &wall : sceneFrame.molletonSurfaces)
+    {
+        QVERIFY(qAbs(wall.topZ - 2.6) < 1e-3);
+        QVERIFY(wall.bottomZ < 0.0);
+        if (wall.enabled)
+        {
+            ++enabledCount;
+            QCOMPARE(int(wall.side), int(MolletonSide::Front));
+        }
+    }
+    QCOMPARE(enabledCount, 1);
+    int side = -1;
+    double wallT = 0.0;
+    QVERIFY(translator.raycastMolleton(QVector3D(2, 3, 1.2f), QVector3D(0, 1, 0),
+                                       side, wallT));
+    QCOMPARE(side, int(MolletonSide::Front));
+    QVERIFY(qAbs(wallT - 1.0) < 1e-4);
+    CollisionHit hit;
+    QVERIFY(translator.raycastScene(QVector3D(2, 3, 1.2f), QVector3D(0, 1, 0),
+                                    hit, 10.0));
+    QCOMPARE(hit.object.type, CollisionObjectType::Molleton);
+    QCOMPARE(hit.object.id, int(MolletonSide::Front));
+
+    // Overlay shows wall outlines only while the molleton tool is active.
+    VrOverlayFrame overlay;
+    overlay.eye = QVector3D(2.0f, 3.0f, 1.26f);
+    overlay.forward = QVector3D(0, 1, 0);
+    overlay.right = QVector3D(-1, 0, 0);
+    overlay.up = QVector3D(0, 0, 1);
+    overlay.fovY = qDegreesToRadians(90.0);
+    overlay.width = 320;
+    overlay.height = 240;
+    overlay.preview.tool = VrTool::Molleton;
+    VrOverlayMolleton wall;
+    wall.center = QVector3D(2.0f, 4.0f, 1.26f);
+    wall.tangent = QVector3D(1, 0, 0);
+    wall.normal = QVector3D(0, 1, 0);
+    wall.width = 1.4;
+    wall.height = 1.6;
+    wall.hovered = true;
+    overlay.molletons << wall;
+    QImage outline(320, 240, QImage::Format_RGBA8888);
+    outline.fill(Qt::black);
+    paintVrOverlay(outline, overlay);
+    int outlinePixels = 0;
+    for (int y = 0; y < outline.height(); ++y)
+        for (int x = 0; x < outline.width(); ++x)
+            if (outline.pixelColor(x, y).red() > 40)
+                ++outlinePixels;
+    QVERIFY2(outlinePixels > 20, qPrintable(QString("outlinePixels=%1").arg(outlinePixels)));
+    overlay.preview.tool = VrTool::Select;
+    QImage hidden(320, 240, QImage::Format_RGBA8888);
+    hidden.fill(Qt::black);
+    paintVrOverlay(hidden, overlay);
+    int hiddenPixels = 0;
+    for (int y = 0; y < hidden.height(); ++y)
+        for (int x = 0; x < hidden.width(); ++x)
+            if (hidden.pixelColor(x, y).red() > 40)
+                ++hiddenPixels;
+    QCOMPARE(hiddenPixels, 0);
 }
 
 QTEST_MAIN(VrInteraction_Test)

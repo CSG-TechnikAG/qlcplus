@@ -23,6 +23,7 @@
 
 #include "fixturescene.h"
 #include "environment/environmentasset.h"
+#include "scene/molleton.h"
 
 class TrussScene;
 
@@ -73,6 +74,20 @@ struct Preview3DBeamSnapshot
     double halfWidth = 0.15;
     double halfHeight = 0.15;
     double spread = 0.3;
+};
+
+/** One toggleable stage molleton wall detected from the truss structure. */
+struct Preview3DMolletonSurfaceSnapshot
+{
+    preview3d::MolletonSide side = preview3d::MolletonSide::Front;
+    QVector3D center;                   // wall centre at mid height
+    QVector3D normal;                   // outward horizontal normal
+    QVector3D tangent;                  // horizontal along the width
+    double width = 0.0;
+    double height = 0.0;
+    double topZ = 0.0;
+    double bottomZ = 0.0;
+    bool enabled = false;
 };
 
 struct Preview3DSceneFrame
@@ -135,6 +150,7 @@ struct Preview3DSceneFrame
     QList<Preview3DBeamSnapshot> beams;
     QList<Preview3DSmokeSnapshot> smoke;
     QList<Preview3DTrussConnectorSnapshot> trussConnectors;
+    QList<Preview3DMolletonSurfaceSnapshot> molletonSurfaces;
 };
 
 #endif // PREVIEW3DSCENEFRAME_H

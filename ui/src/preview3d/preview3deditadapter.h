@@ -38,9 +38,11 @@ public:
     void notifyExternalFromUi(bool clearAll = false, bool fixturesChanged = false);
     void updateOperateMode();
     void loadSceneExtensions(const preview3d::LightingSettings &lighting,
-                             const preview3d::EnvironmentDesc &environment);
+                             const preview3d::EnvironmentDesc &environment,
+                             quint8 molletonSides = 0);
     preview3d::LightingSettings lightingSettings() const { return m_controller.scene().lighting; }
     preview3d::EnvironmentDesc environmentDesc() const { return m_controller.scene().environment; }
+    quint8 molletonSides() const { return m_controller.scene().molletonSides; }
 
     int addTruss(const Truss &t);
     bool replaceTruss(const Truss &t);
@@ -67,6 +69,7 @@ public:
 
     bool setAmbientLevel(double level);
     bool setEnvironment(const preview3d::EnvironmentDesc &environment);
+    bool setMolleton(int side, bool enabled);
 
     bool undo();
     bool redo();

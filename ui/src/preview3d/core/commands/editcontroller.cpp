@@ -12,6 +12,7 @@
 #include <limits>
 
 #include "editcontroller.h"
+#include "scene/molleton.h"
 
 namespace preview3d
 {
@@ -33,13 +34,14 @@ QString commandTypeName(CommandType type)
     case CommandType::RemoveFixture: return QStringLiteral("RemoveFixture");
     case CommandType::SetEnvironment: return QStringLiteral("SetEnvironment");
     case CommandType::SetLighting: return QStringLiteral("SetLighting");
+    case CommandType::SetMolleton: return QStringLiteral("SetMolleton");
     }
     return QStringLiteral("Unknown");
 }
 
 bool commandTypeFromName(const QString &name, CommandType &type)
 {
-    for (int i = int(CommandType::MoveTruss); i <= int(CommandType::SetLighting); ++i)
+    for (int i = int(CommandType::MoveTruss); i <= int(CommandType::SetMolleton); ++i)
     {
         const CommandType candidate = CommandType(i);
         if (commandTypeName(candidate) == name)
@@ -1404,6 +1406,29 @@ bool Preview3DEditController::applyToScene(const EditCommand &command,
         inverse.type = CommandType::SetFixture3DProperties;
         inverse.params["key"] = CommandCodec::keyToVariant(key);
         inverse.params["properties"] = old;
+        return true;
+    }
+    case CommandType::SetMolleton:
+    {
+        if (!command.params.contains("side") || !command.params.contains("enabled"))
+        {
+            reason = QStringLiteral("SetMolleton requires side and enabled");
+            return false;
+        }
+        const int side = command.params.value("side").toInt();
+        if (side < 0 || side >= kMolletonSideCount)
+        {
+            reason = QStringLiteral("invalid molleton side");
+            return false;
+        }
+        const bool enabled = command.params.value("enabled").toBool();
+        inverse.type = CommandType::SetMolleton;
+        inverse.params["side"] = side;
+        inverse.params["enabled"] = molletonSideEnabled(after.molletonSides, side);
+        if (enabled)
+            after.molletonSides = quint8(after.molletonSides | molletonSideBit(side));
+        else
+            after.molletonSides = quint8(after.molletonSides & ~molletonSideBit(side));
         return true;
     }
     case CommandType::SetLighting:

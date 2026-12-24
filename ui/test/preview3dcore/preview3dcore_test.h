@@ -20,6 +20,7 @@ private slots:
     void sceneSnapshotRejectsBadInput();
     void liveStateRoundTrip();
     void preview3dSchemaV2Extensions();
+    void molletonSurfacesFromTruss();
 };
 
 #endif

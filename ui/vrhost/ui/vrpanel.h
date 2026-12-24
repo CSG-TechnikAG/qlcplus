@@ -44,6 +44,7 @@ enum class VrIconType
     Truss,
     Link,
     Fixture,
+    Molleton,
     Align,
     Cog,
     Design,

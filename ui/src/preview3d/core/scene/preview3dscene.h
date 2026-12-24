@@ -189,6 +189,7 @@ struct Preview3DScene
     bool gridVisible = true;
     bool beamPreview = false;
     bool livePreview = false;          // D2: explicit Design-mode live preview
+    quint8 molletonSides = 0;          // stage molleton walls (MolletonSide bits)
 };
 
 } // namespace preview3d

@@ -38,6 +38,7 @@
 #include "vulkanrenderer.h"
 #endif
 #include "persistence/preview3dschema.h"
+#include "scene/molleton.h"
 #include "protocol/snapshotcodec.h"
 #include "environment/environmentimporter.h"
 #include "environment/environmentasset.h"
@@ -2983,6 +2984,163 @@ void Preview3D_Test::vrEditRequestAppliesOnceAndSchedulesSnapshot()
 #else
     QSKIP("fake host path is not available in this build");
 #endif
+}
+
+
+void Preview3D_Test::stageMolletonPersistenceAndRender()
+{
+    Doc doc(NULL);
+    Preview3D page(NULL, &doc);
+    Preview3DCommands *commands = page.editCommands();
+    QVERIFY(commands != NULL);
+    auto addTruss = [&](const QVector3D &pos, double length, double yaw) {
+        Truss t;
+        t.type = Truss::Box;
+        t.profile = Truss::Box;
+        t.length = length;
+        t.width = 0.3;
+        t.height = 0.3;
+        t.bayLength = 0.5;
+        t.pos = pos;
+        t.rot = QQuaternion::fromAxisAndAngle(QVector3D(0, 0, 1), float(yaw));
+        t.visible = true;
+        return commands->addTruss(t);
+    };
+    QVERIFY(addTruss(QVector3D(2.0f, 0.0f, 2.6f), 4.0, 0.0) > 0);
+    QVERIFY(addTruss(QVector3D(2.0f, 4.0f, 2.6f), 4.0, 0.0) > 0);
+    QVERIFY(addTruss(QVector3D(0.0f, 2.0f, 2.6f), 4.0, 90.0) > 0);
+    QVERIFY(addTruss(QVector3D(4.0f, 2.0f, 2.6f), 4.0, 90.0) > 0);
+    QCOMPARE(preview3d::detectMolletonSurfaces(commands->controller()->scene()).size(), 4);
+
+    QVERIFY(commands->setMolleton(int(preview3d::MolletonSide::Front), true));
+    QCOMPARE(commands->molletonSides(), quint8(1));
+    QVERIFY(commands->setMolleton(int(preview3d::MolletonSide::Left), true));
+    QCOMPARE(commands->molletonSides(), quint8(5));
+    QString xml;
+    {
+        QXmlStreamWriter writer(&xml);
+        QVERIFY(page.saveXML(&writer));
+        QVERIFY(xml.contains("<Molleton Sides=\"front,left\"/>"));
+    }
+    {
+        Doc doc2(NULL);
+        Preview3D loaded(NULL, &doc2);
+        QXmlStreamReader reader(xml);
+        QVERIFY(reader.readNextStartElement());
+        QVERIFY(loaded.loadXML(reader));
+        QCOMPARE(loaded.editCommands()->molletonSides(), quint8(5));
+        preview3d::Preview3DScene snapshotScene;
+        QString error;
+        QVERIFY2(preview3d::SceneSnapshotCodec::decode(
+                     loaded.buildVrSceneSnapshot(), snapshotScene, &error),
+                 qPrintable(error));
+        QCOMPARE(snapshotScene.molletonSides, quint8(5));
+    }
+    QVERIFY(page.undo());
+    QCOMPARE(commands->molletonSides(), quint8(1));
+    QVERIFY(page.undo());
+    QCOMPARE(commands->molletonSides(), quint8(0));
+    QVERIFY(page.redo());
+    QVERIFY(page.redo());
+    QCOMPARE(commands->molletonSides(), quint8(5));
+
+    Preview3DView *view = page.findChild<Preview3DView *>();
+    QVERIFY(view != NULL);
+    view->setScene(-1.0, 5.0, -1.0, 5.0, -0.5, 4.0, 4.0, 3.0);
+    view->setEditCommands(commands);
+    const Preview3DSceneFrame viewFrame = view->sceneFrame();
+    QCOMPARE(viewFrame.molletonSurfaces.size(), 4);
+    int enabledCount = 0;
+    for (const Preview3DMolletonSurfaceSnapshot &wall : viewFrame.molletonSurfaces)
+        if (wall.enabled)
+            ++enabledCount;
+    QCOMPARE(enabledCount, 2);
+
+    if (!Preview3DRenderBackendFactory::vulkanBackendAvailable())
+        QSKIP("Vulkan renderer is not available on this host");
+    VulkanPreview3DRenderBackend backend;
+    QString error;
+    if (!backend.initialize(&error))
+        QSKIP(qPrintable(QString("Vulkan backend unavailable on this host: %1").arg(error)));
+    preview3d::Preview3DScene stageScene;
+    stageScene.room = preview3d::RoomBounds{ -1, 5, -1, 5, -0.5, 4.0, 4.0, 3.0 };
+    stageScene.trusses = commands->controller()->scene().trusses;
+    stageScene.molletonSides = quint8(1u << int(preview3d::MolletonSide::Front));
+
+    Preview3DSceneFrame frame;
+    frame.viewport = QSize(192, 144);
+    frame.eye = QVector3D(2.0f, 1.0f, 1.3f);
+    frame.target = QVector3D(2.0f, 4.0f, 1.3f);
+    frame.up = QVector3D(0, 0, 1);
+    frame.fovY = qDegreesToRadians(60.0);
+    frame.roomX0 = -1; frame.roomX1 = 5;
+    frame.roomY0 = -1; frame.roomY1 = 5;
+    frame.zFloor = -0.5; frame.zTop = 4.0;
+    frame.stageX = 4.0; frame.stageY = 3.0;
+    frame.showGrid = false;
+    frame.haze = false;
+    frame.hazeDensity = 0.0;
+    frame.ambient = 0.85;
+    frame.hazeColor = QColor(0, 0, 0);
+    frame.resolutionScale = 1.0;
+    for (const preview3d::MolletonSurface &surface :
+         preview3d::detectMolletonSurfaces(stageScene))
+    {
+        Preview3DMolletonSurfaceSnapshot snap;
+        snap.side = surface.side;
+        snap.center = surface.center;
+        snap.normal = surface.normal;
+        snap.tangent = surface.tangent;
+        snap.width = surface.width;
+        snap.height = surface.height;
+        snap.topZ = surface.topZ;
+        snap.bottomZ = surface.bottomZ;
+        snap.enabled = preview3d::molletonSideEnabled(stageScene.molletonSides,
+                                                      int(surface.side));
+        frame.molletonSurfaces << snap;
+    }
+    QCOMPARE(frame.molletonSurfaces.size(), 4);
+
+    Preview3DSceneFrame offFrame = frame;
+    for (Preview3DMolletonSurfaceSnapshot &wall : offFrame.molletonSurfaces)
+        wall.enabled = false;
+    QImage offImage, onImage;
+    QVERIFY2(backend.renderFrame(offFrame, offImage, &error), qPrintable(error));
+    QVERIFY2(backend.renderFrame(frame, onImage, &error), qPrintable(error));
+    auto centerBrightness = [](const QImage &img) {
+        double sum = 0.0;
+        int count = 0;
+        for (int y = img.height() / 4; y < img.height() * 3 / 4; ++y)
+            for (int x = img.width() / 4; x < img.width() * 3 / 4; ++x)
+            {
+                const QColor c = img.pixelColor(x, y);
+                sum += c.red() + c.green() + c.blue();
+                ++count;
+            }
+        return count > 0 ? sum / double(count) : 0.0;
+    };
+    const double offBrightness = centerBrightness(offImage);
+    const double onBrightness = centerBrightness(onImage);
+    QVERIFY2(onBrightness > offBrightness + 6.0,
+             qPrintable(QString("off=%1 on=%2").arg(offBrightness).arg(onBrightness)));
+
+    if (Preview3DRenderBackendFactory::gpuBackendAvailable())
+    {
+        GpuPreview3DRenderBackend gl;
+        QString glError;
+        if (gl.initialize(&glError))
+        {
+            QImage glOff, glOn;
+            QVERIFY2(gl.renderFrame(offFrame, glOff, &glError), qPrintable(glError));
+            QVERIFY2(gl.renderFrame(frame, glOn, &glError), qPrintable(glError));
+            QVERIFY2(centerBrightness(glOn) > centerBrightness(glOff) + 4.0,
+                     qPrintable(QString("gl off=%1 on=%2")
+                                .arg(centerBrightness(glOff))
+                                .arg(centerBrightness(glOn))));
+            gl.shutdown();
+        }
+    }
+    backend.shutdown();
 }
 
 QTEST_MAIN(Preview3D_Test)

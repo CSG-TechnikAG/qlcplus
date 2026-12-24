@@ -10,6 +10,7 @@
 #include "preview3dcore_test.h"
 #include "scene/coordinatesystem.h"
 #include "scene/trussgeometry.h"
+#include "scene/molleton.h"
 #include "protocol/snapshotcodec.h"
 #include "persistence/preview3dschema.h"
 #include <QXmlStreamWriter>
@@ -156,6 +157,7 @@ void Preview3DCore_Test::sceneSnapshotRoundTrip()
     scene.gridVisible = false;
     scene.beamPreview = true;
     scene.livePreview = true;
+    scene.molletonSides = 5;
 
     TrussPiece t;
     t.id = 7;
@@ -203,6 +205,7 @@ void Preview3DCore_Test::sceneSnapshotRoundTrip()
     QCOMPARE(decoded.gridVisible, false);
     QCOMPARE(decoded.beamPreview, true);
     QCOMPARE(decoded.livePreview, true);
+    QCOMPARE(decoded.molletonSides, quint8(5));
     QCOMPARE(decoded.trusses.size(), 1);
     QCOMPARE(decoded.trusses.at(0).id, 7);
     QCOMPARE(decoded.trusses.at(0).type, TrussType::Tee);
@@ -319,6 +322,7 @@ void Preview3DCore_Test::preview3dSchemaV2Extensions()
     Preview3DSchema::writeSchemaVersion(&writer);
     Preview3DSchema::writeLighting(&writer, lighting);
     Preview3DSchema::writeEnvironment(&writer, env);
+    Preview3DSchema::writeMolleton(&writer, 5);
     writer.writeStartElement("FutureUnknown");
     writer.writeAttribute("Value", "1");
     writer.writeEndElement();
@@ -331,6 +335,7 @@ void Preview3DCore_Test::preview3dSchemaV2Extensions()
     QCOMPARE(Preview3DSchema::readSchemaVersion(reader.attributes()), 2);
     LightingSettings outLighting;
     EnvironmentDesc outEnv;
+    quint8 outMolletonSides = 0;
     bool sawUnknown = false;
     while (reader.readNextStartElement())
     {
@@ -338,6 +343,8 @@ void Preview3DCore_Test::preview3dSchemaV2Extensions()
             QVERIFY(Preview3DSchema::readLighting(reader, outLighting));
         else if (reader.name() == KXMLQLCPreview3DEnvironment)
             QVERIFY(Preview3DSchema::readEnvironment(reader, outEnv));
+        else if (reader.name() == KXMLQLCPreview3DMolleton)
+            QVERIFY(Preview3DSchema::readMolleton(reader, outMolletonSides));
         else
         {
             sawUnknown = true;
@@ -356,6 +363,75 @@ void Preview3DCore_Test::preview3dSchemaV2Extensions()
     QCOMPARE(outEnv.dimensions, env.dimensions);
     QCOMPARE(outEnv.offset, env.offset);
     QCOMPARE(outEnv.yaw, env.yaw);
+    QCOMPARE(outMolletonSides, quint8(5));
+    QCOMPARE(molletonSidesFromString("front,left"), quint8(5));
+    QCOMPARE(molletonSidesToString(5), QString("front,left"));
+    QVERIFY(!Preview3DSchema::isDefaultMolleton(5));
+    QVERIFY(Preview3DSchema::isDefaultMolleton(0));
+}
+
+void Preview3DCore_Test::molletonSurfacesFromTruss()
+{
+    Preview3DScene scene;
+    scene.room = RoomBounds{ -1, 5, -1, 5, -0.5, 4.0, 4.0, 3.0 };
+    auto addTruss = [&](const QVector3D &pos, double length, double yaw) {
+        TrussPiece t;
+        t.id = scene.trusses.size() + 1;
+        t.type = TrussType::Box;
+        t.profile = TrussType::Box;
+        t.length = length;
+        t.width = 0.3;
+        t.height = 0.3;
+        t.pos = pos;
+        t.rot = QQuaternion::fromAxisAndAngle(QVector3D(0, 0, 1), float(yaw));
+        scene.trusses << t;
+    };
+    addTruss(QVector3D(2.0f, 0.0f, 2.6f), 4.0, 0.0);
+    addTruss(QVector3D(2.0f, 4.0f, 2.6f), 4.0, 0.0);
+    addTruss(QVector3D(0.0f, 2.0f, 2.6f), 4.0, 90.0);
+    addTruss(QVector3D(4.0f, 2.0f, 2.6f), 4.0, 90.0);
+
+    const QList<MolletonSurface> surfaces = detectMolletonSurfaces(scene);
+    QCOMPARE(surfaces.size(), 4);
+    for (const MolletonSurface &s : surfaces)
+    {
+        QVERIFY(s.valid);
+        QVERIFY(qAbs(s.topZ - 2.6) < 1e-4);
+        QVERIFY(qAbs(s.bottomZ + 0.08) < 1e-4);
+        QVERIFY(s.bottomZ < 0.0 && s.bottomZ > scene.room.minZ);
+        QVERIFY(qAbs(s.height - (s.topZ - s.bottomZ)) < 1e-4);
+    }
+    const MolletonSurface front = surfaces.at(0);
+    QCOMPARE(front.side, MolletonSide::Front);
+    QVERIFY(qAbs(front.center.y() - 4.0) < 1e-4);
+    QVERIFY(qAbs(front.center.x() - 2.0) < 1e-4);
+    QVERIFY(qAbs(front.width - 4.0) < 1e-4);
+    const MolletonSurface left = surfaces.at(2);
+    QCOMPARE(left.side, MolletonSide::Left);
+    QVERIFY(qAbs(left.center.x()) < 1e-4);
+    QVERIFY(qAbs(left.width - 4.0) < 1e-4);
+
+    int side = -1;
+    double t = 0.0;
+    QVERIFY(molletonSurfaceHit(surfaces, QVector3D(2.0f, 6.0f, 1.2f),
+                               QVector3D(0, -1, 0), side, t));
+    QCOMPARE(side, int(MolletonSide::Front));
+    QVERIFY(qAbs(t - 2.0) < 1e-4);
+    QVERIFY(!molletonSurfaceHit(surfaces, QVector3D(2.0f, 6.0f, 3.5f),
+                                QVector3D(0, -1, 0), side, t));
+
+    scene.molletonSides = molletonSideBit(int(MolletonSide::Front)) |
+            molletonSideBit(int(MolletonSide::Right));
+    QVERIFY(molletonSideEnabled(scene.molletonSides, int(MolletonSide::Front)));
+    QVERIFY(!molletonSideEnabled(scene.molletonSides, int(MolletonSide::Back)));
+    QVERIFY(molletonSideEnabled(scene.molletonSides, int(MolletonSide::Right)));
+
+    // Collapsed structures do not expose molleton walls.
+    Preview3DScene line;
+    TrussPiece only;
+    only.length = 3.0;
+    line.trusses << only;
+    QVERIFY(detectMolletonSurfaces(line).isEmpty());
 }
 
 QTEST_MAIN(Preview3DCore_Test)

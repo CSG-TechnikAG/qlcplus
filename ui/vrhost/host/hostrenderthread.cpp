@@ -877,6 +877,18 @@ void HostRenderThread::runOpenXr()
                     else
                         clickable = true;
                 }
+                if (interaction.tool() == VrTool::Molleton)
+                {
+                    int side = -1;
+                    double wallT = 0.0;
+                    if (translator.raycastMolleton(origin, dir, side, wallT) &&
+                        wallT < bestT)
+                    {
+                        bestT = wallT;
+                        hit = true;
+                        clickable = true;
+                    }
+                }
                 rayInfo[hand].hasEnd = true;
                 rayInfo[hand].end = origin + dir * float(bestT);
                 rayInfo[hand].hit = hit;
@@ -935,7 +947,7 @@ void HostRenderThread::runOpenXr()
                 case VrUiCommandType::ToolSelected:
                 {
                     VrTool tool = VrTool(qBound(int(VrTool::Select), cmd.intValue,
-                                                int(VrTool::AlignEnvironment)));
+                                                int(VrTool::Molleton)));
                     if (tool == VrTool::PlaceFixture)
                     {
                         const int idx = hostUi.radialPanel().widget("fixture_list") != nullptr
@@ -1430,6 +1442,19 @@ void HostRenderThread::runOpenXr()
                 overlay.selectionCenter = selCenter;
                 overlay.selectionHalfExtents = selHalf;
                 overlay.selectionOrientation = selOrientation;
+                overlay.molletons.clear();
+                for (const Preview3DMolletonSurfaceSnapshot &surface : frame.molletonSurfaces)
+                {
+                    VrOverlayMolleton wall;
+                    wall.center = surface.center;
+                    wall.tangent = surface.tangent;
+                    wall.normal = surface.normal;
+                    wall.width = surface.width;
+                    wall.height = surface.height;
+                    wall.enabled = surface.enabled;
+                    wall.hovered = (preview.hoverMolleton == int(surface.side));
+                    overlay.molletons << wall;
+                }
                 overlay.modeBadge = hostUi.modeBadge();
                 overlay.notice = preview.notice;
                 overlay.noticeError = preview.noticeIsError;

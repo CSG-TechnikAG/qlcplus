@@ -55,6 +55,8 @@ public:
                             QVector3D &worldHit) const;
     bool raycastScene(const QVector3D &origin, const QVector3D &direction,
                       CollisionHit &hit, double maxDistance) const;
+    bool raycastMolleton(const QVector3D &origin, const QVector3D &direction,
+                         int &side, double &t) const;
 
     Preview3DSceneFrame buildFrame(const QVector3D &eye, const QVector3D &target,
                                    const QVector3D &up, double fovY,

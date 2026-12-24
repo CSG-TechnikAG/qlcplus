@@ -3,6 +3,7 @@ set(module_name "qlcpluspreview3dcore")
 add_library(${module_name} STATIC
     scene/coordinatesystem.cpp scene/coordinatesystem.h
     scene/trussgeometry.cpp scene/trussgeometry.h
+    scene/molleton.cpp scene/molleton.h
     scene/preview3dscene.h
     lighting/fixturedescriptor.h
     lighting/fixturelightsolver.cpp lighting/fixturelightsolver.h

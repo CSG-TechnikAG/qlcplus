@@ -10,6 +10,7 @@
 #include <QtMath>
 
 #include "preview3deditadapter.h"
+#include "scene/molleton.h"
 #include "doc.h"
 #include "fixturescene.h"
 #include "trussscene.h"
@@ -202,11 +203,13 @@ void Preview3DCommands::updateOperateMode()
 }
 
 void Preview3DCommands::loadSceneExtensions(const LightingSettings &lighting,
-                                             const EnvironmentDesc &environment)
+                                             const EnvironmentDesc &environment,
+                                             quint8 molletonSides)
 {
     Preview3DScene scene = m_controller.scene();
     scene.lighting = lighting;
     scene.environment = environment;
+    scene.molletonSides = quint8(molletonSides & kMolletonAllSides);
     scene.assetHashes.clear();
     if (environment.mode == EnvironmentMode::Imported &&
         !environment.sourceHash.isEmpty())
@@ -706,6 +709,18 @@ bool Preview3DCommands::setEnvironment(const EnvironmentDesc &environment)
     EditCommand cmd;
     cmd.type = CommandType::SetEnvironment;
     cmd.params["environment"] = CommandCodec::environmentToVariant(environment);
+    const bool ok = applyResult(m_controller.apply(cmd));
+    if (ok)
+        emit environmentOrLightingChanged();
+    return ok;
+}
+
+bool Preview3DCommands::setMolleton(int side, bool enabled)
+{
+    EditCommand cmd;
+    cmd.type = CommandType::SetMolleton;
+    cmd.params["side"] = side;
+    cmd.params["enabled"] = enabled;
     const bool ok = applyResult(m_controller.apply(cmd));
     if (ok)
         emit environmentOrLightingChanged();

@@ -13,6 +13,7 @@
 #include "vrinteraction.h"
 #include "commands/editcontroller.h"
 #include "scene/trussgeometry.h"
+#include "scene/molleton.h"
 
 namespace preview3d
 {
@@ -220,6 +221,7 @@ void VrInteraction::reset()
     m_descriptors.clear();
     m_selected = VrSelection();
     m_hover = VrSelection();
+    m_hoverMolleton = -1;
     m_drag = VrDragKind::None;
     m_ghost = VrGhostPreview();
     m_ghostForDrag = false;
@@ -249,6 +251,7 @@ void VrInteraction::setScene(const Preview3DScene &scene,
 {
     m_scene = scene;
     m_descriptors = descriptors;
+    m_hoverMolleton = -1;
     if (m_envPreviewActive && !m_envDragging)
     {
         const EnvironmentDesc &cur = scene.environment;
@@ -296,6 +299,7 @@ void VrInteraction::setOperateMode(bool on)
         m_tool = VrTool::Select;
         m_ghost = VrGhostPreview();
         m_hasLinkSource = false;
+        m_hoverMolleton = -1;
         setNotice(QStringLiteral("Operate mode - editing is disabled; switch to Design to edit."),
                   false);
     }
@@ -314,12 +318,20 @@ void VrInteraction::setTool(VrTool tool)
     m_tool = tool;
     m_ghost = VrGhostPreview();
     m_hasLinkSource = false;
+    m_hoverMolleton = -1;
     if (tool == VrTool::CreateTruss)
         setNotice(tr("Create truss: trigger on the floor/stage or a free port and drag to set the length."), false);
     else if (tool == VrTool::Link)
         setNotice(tr("Link trusses: pick a free port on truss A, then a free port on truss B."), false);
     else if (tool == VrTool::PlaceFixture)
         setNotice(tr("Place fixture: point at a surface and pull the trigger."), false);
+    else if (tool == VrTool::Molleton)
+    {
+        if (detectMolletonSurfaces(m_scene).isEmpty())
+            setNotice(tr("Molleton: no stage surface detected from the truss structure."), true);
+        else
+            setNotice(tr("Molleton: trigger a highlighted wall to show or hide its curtain."), false);
+    }
     else if (tool == VrTool::AlignEnvironment)
     {
         cancelEnvironmentAlignment();
@@ -703,6 +715,17 @@ bool VrInteraction::pickGizmo(const QVector3D &origin, const QVector3D &directio
         return false;
     kind = gizmoHit(m_selected, selectionCenter(m_selected), origin, direction);
     return kind != VrDragKind::None;
+}
+
+int VrInteraction::pickMolleton(const QVector3D &origin,
+                                const QVector3D &direction) const
+{
+    const QList<MolletonSurface> surfaces = detectMolletonSurfaces(m_scene);
+    int side = -1;
+    double t = 0.0;
+    if (!molletonSurfaceHit(surfaces, origin, direction, side, t))
+        return -1;
+    return side;
 }
 
 bool VrInteraction::raySurfaceHit(const QVector3D &origin, const QVector3D &direction,
@@ -1287,6 +1310,7 @@ void VrInteraction::processInput(const VrInputFrame &frame)
             cancelEnvironmentDrag(tr("Tracking lost - environment alignment cancelled."));
         cancelCreateDraw();
         m_hover = VrSelection();
+        m_hoverMolleton = -1;
         setNotice(tr("Tracking lost - interaction paused."), true);
         return;
     }
@@ -1299,6 +1323,7 @@ void VrInteraction::processInput(const VrInputFrame &frame)
         cancelCreateDraw();
         setNotice(tr("Operate mode - editing is disabled; switch to Design to edit."), false);
         m_hover = VrSelection();
+        m_hoverMolleton = -1;
         if (!frame.uiRayConsumed && frame.dominant.valid && frame.dominant.triggerPressed)
             pick(frame.dominant.aimOrigin, frame.dominant.aimDirection, m_hover, false);
         return;
@@ -1311,6 +1336,7 @@ void VrInteraction::processInput(const VrInputFrame &frame)
             cancelEnvironmentDrag();
         cancelCreateDraw();
         m_hover = VrSelection();
+        m_hoverMolleton = -1;
         return;
     }
     const VrControllerFrame &ctrl = frame.dominant;
@@ -1363,6 +1389,30 @@ void VrInteraction::processInput(const VrInputFrame &frame)
         return;
     }
     // Selection and tools.
+    if (m_tool == VrTool::Molleton)
+    {
+        m_hover = VrSelection();
+        if (!ctrl.valid)
+        {
+            m_hoverMolleton = -1;
+            return;
+        }
+        m_hoverMolleton = pickMolleton(ctrl.aimOrigin, ctrl.aimDirection);
+        if (ctrl.cancelPressed)
+        {
+            m_hoverMolleton = -1;
+            setTool(VrTool::Select);
+            return;
+        }
+        if (ctrl.triggerPressed && m_hoverMolleton >= 0 && m_pending.isEmpty())
+        {
+            const bool enabled = molletonSideEnabled(m_scene.molletonSides,
+                                                     m_hoverMolleton);
+            requestSetMolleton(m_hoverMolleton, !enabled);
+        }
+        return;
+    }
+    m_hoverMolleton = -1;
     if (m_tool == VrTool::Select)
     {
         const bool primaryValid = ctrl.valid;
@@ -1872,6 +1922,21 @@ bool VrInteraction::requestSetEnvironment(const EnvironmentDesc &environment)
     return true;
 }
 
+bool VrInteraction::requestSetMolleton(int side, bool enabled)
+{
+    if (m_operateMode || side < 0 || side >= kMolletonSideCount)
+        return false;
+    bool exists = false;
+    for (const MolletonSurface &surface : detectMolletonSurfaces(m_scene))
+        if (int(surface.side) == side)
+            exists = true;
+    if (!exists)
+        return false;
+    sendRequest(QStringLiteral("SetMolleton"),
+                QVariantMap{{"side", side}, {"enabled", enabled}});
+    return true;
+}
+
 void VrInteraction::updateEnvironmentDrag(const VrInputFrame &frame)
 {
     const VrControllerFrame &ctrl = frame.dominant;
@@ -2072,6 +2137,7 @@ VrInteractionPreview VrInteraction::preview() const
     p.ghost = m_ghost;
     p.hasEnvironmentPreview = m_envPreviewActive;
     p.environmentPreview = m_envPreview;
+    p.hoverMolleton = (m_tool == VrTool::Molleton) ? m_hoverMolleton : -1;
     return p;
 }
 

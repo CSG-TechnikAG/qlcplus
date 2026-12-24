@@ -252,6 +252,66 @@ void addBox(QVector<GLVertex> &out, const QVector3D &center, const QQuaternion &
     }
 }
 
+void appendMolletonCurtainGL(QVector<GLVertex> &out,
+                             const Preview3DMolletonSurfaceSnapshot &surface)
+{
+    if (!surface.enabled || surface.width < 0.05 || surface.height < 0.05)
+        return;
+    const QVector3D tangent = surface.tangent.normalized();
+    QVector3D normal = surface.normal.normalized();
+    if (normal.lengthSquared() < 1e-6f)
+        normal = QVector3D::crossProduct(QVector3D(0, 0, 1), tangent).normalized();
+    const QVector3D base(surface.center.x(), surface.center.y(), 0.0f);
+    const float width = float(surface.width);
+    const float bottomZ = float(surface.bottomZ);
+    const float topZ = float(surface.topZ);
+    const int cols = qBound(12, int(qRound(double(width) / 0.16)), 56);
+    const int rows = qBound(4, int(qRound(surface.height / 0.45)), 10);
+    const double folds = qMax(3.0, double(width) / 0.34);
+    const double phase = double(int(surface.side)) * 1.7 + 0.4;
+    const float amplitude = 0.034f;
+    auto pointAt = [&](double u, double v) {
+        const double k = 2.0 * M_PI * folds * (u - 0.5) + phase;
+        const float envelope = float(0.55 + 0.45 * (1.0 - v));
+        const double wave = 0.68 * qSin(k) + 0.22 * qSin(2.0 * k + 0.7) +
+                0.10 * qSin(3.0 * k + 1.6);
+        const double sway = 0.12 * qSin(2.0 * M_PI * (u - 0.5) + 0.8 +
+                                         1.5 * (1.0 - v));
+        const float depth = amplitude * envelope * float(wave + sway);
+        const float hem = float(0.010 * qSin(k * 0.5 + phase * 0.7) +
+                                0.005 * qSin(k * 1.3 + 2.0));
+        const float bottom = bottomZ + hem;
+        QVector3D pos = base + tangent * float((u - 0.5) * double(width)) +
+                normal * depth;
+        pos.setZ(bottom + (topZ - bottom) * float(v));
+        return pos;
+    };
+    const QColor cloth(42, 44, 50);
+    for (int j = 0; j < rows; ++j)
+    {
+        const double v0 = double(j) / double(rows);
+        const double v1 = double(j + 1) / double(rows);
+        for (int i = 0; i < cols; ++i)
+        {
+            const double u0 = double(i) / double(cols);
+            const double u1 = double(i + 1) / double(cols);
+            const QVector3D p00 = pointAt(u0, v0);
+            const QVector3D p10 = pointAt(u1, v0);
+            const QVector3D p11 = pointAt(u1, v1);
+            const QVector3D p01 = pointAt(u0, v1);
+            QVector3D n = QVector3D::crossProduct(p10 - p00, p11 - p00);
+            if (n.lengthSquared() < 1e-10f)
+                n = normal;
+            else
+                n.normalize();
+            addTriangle(out, p00, p10, p11, n, cloth);
+            addTriangle(out, p00, p11, p01, n, cloth);
+            addTriangle(out, p00, p11, p10, -n, cloth);
+            addTriangle(out, p00, p01, p11, -n, cloth);
+        }
+    }
+}
+
 void addCone(QVector<GLVertex> &out, const Preview3DBeamSnapshot &beam)
 {
     if (beam.alpha <= 0 || beam.length <= 0.01)
@@ -1069,6 +1129,8 @@ bool Preview3DOpenGLRenderer::prepareGeometry(const Preview3DSceneFrame &frame, 
         addCylinder(vertices, connector.pos, rot, connector.radius,
                     connector.length, connector.color);
     }
+    for (const Preview3DMolletonSurfaceSnapshot &surface : frame.molletonSurfaces)
+        appendMolletonCurtainGL(vertices, surface);
 
     if (envActive)
     {
@@ -1156,6 +1218,25 @@ bool Preview3DOpenGLRenderer::prepareGeometry(const Preview3DSceneFrame &frame, 
         staticSig = hashDouble(staticSig, connector.radius);
         staticSig = hashDouble(staticSig, connector.length);
         staticSig = hashColor(staticSig, connector.color);
+    }
+    staticSig = hashValue(staticSig, quint64(frame.molletonSurfaces.size()));
+    for (const Preview3DMolletonSurfaceSnapshot &surface : frame.molletonSurfaces)
+    {
+        staticSig = hashValue(staticSig, quint64(int(surface.side)));
+        staticSig = hashDouble(staticSig, surface.center.x());
+        staticSig = hashDouble(staticSig, surface.center.y());
+        staticSig = hashDouble(staticSig, surface.center.z());
+        staticSig = hashDouble(staticSig, surface.normal.x());
+        staticSig = hashDouble(staticSig, surface.normal.y());
+        staticSig = hashDouble(staticSig, surface.normal.z());
+        staticSig = hashDouble(staticSig, surface.tangent.x());
+        staticSig = hashDouble(staticSig, surface.tangent.y());
+        staticSig = hashDouble(staticSig, surface.tangent.z());
+        staticSig = hashDouble(staticSig, surface.width);
+        staticSig = hashDouble(staticSig, surface.height);
+        staticSig = hashDouble(staticSig, surface.topZ);
+        staticSig = hashDouble(staticSig, surface.bottomZ);
+        staticSig = hashValue(staticSig, surface.enabled ? 1 : 0);
     }
 
     QVector<GLVertex> fixtureVertices;

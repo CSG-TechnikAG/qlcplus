@@ -26,7 +26,8 @@ enum class CollisionObjectType : quint8
     Environment,
     Truss,
     Fixture,
-    Other
+    Other,
+    Molleton
 };
 
 struct CollisionObjectKey

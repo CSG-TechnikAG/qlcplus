@@ -101,15 +101,18 @@ float ambientOcclusion(vec3 pos, vec3 normal, vec2 fragCoord)
 
 vec3 shade(vec3 pos, vec3 normal, vec3 albedo, vec3 viewDir, vec2 fragCoord,
            float metallic, float roughness, bool legacySpecular, float envOpacity,
-           bool lightOnlyWall)
+           bool lightOnlyWall, bool doubleSided)
 {
+    vec3 N = normalize(normal);
+    if (doubleSided && dot(N, viewDir) < 0.0)
+        N = -N;
     vec3 result = vec3(0.0);
     float ambientLevel = ambient.x;
     if (!lightOnlyWall)
     {
-        float ao = ambientOcclusion(pos, normal, fragCoord);
+        float ao = ambientOcclusion(pos, N, fragCoord);
         vec3 hemi = mix(vec3(0.12, 0.13, 0.15), vec3(0.35, 0.38, 0.42),
-                        normal.z * 0.5 + 0.5);
+                        N.z * 0.5 + 0.5);
         result += albedo * hemi * ambientLevel * ao * envOpacity;
     }
 
@@ -122,7 +125,7 @@ vec3 shade(vec3 pos, vec3 normal, vec3 albedo, vec3 viewDir, vec2 fragCoord,
         if (dist < 1e-4)
             continue;
         vec3 L = toLight / dist;
-        float ndl = max(dot(normal, L), 0.0);
+        float ndl = max(dot(N, L), 0.0);
         if (ndl <= 0.0)
             continue;
 
@@ -140,20 +143,20 @@ vec3 shade(vec3 pos, vec3 normal, vec3 albedo, vec3 viewDir, vec2 fragCoord,
 
         float range = max(light.direction.w, 0.01);
         float atten = 1.0 / (1.0 + (dist * dist) / (range * range));
-        float shadow = shadowVisibility(pos, normal, light.origin.xyz, light.params.w);
+        float shadow = shadowVisibility(pos, N, light.origin.xyz, light.params.w);
         vec3 radiance = light.colorIntensity.rgb * light.colorIntensity.w;
         vec3 H = normalize(L + viewDir);
         float spec;
         vec3 diffAlbedo = albedo;
         if (legacySpecular)
         {
-            spec = pow(max(dot(normal, H), 0.0), 48.0) * 0.25;
+            spec = pow(max(dot(N, H), 0.0), 48.0) * 0.25;
         }
         else
         {
             float r = clamp(roughness, 0.04, 1.0);
             float shininess = mix(256.0, 8.0, r);
-            spec = pow(max(dot(normal, H), 0.0), shininess) * mix(0.04, 0.9, metallic);
+            spec = pow(max(dot(N, H), 0.0), shininess) * mix(0.04, 0.9, metallic);
             diffAlbedo = albedo * (1.0 - 0.65 * metallic);
         }
         result += (diffAlbedo * ndl + vec3(spec)) * radiance * cone * atten * shadow;
@@ -162,12 +165,12 @@ vec3 shade(vec3 pos, vec3 normal, vec3 albedo, vec3 viewDir, vec2 fragCoord,
 #ifdef P3D_RAY_QUERY
     if (!lightOnlyWall && params.w > 0.5 && ambientLevel > 0.001)
     {
-        vec3 R = reflect(-viewDir, normal);
+        vec3 R = reflect(-viewDir, N);
         rayQueryEXT rq;
         rayQueryInitializeEXT(rq, sceneTlas, gl_RayFlagsOpaqueEXT, 0xFF,
-                              pos + normal * 0.015, 0.002, R, 12.0);
+                              pos + N * 0.015, 0.002, R, 12.0);
         while (rayQueryProceedEXT(rq)) {}
-        float fresnel = pow(1.0 - max(dot(normal, viewDir), 0.0), 5.0);
+        float fresnel = pow(1.0 - max(dot(N, viewDir), 0.0), 5.0);
         vec3 sky = mix(vec3(0.015, 0.02, 0.03), vec3(0.10, 0.13, 0.18), R.z * 0.5 + 0.5);
         if (rayQueryGetIntersectionTypeEXT(rq, true) == gl_RayQueryCommittedIntersectionNoneEXT)
             result += sky * (0.03 + 0.25 * fresnel) * (1.0 - albedo * 0.5) * ambientLevel * 2.0 * envOpacity;
@@ -196,16 +199,28 @@ void main()
 
     vec3 albedo = base.rgb;
     bool legacySpecular = (vMaterial.x < -0.5);
-    bool isEnvironment = (vEnvMask > 0.5);
-    bool lightOnlyWall = (vEnvMask > 1.5);
+    bool isMolleton = (vEnvMask > 2.5);
+    bool isEnvironment = (vEnvMask > 0.5 && vEnvMask < 2.5);
+    bool lightOnlyWall = (vEnvMask > 1.5 && vEnvMask < 2.5);
     float envOpacity = isEnvironment ? clamp(params.z, 0.0, 1.0) : 1.0;
     if (isEnvironment && envOpacity <= 0.001)
         discard;
     vec3 color = shade(vWorldPos, N, albedo, V, gl_FragCoord.xy,
                        vMaterial.y, vMaterial.z, legacySpecular, envOpacity,
-                       lightOnlyWall);
+                       lightOnlyWall, isMolleton);
     if (lightOnlyWall && max(color.r, max(color.g, color.b)) < 0.0005)
         discard;
+    if (isMolleton)
+    {
+        // Black stage molleton must still read as folded cloth at the low
+        // ambient levels used in show mode, with a soft velvet sheen.
+        vec3 clothN = dot(N, V) < 0.0 ? -N : N;
+        float fold = 0.5 + 0.5 * clamp(dot(clothN, normalize(vec3(0.35, 0.25, 0.9))),
+                                       -1.0, 1.0);
+        float sheen = pow(1.0 - clamp(dot(clothN, V), 0.0, 1.0), 3.0);
+        color += vec3(0.014, 0.015, 0.018) * (0.45 + 0.55 * fold) +
+                 vec3(0.010, 0.011, 0.013) * sheen;
+    }
     if (emissive)
         color = albedo * 1.5;
     float outAlpha = blended ? clamp(alpha * envOpacity, 0.0, 1.0)

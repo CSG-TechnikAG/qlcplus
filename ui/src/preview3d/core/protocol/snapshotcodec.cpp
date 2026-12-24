@@ -492,6 +492,7 @@ QByteArray SceneSnapshotCodec::encode(const Preview3DScene &scene)
 
     s << scene.lighting.ambientLevel;
     s << scene.gridVisible << scene.beamPreview << scene.livePreview;
+    s << quint8(scene.molletonSides & 0x0Fu);
 
     s << quint32(scene.trusses.size());
     for (const TrussPiece &t : scene.trusses)
@@ -600,6 +601,9 @@ bool SceneSnapshotCodec::decode(const QByteArray &data, Preview3DScene &scene,
         return false;
     out.lighting.ambientLevel = qBound(0.0, out.lighting.ambientLevel, 1.0);
     s >> out.gridVisible >> out.beamPreview >> out.livePreview;
+    quint8 molletonSides = 0;
+    s >> molletonSides;
+    out.molletonSides = quint8(molletonSides & 0x0Fu);
     if (s.status() != QDataStream::Ok)
         return fail(QStringLiteral("truncated scene flags"));
 

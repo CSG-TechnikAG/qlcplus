@@ -178,6 +178,14 @@ Post-M8 real-hardware fixes:
 - Preview 3D fixture panel: toggling Visible on a patched-but-unplaced fixture
   (e.g. Generic Smoke) now places it into the Fixture Monitor and 3D scene via
   PlaceFixture (undoable); toggling off hides it while keeping Monitor data.
+- Stage molleton support: vertical wall surfaces are detected from the visible
+  truss structure footprint/height and placed on the truss centrelines; a VR
+  Molleton tool outlines all toggleable walls while active and toggles each
+  wall individually (hover highlight, per-side enable state persisted/undoable
+  through SetMolleton). Enabled walls render as folded black molleton drapes
+  with pleats and an uneven hem that stops slightly below the stage floor
+  (never reaching the ground), catch fixture light, and occlude beams; rendered
+  in Vulkan, OpenGL and the software fallback.
 
 M8 release checklist status:
 - Default-off and rollback: VR settings default `enabled=false`; disabling VR stops the host; deleting the helper leaves normal QLC+ 4 and projects working.

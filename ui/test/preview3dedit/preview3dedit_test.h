@@ -19,6 +19,7 @@ private slots:
     void staleRevisionAndOutsideChanges();
     void gesturesAreOneUndoEntry();
     void randomCommandsUndoRedo();
+    void molletonCommandsUndoRedo();
 };
 
 #endif

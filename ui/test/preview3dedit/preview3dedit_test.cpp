@@ -562,4 +562,48 @@ void Preview3DEdit_Test::randomCommandsUndoRedo()
     QCOMPARE(comparableSnapshot(c.scene()), finalSnapshot);
 }
 
+void Preview3DEdit_Test::molletonCommandsUndoRedo()
+{
+    Preview3DEditController c;
+    const QByteArray original = comparableSnapshot(c.scene());
+    EditResult r = c.apply(makeCommand(CommandType::SetMolleton,
+        QVariantMap{{"side", 0}, {"enabled", true}}));
+    QVERIFY2(r.accepted, qPrintable(r.reason));
+    QCOMPARE(c.scene().molletonSides, quint8(1));
+    r = c.apply(makeCommand(CommandType::SetMolleton,
+        QVariantMap{{"side", 3}, {"enabled", true}}));
+    QVERIFY(r.accepted);
+    QCOMPARE(c.scene().molletonSides, quint8(9));
+    r = c.apply(makeCommand(CommandType::SetMolleton,
+        QVariantMap{{"side", 0}, {"enabled", false}}));
+    QVERIFY(r.accepted);
+    QCOMPARE(c.scene().molletonSides, quint8(8));
+    r = c.apply(makeCommand(CommandType::SetMolleton,
+        QVariantMap{{"side", 9}, {"enabled", true}}));
+    QVERIFY(!r.accepted);
+    r = c.apply(makeCommand(CommandType::SetMolleton,
+        QVariantMap{{"enabled", true}}));
+    QVERIFY(!r.accepted);
+
+    QVERIFY(c.undo().accepted);
+    QCOMPARE(c.scene().molletonSides, quint8(9));
+    QVERIFY(c.undo().accepted);
+    QCOMPARE(c.scene().molletonSides, quint8(1));
+    QVERIFY(c.undo().accepted);
+    QCOMPARE(c.scene().molletonSides, quint8(0));
+    QCOMPARE(comparableSnapshot(c.scene()), original);
+    QVERIFY(c.redo().accepted);
+    QCOMPARE(c.scene().molletonSides, quint8(1));
+    QVERIFY(c.redo().accepted);
+    QCOMPARE(c.scene().molletonSides, quint8(9));
+    QVERIFY(c.redo().accepted);
+    QCOMPARE(c.scene().molletonSides, quint8(8));
+
+    c.setOperateMode(true);
+    r = c.apply(makeCommand(CommandType::SetMolleton,
+        QVariantMap{{"side", 0}, {"enabled", true}}));
+    QCOMPARE(r.code, EditResult::OperateMode);
+    QVERIFY(!c.undo().accepted);
+}
+
 QTEST_MAIN(Preview3DEdit_Test)

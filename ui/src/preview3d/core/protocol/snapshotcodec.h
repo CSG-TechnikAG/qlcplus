@@ -19,7 +19,7 @@ namespace preview3d
 class SceneSnapshotCodec
 {
 public:
-    static const quint32 kFormatVersion = 2;
+    static const quint32 kFormatVersion = 3;
     static const int kMaxSnapshotBytes = 64 * 1024 * 1024;
     static const int kMaxLiveStateBytes = 4 * 1024 * 1024;
     static const int kMaxItems = 100000;

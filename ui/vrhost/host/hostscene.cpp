@@ -11,6 +11,7 @@
 #include "protocol/snapshotcodec.h"
 #include "lighting/fixturedescriptor.h"
 #include "scene/trussgeometry.h"
+#include "scene/molleton.h"
 
 namespace preview3d
 {
@@ -157,6 +158,43 @@ void HostSceneTranslator::rebuildCollisionWorld()
         if (it != m_descriptors.constEnd())
             m_collision.addFixture(it.value(), placement);
     }
+    for (const MolletonSurface &surface : detectMolletonSurfaces(m_scene))
+    {
+        if (!molletonSideEnabled(m_scene.molletonSides, int(surface.side)))
+            continue;
+        const QVector3D halfT = surface.tangent * float(surface.width * 0.5);
+        const QVector3D c0 = QVector3D(surface.center.x(), surface.center.y(),
+                                       float(surface.bottomZ)) - halfT;
+        const QVector3D c1 = QVector3D(surface.center.x(), surface.center.y(),
+                                       float(surface.bottomZ)) + halfT;
+        const QVector3D c2 = QVector3D(surface.center.x(), surface.center.y(),
+                                       float(surface.topZ)) + halfT;
+        const QVector3D c3 = QVector3D(surface.center.x(), surface.center.y(),
+                                       float(surface.topZ)) - halfT;
+        CollisionMesh mesh;
+        mesh.name = QStringLiteral("molleton:%1").arg(int(surface.side));
+        CollisionTriangle t1;
+        t1.a = c0; t1.b = c1; t1.c = c2;
+        t1.doubleSided = true;
+        t1.material = CollisionMaterial::Opaque;
+        CollisionTriangle t2;
+        t2.a = c0; t2.b = c2; t2.c = c3;
+        t2.doubleSided = true;
+        t2.material = CollisionMaterial::Opaque;
+        mesh.triangles << t1 << t2;
+        mesh.bounds = computeMeshBounds(mesh.triangles);
+        const QString key = QStringLiteral("molleton:%1:%2:%3:%4")
+                .arg(int(surface.side))
+                .arg(double(surface.width), 0, 'f', 3)
+                .arg(double(surface.height), 0, 'f', 3)
+                .arg(double(surface.center.x() + surface.center.y()), 0, 'f', 3);
+        if (!m_collision.hasPrototype(key))
+            m_collision.addPrototype(key, mesh);
+        m_collision.addInstance(CollisionObjectKey{
+                                    CollisionObjectType::Molleton,
+                                    int(surface.side), 0 },
+                                key, QQuaternion(), QVector3D());
+    }
     m_collisionValid = true;
 }
 
@@ -234,6 +272,13 @@ bool HostSceneTranslator::raycastScene(const QVector3D &origin,
     return hit.hit;
 }
 
+bool HostSceneTranslator::raycastMolleton(const QVector3D &origin,
+                                          const QVector3D &direction,
+                                          int &side, double &t) const
+{
+    return molletonSurfaceHit(detectMolletonSurfaces(m_scene), origin, direction, side, t);
+}
+
 Preview3DSceneFrame HostSceneTranslator::buildFrame(
         const QVector3D &eye, const QVector3D &target, const QVector3D &up,
         double fovY, const QSize &viewport, double devicePixelRatio,
@@ -279,6 +324,21 @@ Preview3DSceneFrame HostSceneTranslator::buildFrame(
                             !m_environmentAsset.isNull()) ? 1 : 0;
     frame.hazeColor = QColor(0, 0, 0);
     frame.resolutionScale = settings.renderScale;
+
+    for (const MolletonSurface &surface : detectMolletonSurfaces(m_scene))
+    {
+        Preview3DMolletonSurfaceSnapshot snap;
+        snap.side = surface.side;
+        snap.center = surface.center;
+        snap.normal = surface.normal;
+        snap.tangent = surface.tangent;
+        snap.width = surface.width;
+        snap.height = surface.height;
+        snap.topZ = surface.topZ;
+        snap.bottomZ = surface.bottomZ;
+        snap.enabled = molletonSideEnabled(m_scene.molletonSides, int(surface.side));
+        frame.molletonSurfaces << snap;
+    }
 
     m_stats = HostSceneStats();
     m_stats.triangles = 0;

@@ -46,6 +46,17 @@ struct VrOverlayController
     bool triggerDown = false;
 };
 
+struct VrOverlayMolleton
+{
+    QVector3D center;
+    QVector3D tangent;
+    QVector3D normal;
+    double width = 0.0;
+    double height = 0.0;
+    bool enabled = false;
+    bool hovered = false;
+};
+
 struct VrOverlayFrame
 {
     QVector3D eye;
@@ -67,6 +78,7 @@ struct VrOverlayFrame
     QVector3D selectionCenter;
     QVector3D selectionHalfExtents = QVector3D(0.25f, 0.25f, 0.25f);
     QQuaternion selectionOrientation;
+    QList<VrOverlayMolleton> molletons;
     QString modeBadge;
     QString notice;
     bool noticeError = false;

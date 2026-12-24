@@ -35,7 +35,8 @@ enum class CommandType : quint16
     PlaceFixture,
     RemoveFixture,
     SetEnvironment,
-    SetLighting
+    SetLighting,
+    SetMolleton
 };
 
 QString commandTypeName(CommandType type);

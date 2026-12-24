@@ -51,6 +51,7 @@ private slots:
     void vrUiEventsSyncSettingsAndDesignLivePreview();
     void vrModeEventSwitchesDocMode();
     void vrEditRequestAppliesOnceAndSchedulesSnapshot();
+    void stageMolletonPersistenceAndRender();
 };
 
 #endif

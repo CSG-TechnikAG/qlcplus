@@ -8,6 +8,7 @@
 #include "preview3dschema.h"
 #include "environment/assetstore.h"
 #include "environment/importedmodel.h"
+#include "scene/molleton.h"
 
 namespace preview3d
 {
@@ -77,6 +78,28 @@ bool Preview3DSchema::readLighting(QXmlStreamReader &reader, LightingSettings &l
         if (ok && qIsFinite(ambient))
             lighting.ambientLevel = qBound(0.0, ambient, 1.0);
     }
+    reader.skipCurrentElement();
+    return true;
+}
+
+void Preview3DSchema::writeMolleton(QXmlStreamWriter *writer, quint8 sides)
+{
+    if (writer == nullptr)
+        return;
+    writer->writeStartElement(KXMLQLCPreview3DMolleton);
+    writer->writeAttribute("Sides", molletonSidesToString(quint8(sides & kMolletonAllSides)));
+    writer->writeEndElement();
+}
+
+bool Preview3DSchema::readMolleton(QXmlStreamReader &reader, quint8 &sides)
+{
+    if (reader.name() != KXMLQLCPreview3DMolleton)
+    {
+        reader.skipCurrentElement();
+        return false;
+    }
+    const QXmlStreamAttributes a = reader.attributes();
+    sides = molletonSidesFromString(a.value("Sides").toString());
     reader.skipCurrentElement();
     return true;
 }

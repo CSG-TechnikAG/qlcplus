@@ -25,6 +25,7 @@ private slots:
     void environmentAlignmentCoarseDragAndTwoPoint();
     void overlayPaintsPanelsControllersAndGhost();
     void hostSceneZeroDmxStaysDarkAndBeamToggle();
+    void stageMolletonToolOverlayAndHostFrame();
 };
 
 #endif

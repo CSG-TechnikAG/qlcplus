@@ -300,6 +300,98 @@ void appendBeamFrustum(std::vector<P3DVertex> &out, const QVector3D &origin,
     }
 }
 
+QVector4D srgbToLinear(const QColor &c, float alpha = 1.0f);
+
+void appendMolletonCurtain(std::vector<P3DVertex> &out,
+                           const Preview3DMolletonSurfaceSnapshot &surface)
+{
+    if (!surface.enabled || surface.width < 0.05 || surface.height < 0.05)
+        return;
+    const QVector3D tangent = surface.tangent.normalized();
+    QVector3D normal = surface.normal.normalized();
+    if (normal.lengthSquared() < 1e-6f)
+        normal = QVector3D::crossProduct(QVector3D(0, 0, 1), tangent).normalized();
+    const QVector3D base(surface.center.x(), surface.center.y(), 0.0f);
+    const float width = float(surface.width);
+    const float bottomZ = float(surface.bottomZ);
+    const float topZ = float(surface.topZ);
+    const int cols = qBound(16, int(qRound(double(width) / 0.11)), 80);
+    const int rows = qBound(4, int(qRound(surface.height / 0.35)), 12);
+    const double folds = qMax(3.0, double(width) / 0.34);
+    const double phase = double(int(surface.side)) * 1.7 + 0.4;
+    const float amplitude = 0.034f;
+
+    auto pointAt = [&](double u, double v, QVector3D &pos) {
+        const double k = 2.0 * M_PI * folds * (u - 0.5) + phase;
+        const float envelope = float(0.55 + 0.45 * (1.0 - v));
+        const double wave = 0.68 * qSin(k) + 0.22 * qSin(2.0 * k + 0.7) +
+                0.10 * qSin(3.0 * k + 1.6);
+        const double sway = 0.12 * qSin(2.0 * M_PI * (u - 0.5) + 0.8 +
+                                         1.5 * (1.0 - v));
+        const float depth = amplitude * envelope * float(wave + sway);
+        const float hem = float(0.010 * qSin(k * 0.5 + phase * 0.7) +
+                                0.005 * qSin(k * 1.3 + 2.0));
+        const float bottom = bottomZ + hem;
+        const float z = bottom + (topZ - bottom) * float(v);
+        pos = base + tangent * float((u - 0.5) * double(width)) +
+                normal * depth;
+        pos.setZ(z);
+    };
+
+    const int stride = cols + 1;
+    std::vector<QVector3D> pts(size_t(stride * (rows + 1)));
+    std::vector<QVector3D> nrm(size_t(stride * (rows + 1)));
+    for (int j = 0; j <= rows; ++j)
+    {
+        const double v = double(j) / double(rows);
+        for (int i = 0; i <= cols; ++i)
+        {
+            const double u = double(i) / double(cols);
+            QVector3D p;
+            pointAt(u, v, p);
+            QVector3D pu0, pu1, pv0, pv1;
+            pointAt(u - 0.002, v, pu0);
+            pointAt(u + 0.002, v, pu1);
+            pointAt(u, v - 0.004, pv0);
+            pointAt(u, v + 0.004, pv1);
+            QVector3D du = (pu1 - pu0).normalized();
+            QVector3D dv = (pv1 - pv0).normalized();
+            QVector3D n = QVector3D::crossProduct(du, dv);
+            if (n.lengthSquared() < 1e-8f)
+                n = normal;
+            else
+                n.normalize();
+            const int index = j * stride + i;
+            pts[size_t(index)] = p;
+            nrm[size_t(index)] = n;
+        }
+    }
+
+    const QVector4D cloth = srgbToLinear(QColor(38, 40, 46));
+    for (int j = 0; j < rows; ++j)
+    {
+        for (int i = 0; i < cols; ++i)
+        {
+            const int a = j * stride + i;
+            const int b = a + 1;
+            const int c = b + stride;
+            const int d = a + stride;
+            appendVert(out, pts[size_t(a)], nrm[size_t(a)], cloth,
+                       QVector2D(), QVector4D(-1.0f, 0.0f, 0.0f, 0.0f), 3.0f);
+            appendVert(out, pts[size_t(b)], nrm[size_t(b)], cloth,
+                       QVector2D(), QVector4D(-1.0f, 0.0f, 0.0f, 0.0f), 3.0f);
+            appendVert(out, pts[size_t(c)], nrm[size_t(c)], cloth,
+                       QVector2D(), QVector4D(-1.0f, 0.0f, 0.0f, 0.0f), 3.0f);
+            appendVert(out, pts[size_t(a)], nrm[size_t(a)], cloth,
+                       QVector2D(), QVector4D(-1.0f, 0.0f, 0.0f, 0.0f), 3.0f);
+            appendVert(out, pts[size_t(c)], nrm[size_t(c)], cloth,
+                       QVector2D(), QVector4D(-1.0f, 0.0f, 0.0f, 0.0f), 3.0f);
+            appendVert(out, pts[size_t(d)], nrm[size_t(d)], cloth,
+                       QVector2D(), QVector4D(-1.0f, 0.0f, 0.0f, 0.0f), 3.0f);
+        }
+    }
+}
+
 quint64 hashCombine(quint64 h, quint64 v)
 {
     h ^= v + 0x9e3779b97f4a7c15ULL + (h << 6) + (h >> 2);
@@ -1851,7 +1943,7 @@ void Preview3DVulkanRenderer::Impl::updateTonemapDescriptor()
 namespace
 {
 
-QVector4D srgbToLinear(const QColor &c, float alpha = 1.0f)
+QVector4D srgbToLinear(const QColor &c, float alpha)
 {
     auto lin = [](float v) {
         v = qBound(0.0f, v, 1.0f);
@@ -2271,6 +2363,8 @@ void Preview3DVulkanRenderer::Impl::buildStaticGeometry(
         appendCylinder(out, (seg.a + seg.b) * 0.5f, rot, qMax(0.008, seg.radius),
                        len, color, 6);
     }
+    for (const Preview3DMolletonSurfaceSnapshot &surface : frame.molletonSurfaces)
+        appendMolletonCurtain(out, surface);
 
     builtEnvTriangles = 0;
     if (!envActive)
@@ -2811,6 +2905,25 @@ bool Preview3DVulkanRenderer::Impl::uploadGeometry(
         ssig = hashFloat(ssig, float(seg.radius));
         ssig = hashCombine(ssig, quint64(seg.color.rgba()));
         ssig = hashCombine(ssig, seg.chord ? 1 : 0);
+    }
+    ssig = hashCombine(ssig, quint64(frame.molletonSurfaces.size()));
+    for (const Preview3DMolletonSurfaceSnapshot &surface : frame.molletonSurfaces)
+    {
+        ssig = hashCombine(ssig, quint64(int(surface.side)));
+        ssig = hashFloat(ssig, surface.center.x());
+        ssig = hashFloat(ssig, surface.center.y());
+        ssig = hashFloat(ssig, surface.center.z());
+        ssig = hashFloat(ssig, surface.normal.x());
+        ssig = hashFloat(ssig, surface.normal.y());
+        ssig = hashFloat(ssig, surface.normal.z());
+        ssig = hashFloat(ssig, surface.tangent.x());
+        ssig = hashFloat(ssig, surface.tangent.y());
+        ssig = hashFloat(ssig, surface.tangent.z());
+        ssig = hashFloat(ssig, float(surface.width));
+        ssig = hashFloat(ssig, float(surface.height));
+        ssig = hashFloat(ssig, float(surface.topZ));
+        ssig = hashFloat(ssig, float(surface.bottomZ));
+        ssig = hashCombine(ssig, surface.enabled ? 1 : 0);
     }
 
     quint64 fsig = 0xfedcba9876543210ULL;

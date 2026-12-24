@@ -330,6 +330,44 @@ void paintVrOverlay(QImage &image, const VrOverlayFrame &frame)
         p.drawPolygon(target);
     }
 
+    // Molleton tool: outline every detected stage wall while the tool is active.
+    if (frame.preview.tool == VrTool::Molleton && !frame.molletons.isEmpty())
+    {
+        for (const VrOverlayMolleton &wall : frame.molletons)
+        {
+            const QVector3D tangent = wall.tangent.normalized();
+            const QVector3D center = wall.center;
+            const float halfW = float(wall.width * 0.5);
+            const float halfH = float(wall.height * 0.5);
+            const QVector3D corners[4] = {
+                center - tangent * halfW - QVector3D(0, 0, halfH),
+                center + tangent * halfW - QVector3D(0, 0, halfH),
+                center + tangent * halfW + QVector3D(0, 0, halfH),
+                center - tangent * halfW + QVector3D(0, 0, halfH)
+            };
+            QPolygonF poly;
+            for (int i = 0; i < 4; ++i)
+                poly << projectOrClamp(proj, corners[i]);
+            QColor color;
+            if (wall.enabled)
+                color = wall.hovered ? QColor(255, 224, 120, 255)
+                                     : QColor(255, 178, 64, 215);
+            else
+                color = wall.hovered ? QColor(170, 250, 255, 255)
+                                     : QColor(112, 200, 255, 175);
+            if (wall.hovered)
+            {
+                p.setPen(Qt::NoPen);
+                p.setBrush(QColor(color.red(), color.green(), color.blue(), 28));
+                p.drawPolygon(poly);
+            }
+            p.setPen(QPen(color, wall.hovered ? 3.0 : 2.0,
+                          wall.enabled ? Qt::SolidLine : Qt::DashLine));
+            p.setBrush(Qt::NoBrush);
+            p.drawPolygon(poly);
+        }
+    }
+
     // Selection outline.
     if (frame.hasSelectionBounds && frame.preview.selected.isValid())
     {

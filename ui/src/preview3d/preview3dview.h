@@ -196,9 +196,11 @@ private:
     /** Dashed wireframe of the room volume (12 edges), to show the height. */
     void rasterRoomBox(SoftwareRaster &r) const;
     void rasterStage(SoftwareRaster &r) const;
+    void rasterMolletons(SoftwareRaster &r) const;
     void rasterTrusses(SoftwareRaster &r) const;
     void rasterFixtures(SoftwareRaster &r) const;
     void rebuildOccluders() const;
+    QList<Preview3DMolletonSurfaceSnapshot> molletonSurfaceSnapshots() const;
     void rasterBox(SoftwareRaster &r, const QVector3D &center, const QQuaternion &rot,
                    const QVector3D &size, const QColor &fill, const QColor &edge) const;
     /** A capped cylinder whose axis is the rotated local +Y (beam direction). */

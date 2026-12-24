@@ -69,7 +69,8 @@ enum class VrTool
     CreateTruss,
     Link,
     PlaceFixture,
-    AlignEnvironment
+    AlignEnvironment,
+    Molleton
 };
 
 struct VrInteractionConfig
@@ -142,6 +143,7 @@ struct VrInteractionPreview
     VrGhostPreview ghost;
     bool hasEnvironmentPreview = false;
     EnvironmentDesc environmentPreview;
+    int hoverMolleton = -1;
 };
 
 class VrInteraction
@@ -214,6 +216,7 @@ public:
                             bool snapToGrid = true);
     bool requestLinkPorts(int aId, int aPort, int bId, int bPort);
     bool requestSetEnvironment(const EnvironmentDesc &environment);
+    bool requestSetMolleton(int side, bool enabled);
 
     void setEnvironmentRaycastCallback(
             std::function<bool(const QVector3D &, const QVector3D &,
@@ -243,6 +246,7 @@ private:
                      VrSelection &out, double &bestScore) const;
     bool pickGizmo(const QVector3D &origin, const QVector3D &direction,
                    VrDragKind &kind) const;
+    int pickMolleton(const QVector3D &origin, const QVector3D &direction) const;
     VrDragKind gizmoHit(const VrSelection &selection, const QVector3D &center,
                         const QVector3D &origin, const QVector3D &direction) const;
     quint64 sendRequest(const QString &commandType, const QVariantMap &params);
@@ -262,6 +266,7 @@ private:
     quint32 m_placeFixtureId = 0;
     VrSelection m_selected;
     VrSelection m_hover;
+    int m_hoverMolleton = -1;
     VrDragKind m_drag = VrDragKind::None;
     VrSelection m_dragSelection;
     QVector3D m_dragStartPos;

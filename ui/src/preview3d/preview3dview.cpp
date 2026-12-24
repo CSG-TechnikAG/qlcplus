@@ -30,6 +30,7 @@
 #include "trussscene.h"
 #include "fixturescene.h"
 #include "preview3dbeamutils.h"
+#include "scene/molleton.h"
 
 namespace
 {
@@ -450,6 +451,53 @@ bool Preview3DView::project(const QVector3D &world, QPointF &out) const
     return true;
 }
 
+QList<Preview3DMolletonSurfaceSnapshot> Preview3DView::molletonSurfaceSnapshots() const
+{
+    QList<Preview3DMolletonSurfaceSnapshot> out;
+    preview3d::Preview3DScene scene;
+    if (m_editCommands != NULL)
+        scene = m_editCommands->controller()->scene();
+    else if (m_scene != NULL)
+    {
+        for (const Truss &truss : m_scene->trusses())
+        {
+            preview3d::TrussPiece piece;
+            piece.id = truss.id;
+            piece.type = static_cast<preview3d::TrussType>(int(truss.type));
+            piece.profile = static_cast<preview3d::TrussType>(int(truss.profile));
+            piece.length = truss.length;
+            piece.width = truss.width;
+            piece.height = truss.height;
+            piece.bayLength = truss.bayLength;
+            piece.pos = truss.pos;
+            piece.rot = truss.rot;
+            piece.visible = truss.visible;
+            piece.color = truss.color;
+            scene.trusses << piece;
+        }
+    }
+    scene.room = preview3d::RoomBounds{
+        m_rx0, m_rx1, m_ry0, m_ry1, m_zFloor, m_zTop, m_stageX, m_stageY
+    };
+    for (const preview3d::MolletonSurface &surface :
+         preview3d::detectMolletonSurfaces(scene))
+    {
+        Preview3DMolletonSurfaceSnapshot snap;
+        snap.side = surface.side;
+        snap.center = surface.center;
+        snap.normal = surface.normal;
+        snap.tangent = surface.tangent;
+        snap.width = surface.width;
+        snap.height = surface.height;
+        snap.topZ = surface.topZ;
+        snap.bottomZ = surface.bottomZ;
+        snap.enabled = preview3d::molletonSideEnabled(scene.molletonSides,
+                                                      int(surface.side));
+        out << snap;
+    }
+    return out;
+}
+
 Preview3DSceneFrame Preview3DView::sceneFrame() const
 {
     Preview3DSceneFrame frame;
@@ -580,6 +628,8 @@ Preview3DSceneFrame Preview3DView::sceneFrame() const
             Q_UNUSED(b)
         }
     }
+
+    frame.molletonSurfaces = molletonSurfaceSnapshots();
 
     // Build light beams for the GPU pass. Beam lengths stop at the room, stage
     // and truss occluders; surface shadows are handled by the GPU shadow map.
@@ -1257,6 +1307,53 @@ void Preview3DView::rasterStage(SoftwareRaster &r) const
                    m_stageTopGrid, 1.0);
 }
 
+void Preview3DView::rasterMolletons(SoftwareRaster &r) const
+{
+    const QList<Preview3DMolletonSurfaceSnapshot> surfaces = molletonSurfaceSnapshots();
+    for (const Preview3DMolletonSurfaceSnapshot &surface : surfaces)
+    {
+        if (!surface.enabled || surface.width < 0.05 || surface.height < 0.05)
+            continue;
+        const QVector3D tangent = surface.tangent.normalized();
+        QVector3D normal = surface.normal.normalized();
+        if (normal.lengthSquared() < 1e-6f)
+            normal = QVector3D::crossProduct(QVector3D(0, 0, 1), tangent).normalized();
+        const int cols = qBound(8, int(qRound(surface.width / 0.32)), 28);
+        const double folds = qMax(3.0, surface.width / 0.34);
+        const double phase = double(int(surface.side)) * 1.7 + 0.4;
+        const QVector3D base(surface.center.x(), surface.center.y(), 0.0f);
+        auto pointAt = [&](double u, double v) {
+            const double k = 2.0 * M_PI * folds * (u - 0.5) + phase;
+            const float envelope = float(0.55 + 0.45 * (1.0 - v));
+            const double wave = 0.68 * qSin(k) + 0.22 * qSin(2.0 * k + 0.7) +
+                    0.10 * qSin(3.0 * k + 1.6);
+            const float depth = 0.034f * envelope * float(wave);
+            const float hem = float(0.010 * qSin(k * 0.5 + phase * 0.7));
+            const float bottom = float(surface.bottomZ) + hem;
+            QVector3D pos = base + tangent * float((u - 0.5) * surface.width) +
+                    normal * depth;
+            pos.setZ(bottom + (float(surface.topZ) - bottom) * float(v));
+            return pos;
+        };
+        for (int i = 0; i < cols; ++i)
+        {
+            const double u0 = double(i) / double(cols);
+            const double u1 = double(i + 1) / double(cols);
+            const double um = (u0 + u1) * 0.5;
+            const QVector3D a = pointAt(u0, 0.0);
+            const QVector3D b = pointAt(u1, 0.0);
+            const QVector3D c = pointAt(u1, 1.0);
+            const QVector3D d = pointAt(u0, 1.0);
+            const double k = 2.0 * M_PI * folds * (um - 0.5) + phase;
+            const double wave = 0.68 * qSin(k) + 0.22 * qSin(2.0 * k + 0.7);
+            const QColor cloth = shadedColor(
+                        QColor(42, 44, 50),
+                        (normal + tangent * float(wave * 0.45)).normalized(), 0.72, 0.55);
+            rasterPolygon(r, { a, b, c, d }, cloth, QColor(18, 20, 24), 0.5);
+        }
+    }
+}
+
 void Preview3DView::rasterTrusses(SoftwareRaster &r) const
 {
     if (m_scene == NULL)
@@ -1857,6 +1954,38 @@ void Preview3DView::rebuildOccluders() const
                 piece.visible = t.visible;
                 m_beamCollision.addTruss(piece);
             }
+        }
+        for (const Preview3DMolletonSurfaceSnapshot &surface : molletonSurfaceSnapshots())
+        {
+            if (!surface.enabled || surface.width < 0.05 || surface.height < 0.05)
+                continue;
+            const QVector3D halfT = surface.tangent.normalized() * float(surface.width * 0.5);
+            const QVector3D c0(surface.center.x(), surface.center.y(),
+                               float(surface.bottomZ));
+            const QVector3D c1(surface.center.x(), surface.center.y(),
+                               float(surface.topZ));
+            preview3d::CollisionMesh mesh;
+            mesh.name = QStringLiteral("molleton:%1").arg(int(surface.side));
+            preview3d::CollisionTriangle t1;
+            t1.a = c0 - halfT; t1.b = c0 + halfT; t1.c = c1 + halfT;
+            preview3d::CollisionTriangle t2;
+            t2.a = c0 - halfT; t2.b = c1 + halfT; t2.c = c1 - halfT;
+            mesh.triangles << t1 << t2;
+            mesh.bounds = preview3d::computeMeshBounds(mesh.triangles);
+            const QString key = QStringLiteral("molleton:%1:%2:%3:%4:%5:%6:%7")
+                    .arg(int(surface.side))
+                    .arg(double(surface.center.x()), 0, 'f', 3)
+                    .arg(double(surface.center.y()), 0, 'f', 3)
+                    .arg(double(surface.width), 0, 'f', 3)
+                    .arg(double(surface.bottomZ), 0, 'f', 3)
+                    .arg(double(surface.topZ), 0, 'f', 3)
+                    .arg(double(surface.height), 0, 'f', 3);
+            if (!m_beamCollision.hasPrototype(key))
+                m_beamCollision.addPrototype(key, mesh);
+            m_beamCollision.addInstance(preview3d::CollisionObjectKey{
+                                            preview3d::CollisionObjectType::Molleton,
+                                            int(surface.side), 0 },
+                                        key, QQuaternion(), QVector3D());
         }
     }
     else if (m_scene != NULL)
@@ -2751,6 +2880,7 @@ void Preview3DView::renderScene(QPainter &p)
         rasterFloor(m_raster);
         rasterRoomBox(m_raster);
         rasterStage(m_raster);
+        rasterMolletons(m_raster);
         rasterTrusses(m_raster);
         rasterFixtures(m_raster);
         p.drawImage(0, 0, m_raster.finish());

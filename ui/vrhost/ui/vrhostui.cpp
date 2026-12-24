@@ -7,6 +7,7 @@
 
 #include "vrhostui.h"
 #include "scene/trussgeometry.h"
+#include "scene/molleton.h"
 
 namespace preview3d
 {
@@ -275,6 +276,11 @@ void VrHostUi::update(const VrSettings &settings, bool operateMode, bool livePre
                        !operateMode && hasFixtures,
                        operateMode ? VrPanel::tr("Editing is disabled in Operate mode")
                                    : VrPanel::tr("No fixtures in project"));
+    const bool hasMolleton = !detectMolletonSurfaces(scene).isEmpty();
+    m_radial.addButton("tool_molleton", VrPanel::tr("Molleton walls"),
+                       !operateMode && hasMolleton,
+                       operateMode ? VrPanel::tr("Editing is disabled in Operate mode")
+                                   : VrPanel::tr("No truss stage surfaces detected"));
     m_radial.addButton("undo", VrPanel::tr("Undo"), !operateMode);
     m_radial.addButton("redo", VrPanel::tr("Redo"), !operateMode);
     m_radial.addButton("recenter", VrPanel::tr("Recenter VR"));
@@ -312,6 +318,11 @@ void VrHostUi::update(const VrSettings &settings, bool operateMode, bool livePre
     m_bottomBar.addIconButton("tool_fixture", VrPanel::tr("Fixture"), VrIconType::Fixture,
                               fixturesAvailable, currentTool == VrTool::PlaceFixture,
                               operateMode ? editReason : VrPanel::tr("No fixtures in project"));
+    m_bottomBar.addIconButton("tool_molleton", VrPanel::tr("Molleton"), VrIconType::Molleton,
+                              !operateMode && hasMolleton,
+                              currentTool == VrTool::Molleton,
+                              operateMode ? editReason
+                                          : VrPanel::tr("No truss stage surfaces detected"));
     if (scene.environment.mode == EnvironmentMode::Imported)
         m_bottomBar.addIconButton("tool_align", VrPanel::tr("Align"), VrIconType::Align,
                                   !operateMode, currentTool == VrTool::AlignEnvironment, editReason);
@@ -370,6 +381,11 @@ bool VrHostUi::processEvent(const VrUiEvent &event, VrUiCommand &command) const
     {
         command.type = VrUiCommandType::ToolSelected;
         command.intValue = int(VrTool::PlaceFixture);
+    }
+    else if (event.widgetId == "tool_molleton")
+    {
+        command.type = VrUiCommandType::ToolSelected;
+        command.intValue = int(VrTool::Molleton);
     }
     else if (event.widgetId == "tool_align")
     {
