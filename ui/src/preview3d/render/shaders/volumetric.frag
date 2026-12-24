@@ -113,7 +113,11 @@ void main()
             density *= wisp;
             float sigmaS = density * 0.92;
 
+            // Local smoke thickness drives both the extinction and how
+            // strongly the coloured in-scatter/beam core shows up.
+            float densityResponse = 1.0 - exp(-max(density, 0.0) * 1.7);
             vec3 directLight = vec3(0.0);
+            vec3 beamHighlight = vec3(0.0);
             vec3 multiLight = vec3(0.0);
             for (uint li = 0u; li < lightCount; ++li)
             {
@@ -141,14 +145,22 @@ void main()
                 float phase = mix(phaseHG(cosTheta, g),
                                   phaseHG(cosTheta, g * 0.22), 0.28);
                 vec3 radiance = light.colorIntensity.rgb * light.colorIntensity.w;
+                vec3 scattered = radiance * (atten * phase);
                 if (cone > 0.0)
-                    directLight += radiance * (cone * atten * phase);
+                {
+                    directLight += scattered * cone;
+                    // Explicit bright beam core/outline, strongest in thick
+                    // smoke and tinted/scaled by the fixture's output color.
+                    beamHighlight += scattered * pow(cone, 3.0) *
+                            (0.45 + 0.75 * densityResponse);
+                }
                 multiLight += radiance * atten *
-                        (0.15 + 0.85 * broadCone) * 0.040;
+                        (0.15 + 0.85 * broadCone) * 0.040 *
+                        (0.55 + 0.65 * densityResponse);
             }
 
             vec3 ambientScatter = vec3(0.16, 0.18, 0.22) * ambientLevel;
-            vec3 lightSum = directLight + multiLight;
+            vec3 lightSum = directLight + beamHighlight * 0.55 + multiLight;
             vec3 source = lightSum * sigmaS * 8.0 + ambientScatter * sigmaS * 0.80;
             inscatter += transmittance * source * dt;
             transmittance *= exp(-density * dt);

@@ -149,9 +149,10 @@ Post-M8 real-hardware fixes:
   puffs splat into a 3D density grid (haze baseline + wispy noise), ray-marched
   at 1/3 resolution with depth-aware transmittance, ambient scattering and
   per-light dual-lobe scattering (spot cones, distance attenuation, forward
-  Henyey-Greenstein + multiple-scattering halo) with representative lights
-  spread across fixtures, so beams form physically in smoke and tint/dim with
-  fixtures even when Show beams hides the geometric cones. Fog/haze particles
+  Henyey-Greenstein + density-dependent bright beam core and
+  multiple-scattering halo) with representative lights spread across fixtures,
+  so beams form physically in smoke and tint/dim with fixtures even when Show
+  beams hides the geometric cones. Fog/haze particles
   now diffuse further, live much longer and dissipate slowly, with a lingering
   room haze reservoir; density splats are separable and cached across eyes.
   Flat smoke billboards are replaced by the volume pass on Vulkan.
