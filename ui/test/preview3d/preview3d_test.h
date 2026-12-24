@@ -37,6 +37,7 @@ private slots:
     void vulkanClearFrame();
     void vulkanCrashGuardAndFallback();
     void vulkanSceneFrameAndTiers();
+    void vulkanFixtureLightDimmingAndColor();
     void vulkanEnvironmentTexturesAndBlending();
     void openglSimplifiedEnvironmentFrame();
     void softwareEnvironmentCuboidNoticeAndCollision();

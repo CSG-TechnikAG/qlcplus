@@ -780,8 +780,9 @@ void HostRenderThread::runOpenXr()
                 }
                 return t;
             };
-            wristTransform = panelTransformFor(hostUi.wristPanel(), panelDist,
-                                               0.52, -0.40, 0.22, 0.82);
+            wristTransform = panelTransformFor(hostUi.wristPanel(),
+                                               qMax(0.75, panelDist * 0.82),
+                                               0.78, 0.0, 0.06, 0.86);
             propertyTransform = panelTransformFor(hostUi.propertyPanel(), panelDist,
                                                   0.52, 0.40, 0.16, 0.82);
             radialTransform = panelTransformFor(hostUi.radialPanel(),

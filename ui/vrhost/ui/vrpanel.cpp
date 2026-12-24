@@ -47,19 +47,19 @@ QRectF sliderTrackRect(const QRectF &r)
 
 QRectF selectorPillRect(const QRectF &r)
 {
-    return QRectF(r.right() - 276, r.top() + 8, 276, r.height() - 16);
+    return QRectF(r.right() - 288, r.top() + 8, 288, r.height() - 16);
 }
 
 QRectF selectorLeftRect(const QRectF &r)
 {
     const QRectF pill = selectorPillRect(r);
-    return QRectF(pill.left(), pill.top(), 58, pill.height());
+    return QRectF(pill.left(), pill.top(), 54, pill.height());
 }
 
 QRectF selectorRightRect(const QRectF &r)
 {
     const QRectF pill = selectorPillRect(r);
-    return QRectF(pill.right() - 58, pill.top(), 58, pill.height());
+    return QRectF(pill.right() - 54, pill.top(), 54, pill.height());
 }
 }
 
@@ -80,6 +80,11 @@ void VrPanel::clear()
     m_widgets.clear();
     m_hover = -1;
     m_pressed = -1;
+    m_columnsActive = false;
+    m_columnCount = 1;
+    m_currentColumn = 0;
+    m_lastColumn = 0;
+    m_columnY.clear();
     if (m_horizontal)
     {
         m_width = 2 * m_horizontalPad;
@@ -105,6 +110,46 @@ void VrPanel::setHorizontalLayout(int cellWidth, int cellHeight, int pad, int ga
     m_horizontalGap = qMax(0, gap);
     if (m_horizontal)
         clear();
+}
+
+void VrPanel::setFontScale(double scale)
+{
+    m_fontScale = qBound(0.75, scale, 2.0);
+}
+
+void VrPanel::beginColumns(int count, int gap)
+{
+    if (m_horizontal)
+        return;
+    m_columnCount = qBound(1, count, 4);
+    m_columnGap = qMax(0, gap);
+    m_columnsActive = m_columnCount > 1;
+    m_currentColumn = 0;
+    m_lastColumn = 0;
+    m_columnY.clear();
+    for (int i = 0; i < m_columnCount; ++i)
+        m_columnY << m_cursorY;
+    m_height = m_cursorY + kMargin;
+}
+
+void VrPanel::setColumn(int column)
+{
+    if (m_columnsActive)
+        m_currentColumn = qBound(0, column, m_columnCount - 1);
+}
+
+void VrPanel::endColumns()
+{
+    if (!m_columnsActive)
+        return;
+    int maxY = m_cursorY;
+    for (int y : m_columnY)
+        maxY = qMax(maxY, y);
+    m_cursorY = maxY;
+    m_height = m_cursorY + kMargin;
+    m_columnsActive = false;
+    m_columnCount = 1;
+    m_columnY.clear();
 }
 
 int VrPanel::addIconButton(const QString &id, const QString &label, VrIconType icon,
@@ -171,11 +216,55 @@ QSize VrPanel::size() const
 int VrPanel::addWidget(const VrWidget &widget)
 {
     VrWidget w = widget;
-    w.rect = QRectF(kMargin, m_cursorY, m_width - 2 * kMargin, kRowHeight);
+    int column = 0;
+    if (!m_horizontal && m_columnsActive && m_columnCount > 1)
+    {
+        column = qBound(0, m_currentColumn, m_columnCount - 1);
+        const int totalGap = m_columnGap * (m_columnCount - 1);
+        const int columnWidth = qMax(120, (m_width - 2 * kMargin - totalGap) / m_columnCount);
+        const int x = kMargin + column * (columnWidth + m_columnGap);
+        const int y = m_columnY.value(column, m_cursorY);
+        w.rect = QRectF(x, y, columnWidth, kRowHeight);
+        m_columnY[column] = y + kRowHeight + kSpacing;
+        int maxY = 0;
+        for (int v : m_columnY)
+            maxY = qMax(maxY, v);
+        m_cursorY = maxY;
+        m_height = maxY + kMargin;
+    }
+    else
+    {
+        w.rect = QRectF(kMargin, m_cursorY, m_width - 2 * kMargin, kRowHeight);
+        m_cursorY += int(w.rect.height()) + kSpacing;
+        m_height = m_cursorY + kMargin;
+    }
+    m_lastColumn = column;
     m_widgets << w;
-    m_cursorY += int(w.rect.height()) + kSpacing;
-    m_height = m_cursorY + kMargin;
     return m_widgets.size() - 1;
+}
+
+void VrPanel::setLastWidgetHeight(int index, int height)
+{
+    if (index < 0 || index >= m_widgets.size())
+        return;
+    VrWidget &w = m_widgets[index];
+    const int delta = height - int(w.rect.height());
+    w.rect.setHeight(height);
+    if (!m_horizontal && m_columnsActive && m_lastColumn >= 0 &&
+        m_lastColumn < m_columnY.size())
+    {
+        m_columnY[m_lastColumn] += delta;
+        int maxY = 0;
+        for (int v : m_columnY)
+            maxY = qMax(maxY, v);
+        m_cursorY = maxY;
+        m_height = maxY + kMargin;
+    }
+    else
+    {
+        m_cursorY += delta;
+        m_height = m_cursorY + kMargin;
+    }
 }
 
 int VrPanel::addLabel(const QString &text)
@@ -184,9 +273,7 @@ int VrPanel::addLabel(const QString &text)
     w.type = VrWidgetType::Label;
     w.label = text;
     int index = addWidget(w);
-    m_widgets[index].rect.setHeight(kLabelHeight);
-    m_cursorY += kLabelHeight - kRowHeight;
-    m_height = m_cursorY + kMargin;
+    setLastWidgetHeight(index, kLabelHeight);
     return index;
 }
 
@@ -230,9 +317,7 @@ int VrPanel::addSlider(const QString &id, const QString &label, double value,
     w.enabled = enabled;
     w.disabledReason = disabledReason;
     int index = addWidget(w);
-    m_widgets[index].rect.setHeight(kSliderHeight);
-    m_cursorY += kSliderHeight - kRowHeight;
-    m_height = m_cursorY + kMargin;
+    setLastWidgetHeight(index, kSliderHeight);
     return index;
 }
 
@@ -265,9 +350,7 @@ int VrPanel::addList(const QString &id, const QString &label, const QStringList 
     w.enabled = enabled;
     w.disabledReason = disabledReason;
     int index = addWidget(w);
-    m_widgets[index].rect.setHeight(qMax<int>(72, 28 + items.size() * 28));
-    m_cursorY += int(m_widgets[index].rect.height()) - kRowHeight;
-    m_height = m_cursorY + kMargin;
+    setLastWidgetHeight(index, qMax<int>(72, 28 + items.size() * 28));
     return index;
 }
 
@@ -296,9 +379,7 @@ int VrPanel::addSelector(const QString &id, const QString &label,
     w.enabled = enabled;
     w.disabledReason = disabledReason;
     const int index = addWidget(w);
-    m_widgets[index].rect.setHeight(kSelectorHeight);
-    m_cursorY += kSelectorHeight - kRowHeight;
-    m_height = m_cursorY + kMargin;
+    setLastWidgetHeight(index, kSelectorHeight);
     return index;
 }
 
@@ -738,17 +819,17 @@ QImage VrPanel::render(double scale) const
     p.drawPath(bg);
 
     QFont titleFont;
-    titleFont.setPixelSize(28);
+    titleFont.setPixelSize(qMax(20, qRound(28 * m_fontScale)));
     titleFont.setBold(true);
     p.setFont(titleFont);
     p.setPen(QColor(234, 242, 250));
     if (!m_title.isEmpty())
-        p.drawText(QRectF(kMargin, 14, m_width - 2 * kMargin, 38),
+        p.drawText(QRectF(kMargin, 8, m_width - 2 * kMargin, 44),
                    Qt::AlignVCenter | Qt::AlignLeft,
                    QFontMetrics(titleFont).elidedText(m_title, Qt::ElideRight, m_width - 2 * kMargin));
 
     QFont labelFont;
-    labelFont.setPixelSize(21);
+    labelFont.setPixelSize(qMax(13, qRound(21 * m_fontScale)));
     for (const VrWidget &w : m_widgets)
     {
         const QColor textColor = w.enabled ? QColor(226, 234, 243) : QColor(120, 128, 138);
@@ -827,7 +908,7 @@ QImage VrPanel::render(double scale) const
             const QString valueText = (w.step >= 1.0 && qAbs(w.maximum - w.minimum) >= 10.0)
                     ? QString::number(w.value, 'f', 0)
                     : QString::number(w.value, 'f', 2);
-            p.drawText(QRectF(r.right() - 98, r.top() + 51, 98, 32),
+            p.drawText(QRectF(r.right() - 98, r.top() + 48, 98, 38),
                        Qt::AlignVCenter | Qt::AlignRight, valueText);
             break;
         }
@@ -886,9 +967,9 @@ QImage VrPanel::render(double scale) const
         }
         case VrWidgetType::Selector:
         {
-            p.drawText(QRectF(r.left(), r.top(), r.width() - 290, r.height()),
+            p.drawText(QRectF(r.left(), r.top(), r.width() - 304, r.height()),
                        Qt::AlignVCenter | Qt::AlignLeft,
-                       QFontMetrics(labelFont).elidedText(w.label, Qt::ElideRight, int(r.width() - 294)));
+                       QFontMetrics(labelFont).elidedText(w.label, Qt::ElideRight, int(r.width() - 308)));
             const QRectF pill = selectorPillRect(r);
             p.setPen(QPen(w.enabled ? QColor(86, 126, 170) : QColor(70, 76, 84), 1.8));
             p.setBrush(QColor(30, 40, 54));
@@ -906,13 +987,15 @@ QImage VrPanel::render(double scale) const
             p.drawLine(QPointF(rx + 6, cy), QPointF(rx - 7, cy + 11));
             const QString valueText = w.items.isEmpty() ? QString()
                     : w.items.value(qBound(0, w.selected, w.items.size() - 1));
-            p.setFont(labelFont);
+            QFont selectorFont;
+            selectorFont.setPixelSize(qMax(12, qRound(18 * m_fontScale)));
+            p.setFont(selectorFont);
             p.setPen(textColor);
             p.drawText(QRectF(leftRect.right() + 4, pill.top(),
                              rightRect.left() - leftRect.right() - 8, pill.height()),
                        Qt::AlignCenter,
-                       QFontMetrics(labelFont).elidedText(valueText, Qt::ElideRight,
-                                                          int(rightRect.left() - leftRect.right() - 12)));
+                       QFontMetrics(selectorFont).elidedText(valueText, Qt::ElideRight,
+                                                             int(rightRect.left() - leftRect.right() - 12)));
             if (w.hovered && w.enabled)
             {
                 p.setPen(QPen(QColor(150, 220, 255), 2));
@@ -942,7 +1025,7 @@ QImage VrPanel::render(double scale) const
             const bool darkActive = w.boolValue && w.icon == VrIconType::Operate;
             const QPixmap iconPixmap = renderVrIcon(w.icon, true, w.boolValue, darkActive);
             QFont modeFont;
-            modeFont.setPixelSize(21);
+            modeFont.setPixelSize(qMax(13, qRound(21 * m_fontScale)));
             modeFont.setWeight(QFont::Medium);
             p.setFont(modeFont);
             const QFontMetrics fm(modeFont);
@@ -980,7 +1063,7 @@ QImage VrPanel::render(double scale) const
             if (!iconPixmap.isNull())
                 p.drawPixmap(iconBox.toRect(), iconPixmap);
             QFont iconTextFont;
-            iconTextFont.setPixelSize(18);
+            iconTextFont.setPixelSize(qMax(12, qRound(18 * m_fontScale)));
             p.setFont(iconTextFont);
             p.setPen(w.enabled ? QColor(228, 236, 246) : QColor(112, 120, 130));
             const QRectF textRect(r.left() + 6, r.top() + 80, r.width() - 12, r.height() - 86);

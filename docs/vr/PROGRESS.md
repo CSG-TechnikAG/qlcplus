@@ -127,9 +127,13 @@ Post-M8 real-hardware fixes:
 - VR Design/Operate switch is live and two-way synced with the desktop app;
   Operate deselects tools and hides the bottom tool bar while keeping Settings
   available from the Menu panel.
-- Settings panel uses toolbar-scale fonts, large VR sliders/toggles and
-  left/right selectors for snap and quality; non-emitting fixture lenses stay
-  dark and cleared live state is sent on host ready/mode changes.
+- Settings panel is centered and closer to the other UI, laid out in two
+  columns with larger readable text, VR sliders/toggles and left/right
+  selectors for snap and quality; non-emitting fixture lenses stay dark and
+  cleared live state is sent on host ready/mode changes.
+- RT shadow rays exclude fixture geometry so emitters no longer self-shadow;
+  surface lighting and specular reflections now dim and follow fixture colour
+  in RT tiers instead of staying at constant ambient brightness.
 
 M8 release checklist status:
 - Default-off and rollback: VR settings default `enabled=false`; disabling VR stops the host; deleting the helper leaves normal QLC+ 4 and projects working.

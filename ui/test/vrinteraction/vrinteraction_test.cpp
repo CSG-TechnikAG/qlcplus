@@ -180,6 +180,9 @@ void VrInteraction_Test::hostUiCommandsAndDisabledStates()
     QVERIFY(!wrist.widget("passthrough")->enabled);
     QVERIFY(!wrist.widget("passthrough")->disabledReason.isEmpty());
     QVERIFY(wrist.render().size().isValid());
+    QVERIFY(wrist.widgetRect("ambient").left() > wrist.widgetRect("live_preview").left());
+    QVERIFY(qAbs(wrist.widgetRect("ambient").top() -
+                 wrist.widgetRect("live_preview").top()) < 2.0);
     QVERIFY(ui.radialPanel().widget("fixture_list") != nullptr);
     QCOMPARE(ui.radialPanel().widget("fixture_list")->items.size(), 1);
     const VrPanel &bar = ui.bottomBar();

@@ -123,6 +123,10 @@ public:
 
     void setHorizontal(bool horizontal);
     void setHorizontalLayout(int cellWidth, int cellHeight, int pad, int gap);
+    void setFontScale(double scale);
+    void beginColumns(int count, int gap = 24);
+    void setColumn(int column);
+    void endColumns();
     void setPillBackground(bool pill) { m_pillBackground = pill; }
     bool isHorizontal() const { return m_horizontal; }
     void clear();
@@ -149,6 +153,7 @@ public:
 
 private:
     int addWidget(const VrWidget &widget);
+    void setLastWidgetHeight(int index, int height);
     QRectF layoutRect();
 
     QString m_title;
@@ -168,6 +173,13 @@ private:
     int m_cellHeight = 124;
     int m_horizontalPad = 14;
     int m_horizontalGap = 8;
+    double m_fontScale = 1.0;
+    bool m_columnsActive = false;
+    int m_columnCount = 1;
+    int m_columnGap = 24;
+    int m_currentColumn = 0;
+    int m_lastColumn = 0;
+    QList<int> m_columnY;
 };
 
 } // namespace vr

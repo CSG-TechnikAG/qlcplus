@@ -56,7 +56,9 @@ float shadowVisibility(vec3 pos, vec3 normal, vec3 lightPos, float enabled)
         vec3 dir = toLight / max(dist, 1e-5);
         vec3 origin = pos + normal * 0.012 + dir * 0.004;
         rayQueryEXT rq;
-        rayQueryInitializeEXT(rq, sceneTlas, gl_RayFlagsOpaqueEXT, 0xFF,
+        // Static scene casts shadows; fixture geometry is excluded because
+        // emitters sit inside/near their own lens and would self-shadow.
+        rayQueryInitializeEXT(rq, sceneTlas, gl_RayFlagsOpaqueEXT, 0x01,
                               origin, 0.002, dir, max(dist - 0.02, 0.0));
         while (rayQueryProceedEXT(rq)) {}
         if (rayQueryGetIntersectionTypeEXT(rq, true) != gl_RayQueryCommittedIntersectionNoneEXT)

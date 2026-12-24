@@ -1498,6 +1498,108 @@ void Preview3D_Test::vulkanSceneFrameAndTiers()
 }
 
 
+void Preview3D_Test::vulkanFixtureLightDimmingAndColor()
+{
+    if (!Preview3DRenderBackendFactory::vulkanBackendAvailable())
+        QSKIP("Vulkan renderer is not available on this host");
+    VulkanPreview3DRenderBackend backend;
+    QString error;
+    if (!backend.initialize(&error))
+        QSKIP(qPrintable(QString("Vulkan backend unavailable on this host: %1").arg(error)));
+
+    Preview3DSceneFrame frame;
+    frame.viewport = QSize(160, 120);
+    frame.eye = QVector3D(0.0f, -3.0f, 2.0f);
+    frame.target = QVector3D(0.0f, 0.0f, 0.3f);
+    frame.up = QVector3D(0, 0, 1);
+    frame.fovY = qDegreesToRadians(50.0);
+    frame.roomX0 = -2; frame.roomX1 = 2;
+    frame.roomY0 = -2; frame.roomY1 = 2;
+    frame.zFloor = 0.0; frame.zTop = 2.0;
+    frame.stageX = 0.0; frame.stageY = 0.0;
+    frame.showGrid = false;
+    frame.haze = false;
+    frame.ambient = 0.0;
+    frame.hazeColor = QColor(0, 0, 0);
+    frame.beamPreview = false;
+    frame.resolutionScale = 1.0;
+
+    FixtureInstance par;
+    par.id = 1;
+    par.pos = QVector3D(0.0f, 0.0f, 1.8f);
+    par.pitch = -90.0;
+    par.size = QVector3D(0.25f, 0.25f, 0.25f);
+    par.color = QColor(255, 255, 255);
+    par.model = FixtureModel::Par;
+    par.beamDeg = 100.0;
+    par.live = true;
+    par.liveDirValid = true;
+    par.liveDir = QVector3D(0, 0, -1);
+    frame.fixtures << par;
+
+    struct Sample { double intensity; QColor color; };
+    const Sample samples[] = {
+        { 1.0, QColor(255, 40, 40) },
+        { 0.1, QColor(255, 40, 40) },
+        { 0.1, QColor(40, 40, 255) },
+        { 0.5, QColor(80, 30, 10) }
+    };
+    auto renderAverage = [&](const QString &tier, const Sample &sample,
+                             QVector3D &average) {
+        backend.setQualityTier(tier);
+        Preview3DSceneFrame f = frame;
+        f.fixtures[0].liveIntensity = sample.intensity;
+        f.fixtures[0].liveColor = sample.color;
+        QImage img;
+        QVERIFY2(backend.renderFrame(f, img, &error), qPrintable(error));
+        double r = 0.0, g = 0.0, b = 0.0;
+        int count = 0;
+        for (int y = 40; y < 100; ++y)
+        {
+            for (int x = 40; x < 120; ++x)
+            {
+                const QColor c = img.pixelColor(x, y);
+                r += c.red(); g += c.green(); b += c.blue();
+                ++count;
+            }
+        }
+        average = QVector3D(float(r / count), float(g / count), float(b / count));
+    };
+
+    QVector3D rasterAvg[4];
+    for (int i = 0; i < 4; ++i)
+        renderAverage(QStringLiteral("raster"), samples[i], rasterAvg[i]);
+
+    const float brightSum = rasterAvg[0].x() + rasterAvg[0].y() + rasterAvg[0].z();
+    const float dimRedSum = rasterAvg[1].x() + rasterAvg[1].y() + rasterAvg[1].z();
+    QVERIFY(brightSum > 20.0f);
+    QVERIFY(dimRedSum < brightSum * 0.6f);
+    QVERIFY(rasterAvg[1].x() > rasterAvg[1].z() * 1.5f);
+    QVERIFY(rasterAvg[2].z() > rasterAvg[2].x() * 2.0f);
+    QVERIFY(rasterAvg[3].x() > rasterAvg[3].z() * 1.5f);
+
+    backend.setQualityTier(QStringLiteral("rt-hw"));
+    if (backend.tierName() == QStringLiteral("RT-HW"))
+    {
+        // RT lighting must match raster direct lighting: fixture geometry must
+        // not self-shadow the emitted light, and reflections must dim/tint.
+        for (int i = 0; i < 4; ++i)
+        {
+            QVector3D rtAvg;
+            renderAverage(QStringLiteral("rt-hw"), samples[i], rtAvg);
+            for (int axis = 0; axis < 3; ++axis)
+            {
+                const float a = rasterAvg[i][axis];
+                const float b = rtAvg[axis];
+                QVERIFY2(qAbs(a - b) < 4.0f,
+                         qPrintable(QString("sample %1 axis %2 raster=%3 rt=%4")
+                                    .arg(i).arg(axis).arg(a).arg(b)));
+            }
+        }
+    }
+    backend.shutdown();
+}
+
 void Preview3D_Test::vulkanEnvironmentTexturesAndBlending()
 {
     if (!Preview3DRenderBackendFactory::vulkanBackendAvailable())

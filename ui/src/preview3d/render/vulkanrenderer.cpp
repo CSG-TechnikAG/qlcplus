@@ -2561,7 +2561,7 @@ bool Preview3DVulkanRenderer::Impl::buildAccelerationStructures(
         return false;
 
     QList<VkAccelerationStructureInstanceKHR> instances;
-    auto addInstance = [&](AccelerationData &blas) {
+    auto addInstance = [&](AccelerationData &blas, quint32 mask, quint32 customIndex) {
         if (!blas.valid || blas.handle == VK_NULL_HANDLE)
             return;
         VkAccelerationStructureDeviceAddressInfoKHR info{};
@@ -2572,15 +2572,17 @@ bool Preview3DVulkanRenderer::Impl::buildAccelerationStructures(
         inst.transform.matrix[0][0] = 1.0f;
         inst.transform.matrix[1][1] = 1.0f;
         inst.transform.matrix[2][2] = 1.0f;
-        inst.mask = 0xFF;
-        inst.instanceCustomIndex = 0;
+        inst.mask = uint8_t(mask);
+        inst.instanceCustomIndex = customIndex;
         inst.instanceShaderBindingTableRecordOffset = 0;
         inst.flags = VK_GEOMETRY_INSTANCE_TRIANGLE_FACING_CULL_DISABLE_BIT_KHR;
         inst.accelerationStructureReference = addr;
         instances << inst;
     };
-    addInstance(staticBlas);
-    addInstance(fixtureBlas);
+    // Shadow rays use mask 0x01 (static geometry only); fixture geometry is
+    // mask 0x02 so emitters cannot occlude their own light.
+    addInstance(staticBlas, 0x01, 0);
+    addInstance(fixtureBlas, 0x02, 1);
     if (instances.isEmpty())
     {
         tlasValid = false;
