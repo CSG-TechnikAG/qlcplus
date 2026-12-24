@@ -5,6 +5,8 @@
 
 #include <QColor>
 #include <QCoreApplication>
+#include <QQueue>
+#include <QSet>
 #include <QtMath>
 #include <limits>
 
@@ -133,6 +135,71 @@ QVector3D axisDirection(VrDragKind kind)
     return QVector3D(0, 0, 0);
 }
 
+QList<int> trussComponent(const Preview3DScene &scene, int rootId)
+{
+    QList<int> out;
+    QSet<int> visited;
+    QQueue<int> queue;
+    visited.insert(rootId);
+    queue.enqueue(rootId);
+    while (!queue.isEmpty())
+    {
+        const int cur = queue.dequeue();
+        out << cur;
+        for (const TrussLinkData &l : scene.links)
+        {
+            int other = -1;
+            if (l.a == cur) other = l.b;
+            else if (l.b == cur) other = l.a;
+            if (other > 0 && !visited.contains(other))
+            {
+                visited.insert(other);
+                queue.enqueue(other);
+            }
+        }
+    }
+    return out;
+}
+
+bool placeTrussOnPort(const TrussPiece &piece, const TrussPiece &host, int portIndex,
+                      QVector3D &outPos, QQuaternion &outRot)
+{
+    const QList<TrussPortData> aPorts = trussLocalPorts(
+                host.type, host.length, host.width, host.height);
+    const QList<TrussPortData> bPorts = trussLocalPorts(
+                piece.type, piece.length, piece.width, piece.height);
+    if (portIndex < 0 || portIndex >= aPorts.size() || bPorts.isEmpty())
+        return false;
+    const TrussXformData ma{ host.rot, host.pos };
+    const QVector3D pWorld = ma.apply(aPorts.at(portIndex).localPos);
+    const QVector3D dWorld = host.rot.rotatedVector(aPorts.at(portIndex).localDir).normalized();
+    const QVector3D qDir = bPorts.at(0).localDir.normalized();
+    outRot = QQuaternion::rotationTo(qDir, -dWorld).normalized();
+    outPos = pWorld - outRot.rotatedVector(bPorts.at(0).localPos);
+    return true;
+}
+
+double trussYawFromQuat(const QQuaternion &rot)
+{
+    const QVector3D fwd = rot.rotatedVector(QVector3D(0, 1, 0));
+    return qRadiansToDegrees(qAtan2(-double(fwd.x()), double(fwd.y())));
+}
+
+double closestPointOnAxisParameter(const QVector3D &origin, const QVector3D &dir,
+                                   const QVector3D &axisOrigin, const QVector3D &axisDir)
+{
+    const QVector3D u = dir.normalized();
+    const QVector3D v = axisDir.normalized();
+    const QVector3D w = origin - axisOrigin;
+    const double b = QVector3D::dotProduct(u, v);
+    const double d = QVector3D::dotProduct(u, w);
+    const double e = QVector3D::dotProduct(v, w);
+    const double denom = 1.0 - b * b;
+    if (qAbs(denom) > 1e-4)
+        return (e - b * d) / denom;
+    return e;
+}
+
 } // namespace
 
 VrInteraction::VrInteraction()
@@ -156,6 +223,11 @@ void VrInteraction::reset()
     m_drag = VrDragKind::None;
     m_ghost = VrGhostPreview();
     m_ghostForDrag = false;
+    m_grabWithTrigger = false;
+    m_dragHand = 0;
+    m_createDrawing = false;
+    m_createDrawMoved = false;
+    m_rotateRayValid = false;
     m_requests.clear();
     m_pending.clear();
     m_dragTransaction = 0;
@@ -220,6 +292,7 @@ void VrInteraction::setOperateMode(bool on)
             cancelDrag(tr("Operate mode - editing is disabled; switch to Design to edit."));
         cancelEnvironmentDrag();
         cancelEnvironmentAlignment();
+        cancelCreateDraw();
         m_tool = VrTool::Select;
         m_ghost = VrGhostPreview();
         m_hasLinkSource = false;
@@ -237,11 +310,12 @@ void VrInteraction::setTool(VrTool tool)
     }
     if (m_tool == VrTool::AlignEnvironment && tool != VrTool::AlignEnvironment)
         cancelEnvironmentAlignment();
+    cancelCreateDraw();
     m_tool = tool;
     m_ghost = VrGhostPreview();
     m_hasLinkSource = false;
     if (tool == VrTool::CreateTruss)
-        setNotice(tr("Create truss: point at the floor/stage or a free port and pull the trigger."), false);
+        setNotice(tr("Create truss: trigger on the floor/stage or a free port and drag to set the length."), false);
     else if (tool == VrTool::Link)
         setNotice(tr("Link trusses: pick a free port on truss A, then a free port on truss B."), false);
     else if (tool == VrTool::PlaceFixture)
@@ -337,6 +411,14 @@ double VrInteraction::snapAngleDeg(double degrees) const
         return degrees;
     const double step = double(m_config.angleSnap);
     double snapped = qRound(degrees / step) * step;
+    while (snapped > 180.0) snapped -= 360.0;
+    while (snapped <= -180.0) snapped += 360.0;
+    return snapped;
+}
+
+double VrInteraction::snapTrussAngleDeg(double degrees) const
+{
+    double snapped = qRound(degrees / 90.0) * 90.0;
     while (snapped > 180.0) snapped -= 360.0;
     while (snapped <= -180.0) snapped += 360.0;
     return snapped;
@@ -514,17 +596,59 @@ QVector3D VrInteraction::selectionCenter(const VrSelection &selection) const
 }
 
 void VrInteraction::selectionOutline(const VrSelection &selection, QVector3D &center,
-                                     QVector3D &halfExtents) const
+                                     QVector3D &halfExtents, QQuaternion &orientation) const
 {
     center = selectionCenter(selection);
     halfExtents = QVector3D(0.25f, 0.25f, 0.25f);
-    if (selection.type == VrObjectType::Truss)
+    orientation = QQuaternion();
+    if (selection.type == VrObjectType::Truss ||
+        selection.type == VrObjectType::TrussPort)
     {
-        if (const TrussPiece *t = findTruss(selection.id))
+        const TrussPiece *root = findTruss(selection.id);
+        if (root == nullptr)
+            return;
+        orientation = root->rot.normalized();
+        const TrussXformData rootXf{ orientation, root->pos };
+        const TrussXformData invRoot = rootXf.inverse();
+        QVector3D lo(std::numeric_limits<float>::max(),
+                     std::numeric_limits<float>::max(),
+                     std::numeric_limits<float>::max());
+        QVector3D hi(std::numeric_limits<float>::lowest(),
+                     std::numeric_limits<float>::lowest(),
+                     std::numeric_limits<float>::lowest());
+        bool any = false;
+        for (int id : trussComponent(m_scene, selection.id))
         {
-            const float len = float(qMax(0.5, t->length)) * 0.5f;
-            halfExtents = QVector3D(len, float(qMax(0.1, t->width) * 0.5),
-                                    float(qMax(0.1, t->height) * 0.5));
+            const TrussPiece *t = findTruss(id);
+            if (t == nullptr)
+                continue;
+            const QList<TrussSegmentData> segs = trussSegments(
+                        t->type, t->profile, t->length, t->width, t->height,
+                        t->bayLength, t->rot, t->pos);
+            for (const TrussSegmentData &seg : segs)
+            {
+                const QVector3D pts[2] = { seg.a, seg.b };
+                for (const QVector3D &pt : pts)
+                {
+                    const QVector3D local = invRoot.apply(pt);
+                    lo.setX(qMin(lo.x(), local.x()));
+                    lo.setY(qMin(lo.y(), local.y()));
+                    lo.setZ(qMin(lo.z(), local.z()));
+                    hi.setX(qMax(hi.x(), local.x()));
+                    hi.setY(qMax(hi.y(), local.y()));
+                    hi.setZ(qMax(hi.z(), local.z()));
+                    any = true;
+                }
+            }
+        }
+        if (any)
+        {
+            const QVector3D localCenter = (lo + hi) * 0.5f;
+            center = rootXf.apply(localCenter);
+            halfExtents = (hi - lo) * 0.5f;
+            halfExtents.setX(qMax(halfExtents.x(), 0.1f));
+            halfExtents.setY(qMax(halfExtents.y(), 0.05f));
+            halfExtents.setZ(qMax(halfExtents.z(), 0.05f));
         }
     }
     else if (selection.type == VrObjectType::Fixture)
@@ -745,6 +869,8 @@ void VrInteraction::beginGrab()
         if (p == nullptr || !p->placed)
             return;
     }
+    m_grabWithTrigger = false;
+    m_dragHand = 0;
     m_drag = VrDragKind::Grab;
     m_dragSelection = m_selected;
     m_dragStartPos = selectionCenter(m_selected);
@@ -777,6 +903,16 @@ void VrInteraction::beginGrab()
     setNotice(QString(), false);
 }
 
+void VrInteraction::beginGrabWithTrigger()
+{
+    if (m_selected.type != VrObjectType::Truss &&
+        m_selected.type != VrObjectType::TrussPort)
+        return;
+    beginGrab();
+    if (m_drag == VrDragKind::Grab)
+        m_grabWithTrigger = true;
+}
+
 void VrInteraction::beginGizmoDrag(VrDragKind kind)
 {
     if (kind == VrDragKind::None || !m_selected.isValid() ||
@@ -786,6 +922,7 @@ void VrInteraction::beginGizmoDrag(VrDragKind kind)
     if (m_drag == VrDragKind::None)
         return;
     m_drag = kind;
+    m_rotateRayValid = false;
     if (kind == VrDragKind::RotateZ)
     {
         double yaw = 0.0;
@@ -868,8 +1005,20 @@ void VrInteraction::updateDragRay(const QVector3D &origin, const QVector3D &dire
         if (!rayPlane(origin, dir, m_dragStartPos, QVector3D(0, 0, 1), t, hit))
             return;
         const QVector3D local = hit - m_dragStartPos;
-        const double angle = qRadiansToDegrees(qAtan2(double(local.y()), double(local.x())));
-        double yaw = snapAngleDeg(m_dragStartAngle + angle);
+        const double rawAngle = qRadiansToDegrees(qAtan2(double(local.y()), double(local.x())));
+        if (!m_rotateRayValid)
+        {
+            m_rotateRayStartAngle = rawAngle;
+            m_rotateRayValid = true;
+        }
+        double delta = rawAngle - m_rotateRayStartAngle;
+        while (delta > 180.0) delta -= 360.0;
+        while (delta <= -180.0) delta += 360.0;
+        const bool trussSelection = (m_dragSelection.type == VrObjectType::Truss ||
+                                     m_dragSelection.type == VrObjectType::TrussPort);
+        const double target = m_dragStartAngle + delta;
+        const double yaw = trussSelection ? snapTrussAngleDeg(target)
+                                          : snapAngleDeg(target);
         m_ghost.rot = QQuaternion::fromAxisAndAngle(QVector3D(0, 0, 1), float(yaw));
     }
 }
@@ -886,14 +1035,22 @@ void VrInteraction::commitDrag()
     const VrDragKind kind = m_drag;
     const VrSelection selection = m_dragSelection;
     m_drag = VrDragKind::None;
+    m_grabWithTrigger = false;
+    m_dragHand = 0;
+    if (kind == VrDragKind::Grab &&
+        (m_dragPos - m_dragStartPos).lengthSquared() < 1e-8f)
+    {
+        m_ghost = VrGhostPreview();
+        m_ghostForDrag = false;
+        return;
+    }
     if (selection.type == VrObjectType::Truss || selection.type == VrObjectType::TrussPort)
     {
         if (kind == VrDragKind::RotateZ)
         {
-            const QVector3D fwd = m_ghost.rot.rotatedVector(QVector3D(0, 1, 0));
-            const double yaw = qRadiansToDegrees(qAtan2(-double(fwd.x()), double(fwd.y())));
+            const double yaw = trussYawFromQuat(m_ghost.rot);
             m_dragTransaction = sendRequest(QStringLiteral("RotateTruss"),
-                    QVariantMap{{"id", selection.id}, {"yawDeg", snapAngleDeg(yaw)}});
+                    QVariantMap{{"id", selection.id}, {"yawDeg", snapTrussAngleDeg(yaw)}});
         }
         else
         {
@@ -938,6 +1095,8 @@ void VrInteraction::commitDrag()
 void VrInteraction::cancelDrag(const QString &reason)
 {
     m_drag = VrDragKind::None;
+    m_grabWithTrigger = false;
+    m_dragHand = 0;
     m_dragTransaction = 0;
     m_ghost = VrGhostPreview();
     m_ghostForDrag = false;
@@ -951,7 +1110,6 @@ void VrInteraction::updateCreateGhost(const VrInputFrame &frame)
         return;
     VrSelection port;
     double score = 0.0;
-    QVector3D pos;
     if (pickPort(frame.dominant.aimOrigin, frame.dominant.aimDirection, port, score))
     {
         const TrussPiece *host = findTruss(port.id);
@@ -961,20 +1119,13 @@ void VrInteraction::updateCreateGhost(const VrInputFrame &frame)
                                                                host->width, host->height);
             if (port.subPart >= 0 && port.subPart < ports.size())
             {
-                const TrussXformData xf{ host->rot, host->pos };
-                const QVector3D pWorld = xf.apply(ports.at(port.subPart).localPos);
-                const QVector3D dWorld = host->rot.rotatedVector(ports.at(port.subPart).localDir).normalized();
-                const QList<TrussPortData> bPorts = trussLocalPorts(
-                            m_trussPrototype.type, m_trussPrototype.length,
-                            m_trussPrototype.width, m_trussPrototype.height);
-                if (!bPorts.isEmpty())
+                QVector3D pos;
+                QQuaternion rot;
+                if (placeTrussOnPort(m_trussPrototype, *host, port.subPart, pos, rot))
                 {
-                    const QVector3D qDir = bPorts.at(0).localDir.normalized();
-                    QQuaternion rot = QQuaternion::rotationTo(qDir, -dWorld).normalized();
-                    const QVector3D t = pWorld - rot.rotatedVector(bPorts.at(0).localPos);
                     m_ghost.active = true;
                     m_ghost.isTruss = true;
-                    m_ghost.pos = t;
+                    m_ghost.pos = pos;
                     m_ghost.rot = rot;
                     m_ghost.length = m_trussPrototype.length;
                     m_ghost.color = QColor(120, 220, 255);
@@ -991,13 +1142,90 @@ void VrInteraction::updateCreateGhost(const VrInputFrame &frame)
         m_ghost.active = false;
         return;
     }
-    pos = snapPosition(hit);
     m_ghost.active = true;
     m_ghost.isTruss = true;
     m_ghost.trussId = 0;
-    m_ghost.pos = pos;
+    m_ghost.pos = snapPosition(hit);
     m_ghost.rot = QQuaternion::fromAxisAndAngle(QVector3D(0, 0, 1), 0.0f);
     m_ghost.length = m_trussPrototype.length;
+    m_ghost.color = QColor(120, 220, 255);
+}
+
+void VrInteraction::cancelCreateDraw()
+{
+    if (m_createDrawing)
+        m_ghost = VrGhostPreview();
+    m_createDrawing = false;
+    m_createDrawMoved = false;
+    m_createInitialGhost = VrGhostPreview();
+    m_createDrawHost = 0;
+    m_createDrawPort = -1;
+    m_createDrawProjectionRef = 0.0;
+}
+
+void VrInteraction::updateCreateDraw(const VrInputFrame &frame)
+{
+    if (!m_createDrawing || m_operateMode || m_tool != VrTool::CreateTruss)
+        return;
+    const VrControllerFrame &ctrl = frame.dominant;
+    if (!ctrl.valid)
+        return;
+    if (m_createDrawHost > 0 && m_createDrawPort >= 0)
+    {
+        const TrussPiece *host = findTruss(m_createDrawHost);
+        if (host == nullptr)
+        {
+            cancelCreateDraw();
+            return;
+        }
+        const double s = closestPointOnAxisParameter(
+                    ctrl.aimOrigin, ctrl.aimDirection,
+                    m_createDrawPortOrigin, m_createDrawPortDir);
+        if (qAbs(s - m_createDrawProjectionRef) >= 0.15)
+            m_createDrawMoved = true;
+        if (!m_createDrawMoved)
+            return;
+        const double length = qBound(0.5, qMax(0.0, s), 50.0);
+        TrussPiece piece = m_trussPrototype;
+        piece.length = length;
+        QVector3D pos;
+        QQuaternion rot;
+        if (placeTrussOnPort(piece, *host, m_createDrawPort, pos, rot))
+        {
+            m_ghost.active = true;
+            m_ghost.isTruss = true;
+            m_ghost.trussId = -m_createDrawHost;
+            m_ghost.fixtureKey = FixturePlacementKey{ quint32(m_createDrawPort), 0, 0 };
+            m_ghost.pos = pos;
+            m_ghost.rot = rot;
+            m_ghost.length = length;
+            m_ghost.color = QColor(120, 220, 255);
+        }
+        return;
+    }
+    double t = 0.0;
+    QVector3D hit;
+    if (!rayPlane(ctrl.aimOrigin, ctrl.aimDirection, m_createDrawStart,
+                  QVector3D(0, 0, 1), t, hit))
+        return;
+    QVector3D end = snapPosition(hit);
+    end.setZ(m_createDrawStart.z());
+    const QVector3D delta = end - m_createDrawStart;
+    const double horizontal = qSqrt(double(delta.x()) * delta.x() +
+                                    double(delta.y()) * delta.y());
+    if (horizontal < 0.2)
+        return;
+    m_createDrawMoved = true;
+    const QVector3D dir(delta.x() / float(horizontal),
+                        delta.y() / float(horizontal), 0.0f);
+    const double length = qBound(0.5, horizontal, 50.0);
+    const double yaw = qRadiansToDegrees(qAtan2(double(dir.y()), double(dir.x())));
+    m_ghost.active = true;
+    m_ghost.isTruss = true;
+    m_ghost.trussId = 0;
+    m_ghost.pos = m_createDrawStart + dir * float(length * 0.5);
+    m_ghost.rot = QQuaternion::fromAxisAndAngle(QVector3D(0, 0, 1), float(yaw));
+    m_ghost.length = length;
     m_ghost.color = QColor(120, 220, 255);
 }
 
@@ -1037,14 +1265,27 @@ void VrInteraction::updatePlaceGhost(const VrInputFrame &frame)
 void VrInteraction::processInput(const VrInputFrame &frame)
 {
     m_trackingValid = frame.trackingValid;
-    m_lastGripPos = frame.dominant.gripPos;
-    m_lastGripValid = frame.dominant.gripValid && frame.dominant.valid;
+    if (frame.dominant.gripValid && frame.dominant.valid)
+    {
+        m_lastGripPos = frame.dominant.gripPos;
+        m_lastGripValid = true;
+    }
+    else if (frame.dominant.valid)
+    {
+        m_lastGripPos = frame.dominant.aimOrigin;
+        m_lastGripValid = true;
+    }
+    else
+    {
+        m_lastGripValid = false;
+    }
     if (!frame.trackingValid)
     {
         if (m_drag != VrDragKind::None)
             cancelDrag(tr("Tracking lost - edit cancelled."));
         if (m_envDragging)
             cancelEnvironmentDrag(tr("Tracking lost - environment alignment cancelled."));
+        cancelCreateDraw();
         m_hover = VrSelection();
         setNotice(tr("Tracking lost - interaction paused."), true);
         return;
@@ -1055,6 +1296,7 @@ void VrInteraction::processInput(const VrInputFrame &frame)
             cancelDrag(tr("Operate mode - editing is disabled; switch to Design to edit."));
         if (m_envDragging)
             cancelEnvironmentDrag();
+        cancelCreateDraw();
         setNotice(tr("Operate mode - editing is disabled; switch to Design to edit."), false);
         m_hover = VrSelection();
         if (!frame.uiRayConsumed && frame.dominant.valid && frame.dominant.triggerPressed)
@@ -1067,35 +1309,52 @@ void VrInteraction::processInput(const VrInputFrame &frame)
             cancelDrag();
         if (m_envDragging)
             cancelEnvironmentDrag();
+        cancelCreateDraw();
         m_hover = VrSelection();
         return;
     }
     const VrControllerFrame &ctrl = frame.dominant;
     if (m_drag != VrDragKind::None)
     {
-        if (ctrl.cancelPressed)
+        const VrControllerFrame &dragCtrl = (m_dragHand == 1) ? frame.secondary : ctrl;
+        if (ctrl.cancelPressed || dragCtrl.cancelPressed)
         {
             cancelDrag(tr("Edit cancelled."));
             return;
         }
         if (m_drag == VrDragKind::Grab)
         {
-            if (ctrl.gripValid)
-                updateDragGrip(ctrl.gripPos);
-            if (ctrl.gripReleased || (!ctrl.gripDown && !m_pending.contains(m_dragTransaction)))
+            if (m_grabWithTrigger)
+            {
+                if (dragCtrl.valid || dragCtrl.gripValid)
+                {
+                    const bool handValid = dragCtrl.gripValid || dragCtrl.valid;
+                    if (handValid)
+                        updateDragGrip(dragCtrl.gripValid ? dragCtrl.gripPos : dragCtrl.aimOrigin);
+                    if (dragCtrl.triggerReleased || !dragCtrl.triggerDown)
+                    {
+                        commitDrag();
+                        return;
+                    }
+                }
+                return;
+            }
+            if (dragCtrl.gripValid)
+                updateDragGrip(dragCtrl.gripPos);
+            if (dragCtrl.gripReleased || (!dragCtrl.gripDown && !m_pending.contains(m_dragTransaction)))
             {
                 commitDrag();
                 return;
             }
-            if (ctrl.triggerPressed || ctrl.gripPressed)
+            if (dragCtrl.triggerPressed || dragCtrl.gripPressed)
             {
                 // Keep dragging while the grab gesture is held.
             }
         }
         else
         {
-            updateDragRay(ctrl.aimOrigin, ctrl.aimDirection);
-            if (ctrl.triggerReleased || !ctrl.triggerDown)
+            updateDragRay(dragCtrl.aimOrigin, dragCtrl.aimDirection);
+            if (dragCtrl.triggerReleased || !dragCtrl.triggerDown)
             {
                 commitDrag();
                 return;
@@ -1127,8 +1386,25 @@ void VrInteraction::processInput(const VrInputFrame &frame)
                      secondaryHit, false))
             {
                 select(secondaryHit);
+                if (secondaryHit.type == VrObjectType::Truss &&
+                    m_pending.isEmpty() && !m_operateMode)
+                {
+                    m_lastGripPos = frame.secondary.gripValid
+                            ? frame.secondary.gripPos : frame.secondary.aimOrigin;
+                    m_lastGripValid = true;
+                    beginGrabWithTrigger();
+                    if (m_drag == VrDragKind::Grab)
+                        m_dragHand = 1;
+                }
                 return;
             }
+        }
+        if (primaryValid && ctrl.triggerPressed && m_pending.isEmpty() &&
+            m_hover.isValid() && m_hover.type == VrObjectType::Truss)
+        {
+            select(m_hover);
+            beginGrabWithTrigger();
+            return;
         }
         if (m_selected.isValid() && primaryValid)
         {
@@ -1165,7 +1441,71 @@ void VrInteraction::processInput(const VrInputFrame &frame)
     if (m_tool == VrTool::CreateTruss)
     {
         if (!ctrl.valid)
+        {
+            if (m_createDrawing)
+            {
+                cancelCreateDraw();
+                m_ghost = VrGhostPreview();
+            }
             return;
+        }
+        if (m_createDrawing)
+        {
+            if (ctrl.cancelPressed)
+            {
+                cancelCreateDraw();
+                setTool(VrTool::Select);
+                return;
+            }
+            if (ctrl.triggerReleased || !ctrl.triggerDown)
+            {
+                const bool moved = m_createDrawMoved;
+                const VrGhostPreview initial = m_createInitialGhost;
+                const int portHost = m_createDrawHost;
+                const int portIndex = m_createDrawPort;
+                const VrGhostPreview drawn = m_ghost;
+                m_createDrawing = false;
+                m_createDrawMoved = false;
+                m_createDrawHost = 0;
+                m_createDrawPort = -1;
+                m_createInitialGhost = VrGhostPreview();
+                const TrussPiece prototype = m_trussPrototype;
+                if (moved && drawn.active)
+                {
+                    if (portHost > 0 && portIndex >= 0)
+                    {
+                        TrussPiece piece = prototype;
+                        piece.length = drawn.length;
+                        requestCreateTruss(piece, drawn.pos, 0.0, portHost, portIndex);
+                    }
+                    else
+                    {
+                        TrussPiece piece = prototype;
+                        piece.length = drawn.length;
+                        requestCreateTruss(piece, drawn.pos, trussYawFromQuat(drawn.rot),
+                                           -1, -1, false);
+                    }
+                }
+                else if (initial.active)
+                {
+                    if (initial.trussId < 0 && qAbs(double(initial.trussId)) >= 1)
+                    {
+                        requestCreateTruss(prototype, initial.pos, 0.0,
+                                           -initial.trussId,
+                                           int(initial.fixtureKey.fixtureId));
+                    }
+                    else
+                    {
+                        requestCreateTruss(prototype, initial.pos,
+                                           trussYawFromQuat(initial.rot));
+                    }
+                }
+                m_ghost = VrGhostPreview();
+                return;
+            }
+            updateCreateDraw(frame);
+            return;
+        }
         updateCreateGhost(frame);
         if (ctrl.cancelPressed)
         {
@@ -1174,20 +1514,51 @@ void VrInteraction::processInput(const VrInputFrame &frame)
         }
         if (ctrl.triggerPressed && m_ghost.active && m_pending.isEmpty())
         {
-            const TrussPiece prototype = m_trussPrototype;
+            m_createDrawing = true;
+            m_createDrawMoved = false;
+            m_createInitialGhost = m_ghost;
+            m_createDrawHost = 0;
+            m_createDrawPort = -1;
+            m_createDrawProjectionRef = 0.0;
             if (m_ghost.trussId < 0 && qAbs(double(m_ghost.trussId)) >= 1)
             {
-                const int snapTruss = -m_ghost.trussId;
-                const int snapPort = int(m_ghost.fixtureKey.fixtureId);
-                requestCreateTruss(prototype, m_ghost.pos, 0.0, snapTruss, snapPort);
+                m_createDrawHost = -m_ghost.trussId;
+                m_createDrawPort = int(m_ghost.fixtureKey.fixtureId);
+                const TrussPiece *host = findTruss(m_createDrawHost);
+                if (host != nullptr)
+                {
+                    const QList<TrussPortData> ports = trussLocalPorts(
+                                host->type, host->length, host->width, host->height);
+                    if (m_createDrawPort >= 0 && m_createDrawPort < ports.size())
+                    {
+                        const TrussXformData xf{ host->rot, host->pos };
+                        m_createDrawPortOrigin = xf.apply(ports.at(m_createDrawPort).localPos);
+                        m_createDrawPortDir = host->rot.rotatedVector(
+                                    ports.at(m_createDrawPort).localDir).normalized();
+                        m_createDrawProjectionRef = closestPointOnAxisParameter(
+                                    ctrl.aimOrigin, ctrl.aimDirection,
+                                    m_createDrawPortOrigin, m_createDrawPortDir);
+                    }
+                    else
+                    {
+                        m_createDrawHost = 0;
+                        m_createDrawPort = -1;
+                    }
+                }
+                else
+                {
+                    m_createDrawHost = 0;
+                    m_createDrawPort = -1;
+                }
             }
-            else
+            if (m_createDrawPort < 0)
             {
-                const QVector3D fwd = m_ghost.rot.rotatedVector(QVector3D(0, 1, 0));
-                const double yaw = qRadiansToDegrees(qAtan2(-double(fwd.x()), double(fwd.y())));
-                requestCreateTruss(prototype, m_ghost.pos, yaw);
+                QVector3D hit, normal;
+                if (raySurfaceHit(ctrl.aimOrigin, ctrl.aimDirection, hit, normal))
+                    m_createDrawStart = snapPosition(hit);
+                else
+                    m_createDrawStart = m_ghost.pos;
             }
-            m_ghost.active = false;
         }
         return;
     }
@@ -1384,7 +1755,7 @@ bool VrInteraction::requestRotateTruss(int trussId, double yawDeg)
     if (m_operateMode || findTruss(trussId) == nullptr)
         return false;
     sendRequest(QStringLiteral("RotateTruss"),
-                QVariantMap{{"id", trussId}, {"yawDeg", snapAngleDeg(yawDeg)}});
+                QVariantMap{{"id", trussId}, {"yawDeg", snapTrussAngleDeg(yawDeg)}});
     return true;
 }
 
@@ -1433,7 +1804,8 @@ bool VrInteraction::requestRemoveFixture(const FixturePlacementKey &key)
 }
 
 bool VrInteraction::requestCreateTruss(const TrussPiece &prototype, const QVector3D &pos,
-                                       double yaw, int snapTrussId, int snapPort)
+                                       double yaw, int snapTrussId, int snapPort,
+                                       bool snapToGrid)
 {
     if (m_operateMode)
         return false;
@@ -1444,29 +1816,23 @@ bool VrInteraction::requestCreateTruss(const TrussPiece &prototype, const QVecto
         const TrussPiece *host = findTruss(snapTrussId);
         if (host != nullptr)
         {
-            const QList<TrussPortData> aPorts = trussLocalPorts(
-                        host->type, host->length, host->width, host->height);
-            const QList<TrussPortData> bPorts = trussLocalPorts(
-                        truss.type, truss.length, truss.width, truss.height);
-            if (snapPort < aPorts.size() && !bPorts.isEmpty())
+            QVector3D snappedPos;
+            QQuaternion snappedRot;
+            if (placeTrussOnPort(truss, *host, snapPort, snappedPos, snappedRot))
             {
                 int nextId = 1;
                 for (const TrussPiece &t : m_scene.trusses)
                     nextId = qMax(nextId, t.id + 1);
                 truss.id = nextId;
-                const TrussXformData ma{ host->rot, host->pos };
-                const QVector3D pWorld = ma.apply(aPorts.at(snapPort).localPos);
-                const QVector3D dWorld = host->rot.rotatedVector(aPorts.at(snapPort).localDir).normalized();
-                TrussXformData mb;
-                mb.rot = QQuaternion::rotationTo(bPorts.at(0).localDir.normalized(), -dWorld).normalized();
-                mb.t = pWorld - mb.rot.rotatedVector(bPorts.at(0).localPos);
-                truss.rot = mb.rot;
-                truss.pos = mb.t;
+                truss.rot = snappedRot;
+                truss.pos = snappedPos;
                 TrussLinkData link;
                 link.a = snapTrussId;
                 link.aPort = snapPort;
                 link.b = nextId;
                 link.bPort = 0;
+                const TrussXformData ma{ host->rot, host->pos };
+                TrussXformData mb{ snappedRot, snappedPos };
                 const TrussXformData rel = ma.inverse().compose(mb);
                 link.relRot = rel.rot.normalized();
                 link.relT = rel.t;
@@ -1478,7 +1844,7 @@ bool VrInteraction::requestCreateTruss(const TrussPiece &prototype, const QVecto
         }
     }
     truss.id = 0;
-    truss.pos = snapPosition(pos);
+    truss.pos = snapToGrid ? snapPosition(pos) : pos;
     truss.rot = QQuaternion::fromAxisAndAngle(QVector3D(0, 0, 1), float(yaw));
     params["truss"] = CommandCodec::trussToVariant(truss);
     sendRequest(QStringLiteral("AddTruss"), params);

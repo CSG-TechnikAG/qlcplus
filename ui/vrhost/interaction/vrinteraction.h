@@ -164,6 +164,7 @@ public:
     void setPlaceFixtureId(quint32 fixtureId) { m_placeFixtureId = fixtureId; }
     quint32 placeFixtureId() const { return m_placeFixtureId; }
     void setSnap(double gridSize, int angleDegrees);
+    void setNotice(const QString &text, bool error);
     void clearSelection();
     bool select(const VrSelection &selection);
     void setSelectionInternal(const VrSelection &selection) { m_selected = selection; }
@@ -181,11 +182,13 @@ public:
                        QVector3D &hit, QVector3D &normal, bool *hitTruss = nullptr) const;
     QVector3D snapPosition(const QVector3D &position) const;
     double snapAngleDeg(double degrees) const;
+    double snapTrussAngleDeg(double degrees) const;
     QVector3D selectionCenter(const VrSelection &selection) const;
     void selectionOutline(const VrSelection &selection, QVector3D &center,
-                          QVector3D &halfExtents) const;
+                          QVector3D &halfExtents, QQuaternion &orientation) const;
 
     void beginGrab();
+    void beginGrabWithTrigger();
     void beginGizmoDrag(VrDragKind kind);
     void updateDragGrip(const QVector3D &gripWorldPos);
     void updateDragRay(const QVector3D &origin, const QVector3D &direction);
@@ -207,7 +210,8 @@ public:
                                      const QVariantMap &properties);
     bool requestRemoveFixture(const FixturePlacementKey &key);
     bool requestCreateTruss(const TrussPiece &prototype, const QVector3D &pos,
-                            double yaw, int snapTrussId = -1, int snapPort = -1);
+                            double yaw, int snapTrussId = -1, int snapPort = -1,
+                            bool snapToGrid = true);
     bool requestLinkPorts(int aId, int aPort, int bId, int bPort);
     bool requestSetEnvironment(const EnvironmentDesc &environment);
 
@@ -242,8 +246,9 @@ private:
     VrDragKind gizmoHit(const VrSelection &selection, const QVector3D &center,
                         const QVector3D &origin, const QVector3D &direction) const;
     quint64 sendRequest(const QString &commandType, const QVariantMap &params);
-    void setNotice(const QString &text, bool error);
     void updateCreateGhost(const VrInputFrame &frame);
+    void updateCreateDraw(const VrInputFrame &frame);
+    void cancelCreateDraw();
     void updatePlaceGhost(const VrInputFrame &frame);
     QString trussTypeNameForRequest(const TrussPiece &prototype) const;
 
@@ -268,8 +273,21 @@ private:
     bool m_lastGripValid = false;
     QVector3D m_dragStartRayPoint;
     double m_dragStartAngle = 0.0;
+    bool m_rotateRayValid = false;
+    double m_rotateRayStartAngle = 0.0;
+    bool m_grabWithTrigger = false;
+    int m_dragHand = 0;
     VrGhostPreview m_ghost;
     bool m_ghostForDrag = false;
+    bool m_createDrawing = false;
+    bool m_createDrawMoved = false;
+    VrGhostPreview m_createInitialGhost;
+    QVector3D m_createDrawStart;
+    QVector3D m_createDrawPortOrigin;
+    QVector3D m_createDrawPortDir;
+    int m_createDrawHost = 0;
+    int m_createDrawPort = -1;
+    double m_createDrawProjectionRef = 0.0;
     VrSelection m_linkSource;
     bool m_hasLinkSource = false;
     std::function<bool(const QVector3D &, const QVector3D &,

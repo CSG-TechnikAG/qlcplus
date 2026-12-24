@@ -6,6 +6,7 @@
 #include <QtTest>
 #include <QColor>
 #include <QImage>
+#include <QtMath>
 
 #include "vrinteraction_test.h"
 #include "ui/vrpanel.h"
@@ -174,6 +175,7 @@ void VrInteraction_Test::hostUiCommandsAndDisabledStates()
     VrHostUi ui;
     ui.update(settings, false, false, 0.2, VrSelection(), scene,
               { 42 }, { QStringLiteral("Moving Head 1 - a very long fixture name that needs elision") },
+              { true },
               false, QStringLiteral("This OpenXR runtime (SteamVR) does not offer passthrough"));
     const VrPanel &wrist = ui.wristPanel();
     QVERIFY(wrist.widget("live_preview") != nullptr);
@@ -197,10 +199,14 @@ void VrInteraction_Test::hostUiCommandsAndDisabledStates()
                  wrist.widgetRect("live_preview").top()) < 2.0);
     QVERIFY(ui.radialPanel().widget("fixture_list") != nullptr);
     QCOMPARE(ui.radialPanel().widget("fixture_list")->items.size(), 1);
+    QCOMPARE(ui.fixtureIdAt(0), quint32(42));
+    QVERIFY(ui.fixtureIsPlaced(0));
     const VrPanel &bar = ui.bottomBar();
     QVERIFY(bar.isHorizontal());
     QVERIFY(bar.widget("tool_select") != nullptr);
     QVERIFY(bar.widget("tool_truss")->enabled);
+    // Fixtures that are already placed in the scene still keep the tool
+    // available (selecting them is handled by the host).
     QVERIFY(bar.widget("tool_fixture")->enabled);
     QVERIFY(bar.widget("toggle_settings") != nullptr);
     QCOMPARE(bar.widget("toggle_settings")->icon, VrIconType::Cog);
@@ -214,7 +220,7 @@ void VrInteraction_Test::hostUiCommandsAndDisabledStates()
     QCOMPARE(barCmd.type, VrUiCommandType::SettingsToggled);
 
     ui.update(settings, true, false, 0.2, VrSelection(), scene,
-              { 42 }, { QStringLiteral("Fixture") }, true, QString("alpha blend"),
+              { 42 }, { QStringLiteral("Fixture") }, { true }, true, QString("alpha blend"),
               VrTool::Select, true);
     QVERIFY(!ui.radialPanel().widget("undo")->enabled);
     QVERIFY(!ui.radialPanel().widget("redo")->enabled);
@@ -252,7 +258,7 @@ void VrInteraction_Test::hostUiCommandsAndDisabledStates()
     envScene.environment.name = "room.glb";
     envScene.environment.offset = QVector3D(0.5f, -0.25f, 0.0f);
     envScene.environment.yaw = 15.0;
-    ui.update(defaults, false, false, 0.2, VrSelection(), envScene, {}, {}, true, "blend");
+    ui.update(defaults, false, false, 0.2, VrSelection(), envScene, {}, {}, {}, true, "blend");
     QVERIFY(ui.wristPanel().widget("passthrough")->enabled);
     QVERIFY(qAbs(ui.wristPanel().widget("passthrough")->value) < 1e-6);
     QVERIFY(ui.wristPanel().widget("quality_tier") != nullptr);
@@ -274,18 +280,19 @@ void VrInteraction_Test::hostUiCommandsAndDisabledStates()
     ev.widgetId = "align_env";
     QVERIFY(ui.processEvent(ev, cmd));
     QCOMPARE(cmd.type, VrUiCommandType::EnvironmentAlignTool);
-    ui.update(defaults, true, false, 0.2, VrSelection(), envScene, {}, {}, true, "blend");
+    ui.update(defaults, true, false, 0.2, VrSelection(), envScene, {}, {}, {}, true, "blend");
     QVERIFY(!ui.radialPanel().widget("env_offset_x")->enabled);
 
     VrSelection trussSel;
     trussSel.type = VrObjectType::Truss;
     trussSel.id = 1;
-    ui.update(settings, false, true, 0.2, trussSel, scene, {}, {}, true, QString("blend"));
+    ui.update(settings, false, true, 0.2, trussSel, scene, {}, {}, {}, true, QString("blend"));
     const VrPanel &props = ui.propertyPanel();
     for (const char *id : { "prop_x", "prop_y", "prop_z", "prop_yaw", "prop_length",
                             "prop_width", "prop_height", "prop_bay_length",
                             "prop_visible", "prop_color", "prop_place_floor", "prop_delete" })
         QVERIFY2(props.widget(QString::fromLatin1(id)) != nullptr, id);
+    QCOMPARE(props.widget("prop_yaw")->step, 90.0);
     ev.widgetId = "prop_length"; ev.value = 3.0;
     QVERIFY(ui.processEvent(ev, cmd));
     QCOMPARE(cmd.type, VrUiCommandType::TrussPropertyChanged);
@@ -432,6 +439,12 @@ void VrInteraction_Test::interactionSelectionGrabRollbackAndTimeout()
     interaction.processInput(frame);
     QCOMPARE(interaction.preview().selected.type, VrObjectType::Truss);
     QCOMPARE(interaction.preview().selected.id, 1);
+    VrInputFrame selectRelease = frame;
+    selectRelease.dominant.triggerPressed = false;
+    selectRelease.dominant.triggerDown = false;
+    selectRelease.dominant.triggerReleased = true;
+    interaction.processInput(selectRelease);
+    QVERIFY(!interaction.preview().dragging);
 
     // The secondary controller can also select with its aim ray.
     interaction.clearSelection();
@@ -446,6 +459,11 @@ void VrInteraction_Test::interactionSelectionGrabRollbackAndTimeout()
     interaction.processInput(secondarySelect);
     QCOMPARE(interaction.preview().selected.type, VrObjectType::Truss);
     QCOMPARE(interaction.preview().selected.id, 1);
+    secondarySelect.secondary.triggerPressed = false;
+    secondarySelect.secondary.triggerDown = false;
+    secondarySelect.secondary.triggerReleased = true;
+    interaction.processInput(secondarySelect);
+    QVERIFY(!interaction.preview().dragging);
 
     // Grip grab and move with grid snapping.
     VrInputFrame grab;
@@ -557,15 +575,28 @@ void VrInteraction_Test::interactionGizmoSnappingAndTrackingLoss()
     QVERIFY(qAbs(pos.y() - 0.5f) < 0.001f);
     QVERIFY(qAbs(pos.z() - 3.0f) < 0.001f);
 
-    // Rotation snaps to angle snap.
+    // Truss rotation only uses 90-degree increments (independent of angleSnap).
     sel.type = VrObjectType::Truss;
     interaction.select(sel);
     interaction.beginGizmoDrag(VrDragKind::RotateZ);
-    interaction.updateDragRay(QVector3D(1.0f, 0.5f, 4.0f), QVector3D(0.4f, -0.6f, -1));
+    interaction.updateDragRay(QVector3D(1.45f, 0.5f, 4.0f), QVector3D(0, 0, -1));
+    const float a80 = qDegreesToRadians(80.0f);
+    interaction.updateDragRay(QVector3D(1.0f + 0.45f * qCos(a80),
+                                        0.5f + 0.45f * qSin(a80), 4.0f),
+                              QVector3D(0, 0, -1));
     interaction.commitDrag();
     QVERIFY(interaction.takeRequest(req));
     QCOMPARE(req.commandType, QString("RotateTruss"));
     QVERIFY(req.params.contains("yawDeg"));
+    QCOMPARE(req.params.value("yawDeg").toDouble(), 90.0);
+
+    QVERIFY(interaction.requestRotateTruss(1, 78.0));
+    QVERIFY(interaction.takeRequest(req));
+    QCOMPARE(req.commandType, QString("RotateTruss"));
+    QCOMPARE(req.params.value("yawDeg").toDouble(), 90.0);
+    QVERIFY(interaction.requestRotateTruss(1, -78.0));
+    QVERIFY(interaction.takeRequest(req));
+    QCOMPARE(req.params.value("yawDeg").toDouble(), -90.0);
 
     // Tracking loss during drag cancels and never emits a request.
     interaction.select(sel);
@@ -588,7 +619,7 @@ void VrInteraction_Test::interactionTrussTools()
     Preview3DScene scene = baseScene();
     interaction.setScene(scene);
 
-    // Create truss via aim ray onto the stage.
+    // Quick trigger click creates the default-length truss on release.
     interaction.setTool(VrTool::CreateTruss);
     TrussPiece prototype;
     prototype.type = TrussType::Box;
@@ -610,15 +641,83 @@ void VrInteraction_Test::interactionTrussTools()
     frame.dominant.triggerDown = true;
     interaction.processInput(frame);
     EditRequestMessage req;
+    QVERIFY(!interaction.takeRequest(req)); // wait for release to decide length
+    frame.dominant.triggerPressed = false;
+    frame.dominant.triggerDown = false;
+    frame.dominant.triggerReleased = true;
+    interaction.processInput(frame);
     QVERIFY(interaction.takeRequest(req));
     QCOMPARE(req.commandType, QString("AddTruss"));
     QVERIFY(req.params.contains("truss"));
     const QVariantMap trussMap = req.params.value("truss").toMap();
     QVERIFY(qAbs(trussMap.value("pos").value<QVector3D>().z()) < 0.01f);
+    QVERIFY(qAbs(trussMap.value("length").toDouble() - 2.0) < 0.01);
+    interaction.deliverEditResult(EditResultMessage{ req.transactionId, true, 0, QString(), 8, QVariantMap() });
+
+    // Hold trigger and draw the truss by length: from (1,1) to (1,2) on the stage.
+    frame = VrInputFrame();
+    frame.trackingValid = true;
+    frame.dominant.valid = true;
+    frame.dominant.aimOrigin = QVector3D(1.0f, 1.0f, 3.0f);
+    frame.dominant.aimDirection = QVector3D(0, 0, -1);
+    interaction.processInput(frame);
+    frame.dominant.triggerPressed = true;
+    frame.dominant.triggerDown = true;
+    interaction.processInput(frame);
+    frame.dominant.triggerPressed = false;
+    frame.dominant.aimOrigin = QVector3D(1.0f, 2.0f, 3.0f);
+    interaction.processInput(frame);
+    const VrGhostPreview drawnGhost = interaction.preview().ghost;
+    QVERIFY(drawnGhost.active);
+    QVERIFY(qAbs(drawnGhost.length - 1.0) < 0.01);
+    QVERIFY(qAbs(drawnGhost.pos.x() - 1.0f) < 0.01f);
+    QVERIFY(qAbs(drawnGhost.pos.y() - 1.5f) < 0.01f);
+    QVERIFY(!interaction.takeRequest(req)); // still drawing
+    frame.dominant.triggerDown = false;
+    frame.dominant.triggerReleased = true;
+    interaction.processInput(frame);
+    QVERIFY(interaction.takeRequest(req));
+    QCOMPARE(req.commandType, QString("AddTruss"));
+    const QVariantMap drawnMap = req.params.value("truss").toMap();
+    QVERIFY(qAbs(drawnMap.value("length").toDouble() - 1.0) < 0.01);
+    const QVector3D drawnPos = drawnMap.value("pos").value<QVector3D>();
+    QVERIFY(qAbs(drawnPos.x() - 1.0f) < 0.01f);
+    QVERIFY(qAbs(drawnPos.y() - 1.5f) < 0.01f);
+    const QVector3D drawnAxis = drawnMap.value("rot").value<QQuaternion>()
+            .rotatedVector(QVector3D(1, 0, 0));
+    QVERIFY(qAbs(drawnAxis.x()) < 0.01f);
+    QVERIFY(qAbs(drawnAxis.y() - 1.0f) < 0.01f);
+    interaction.deliverEditResult(EditResultMessage{ req.transactionId, true, 0, QString(), 8, QVariantMap() });
+
+    // Hold trigger on a free port and draw a linked truss by length.
+    interaction.setTool(VrTool::CreateTruss);
+    const QList<TrussPortData> ports = trussLocalPorts(TrussType::Box, 2.0, 0.3, 0.3);
+    const QVector3D portWorld = scene.trusses.first().pos + ports.last().localPos;
+    VrInputFrame portFrame;
+    portFrame.trackingValid = true;
+    portFrame.dominant.valid = true;
+    portFrame.dominant.aimOrigin = portWorld + QVector3D(0, 0, 1.0f);
+    portFrame.dominant.aimDirection = QVector3D(0, 0, -1);
+    interaction.processInput(portFrame);
+    QVERIFY(interaction.preview().ghost.active);
+    QVERIFY(interaction.preview().ghost.trussId < 0);
+    portFrame.dominant.triggerPressed = true;
+    portFrame.dominant.triggerDown = true;
+    interaction.processInput(portFrame);
+    portFrame.dominant.triggerPressed = false;
+    portFrame.dominant.aimDirection = QVector3D(1.5f, 0.0f, -1.0f).normalized();
+    interaction.processInput(portFrame);
+    portFrame.dominant.triggerDown = false;
+    portFrame.dominant.triggerReleased = true;
+    interaction.processInput(portFrame);
+    QVERIFY(interaction.takeRequest(req));
+    QCOMPARE(req.commandType, QString("AddTruss"));
+    QVERIFY(req.params.contains("links"));
+    const QVariantMap linkedMap = req.params.value("truss").toMap();
+    QVERIFY(qAbs(linkedMap.value("length").toDouble() - 1.5) < 0.05);
     interaction.deliverEditResult(EditResultMessage{ req.transactionId, true, 0, QString(), 8, QVariantMap() });
 
     // Creating on a free port produces truss + link in one AddTruss command.
-    const QList<TrussPortData> ports = trussLocalPorts(TrussType::Box, 2.0, 0.3, 0.3);
     QVERIFY(!ports.isEmpty());
     QVERIFY(interaction.requestCreateTruss(prototype, QVector3D(), 0.0, 1, 0));
     QVERIFY(interaction.takeRequest(req));
@@ -677,6 +776,135 @@ void VrInteraction_Test::interactionTrussTools()
     QVERIFY(interaction.takeRequest(req));
     QCOMPARE(req.commandType, QString("SetTrussProperties"));
     QCOMPARE(req.params.value("id").toInt(), 1);
+}
+
+void VrInteraction_Test::interactionLinkedOutlineTriggerDragAndDrawing()
+{
+    // Linked trusses rotated 90 degrees: the selection box follows the
+    // connected structure and its orientation.
+    VrInteraction outlineInteraction;
+    Preview3DScene linked = baseScene();
+    linked.trusses.clear();
+    const QQuaternion rot = QQuaternion::fromAxisAndAngle(QVector3D(0, 0, 1), 90.0f);
+    TrussPiece t1;
+    t1.id = 1;
+    t1.length = 2.0; t1.width = 0.3; t1.height = 0.3; t1.bayLength = 0.5;
+    t1.pos = QVector3D(0.0f, 0.0f, 3.0f);
+    t1.rot = rot;
+    TrussPiece t2 = t1;
+    t2.id = 2;
+    t2.pos = QVector3D(0.0f, 2.0f, 3.0f);
+    linked.trusses << t1 << t2;
+    TrussLinkData link;
+    link.a = 1; link.aPort = 1; link.b = 2; link.bPort = 0;
+    linked.links << link;
+    outlineInteraction.setScene(linked);
+    VrSelection sel;
+    sel.type = VrObjectType::Truss;
+    sel.id = 1;
+    QVector3D center, half;
+    QQuaternion orientation;
+    outlineInteraction.selectionOutline(sel, center, half, orientation);
+    QVERIFY(qAbs(center.x()) < 0.01f);
+    QVERIFY(qAbs(center.y() - 1.0f) < 0.01f);
+    QVERIFY(qAbs(center.z() - 3.0f) < 0.01f);
+    QVERIFY(qAbs(half.x() - 2.0f) < 0.01f);
+    QVERIFY(qAbs(half.y() - 0.15f) < 0.01f);
+    QVERIFY(qAbs(half.z() - 0.15f) < 0.01f);
+    const QVector3D localX = orientation.rotatedVector(QVector3D(1, 0, 0));
+    QVERIFY(qAbs(localX.x()) < 0.01f);
+    QVERIFY(qAbs(localX.y() - 1.0f) < 0.01f);
+    // Both truss ends lie inside the oriented outline.
+    const QVector3D localA = orientation.conjugated().rotatedVector(
+                QVector3D(0, -1, 3) - center);
+    const QVector3D localB = orientation.conjugated().rotatedVector(
+                QVector3D(0, 3, 3) - center);
+    QVERIFY(qAbs(localA.x()) <= half.x() + 0.01f);
+    QVERIFY(qAbs(localB.x()) <= half.x() + 0.01f);
+
+    // Trigger-held free movement drags a selected/targeted truss in all axes.
+    VrInteraction interaction;
+    interaction.setConfig(VrInteractionConfig{ 0.25, 15, 0.25, true });
+    interaction.setScene(baseScene());
+    VrInputFrame frame;
+    frame.trackingValid = true;
+    frame.dominant.valid = true;
+    frame.dominant.aimOrigin = QVector3D(1.0f, 0.5f, 4.0f);
+    frame.dominant.aimDirection = QVector3D(0, 0, -1);
+    frame.dominant.gripValid = true;
+    frame.dominant.gripPos = QVector3D(1.0f, 0.5f, 3.5f);
+    frame.dominant.triggerPressed = true;
+    frame.dominant.triggerDown = true;
+    interaction.processInput(frame);
+    QCOMPARE(interaction.preview().selected.type, VrObjectType::Truss);
+    QCOMPARE(interaction.preview().selected.id, 1);
+    QVERIFY(interaction.preview().dragging);
+    QCOMPARE(interaction.preview().drag, VrDragKind::Grab);
+    frame.dominant.triggerPressed = false;
+    frame.dominant.gripPos = QVector3D(1.5f, 0.75f, 3.75f);
+    interaction.processInput(frame);
+    const VrGhostPreview moveGhost = interaction.preview().ghost;
+    QVERIFY(moveGhost.active);
+    QVERIFY(qAbs(moveGhost.pos.x() - 1.5f) < 0.01f);
+    QVERIFY(qAbs(moveGhost.pos.y() - 0.75f) < 0.01f);
+    QVERIFY(qAbs(moveGhost.pos.z() - 3.25f) < 0.01f);
+    QVERIFY(qAbs(findTruss(interaction.scene(), 1).pos.x() - 1.0f) < 0.01f);
+    frame.dominant.gripPos = QVector3D(1.5f, 0.75f, 3.75f);
+    frame.dominant.triggerDown = false;
+    frame.dominant.triggerReleased = true;
+    interaction.processInput(frame);
+    QVERIFY(!interaction.preview().dragging);
+    EditRequestMessage req;
+    QVERIFY(interaction.takeRequest(req));
+    QCOMPARE(req.commandType, QString("MoveTruss"));
+    QCOMPARE(req.params.value("id").toInt(), 1);
+    QCOMPARE(req.params.value("pos").value<QVector3D>(), moveGhost.pos);
+    interaction.deliverEditResult(EditResultMessage{ req.transactionId, true, 0, QString(), 8, QVariantMap() });
+
+    // The secondary controller can also trigger-drag a truss.
+    VrInputFrame secondary;
+    secondary.trackingValid = true;
+    secondary.dominant.valid = true;
+    secondary.dominant.aimOrigin = QVector3D(10.0f, 10.0f, 10.0f);
+    secondary.dominant.aimDirection = QVector3D(1, 0, 0);
+    secondary.secondary.valid = true;
+    secondary.secondary.aimOrigin = QVector3D(1.0f, 0.5f, 4.0f);
+    secondary.secondary.aimDirection = QVector3D(0, 0, -1);
+    secondary.secondary.gripValid = true;
+    secondary.secondary.gripPos = QVector3D(1.0f, 0.5f, 3.5f);
+    secondary.secondary.triggerPressed = true;
+    secondary.secondary.triggerDown = true;
+    interaction.processInput(secondary);
+    QVERIFY(interaction.preview().dragging);
+    secondary.secondary.triggerPressed = false;
+    secondary.secondary.gripPos = QVector3D(1.5f, 0.75f, 3.75f);
+    interaction.processInput(secondary);
+    const QVector3D secondaryGhost = interaction.preview().ghost.pos;
+    QVERIFY(qAbs(secondaryGhost.x() - 1.5f) < 0.01f);
+    secondary.secondary.triggerDown = false;
+    secondary.secondary.triggerReleased = true;
+    interaction.processInput(secondary);
+    QVERIFY(interaction.takeRequest(req));
+    QCOMPARE(req.commandType, QString("MoveTruss"));
+    interaction.deliverEditResult(EditResultMessage{ req.transactionId, true, 0, QString(), 8, QVariantMap() });
+
+    // A quick trigger click selects without moving and emits no edit request.
+    VrInputFrame click;
+    click.trackingValid = true;
+    click.dominant.valid = true;
+    click.dominant.aimOrigin = QVector3D(1.0f, 0.5f, 4.0f);
+    click.dominant.aimDirection = QVector3D(0, 0, -1);
+    click.dominant.gripValid = true;
+    click.dominant.gripPos = QVector3D(1.0f, 0.5f, 3.5f);
+    click.dominant.triggerPressed = true;
+    click.dominant.triggerDown = true;
+    interaction.processInput(click);
+    click.dominant.triggerPressed = false;
+    click.dominant.triggerReleased = true;
+    click.dominant.triggerDown = false;
+    interaction.processInput(click);
+    QVERIFY(!interaction.takeRequest(req));
+    QCOMPARE(interaction.preview().selected.id, 1);
 }
 
 void VrInteraction_Test::interactionFixtureToolsAndModeLock()

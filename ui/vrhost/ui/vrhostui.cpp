@@ -108,7 +108,7 @@ void VrHostUi::buildPropertyPanel(const VrInteractionPreview &preview,
         m_property.addStepper("prop_x", VrPanel::tr("X"), t->pos.x(), -50, 50, 0.25, !operateMode, disabledReason);
         m_property.addStepper("prop_y", VrPanel::tr("Y"), t->pos.y(), -50, 50, 0.25, !operateMode, disabledReason);
         m_property.addStepper("prop_z", VrPanel::tr("Z"), t->pos.z(), -5, 30, 0.25, !operateMode, disabledReason);
-        m_property.addStepper("prop_yaw", VrPanel::tr("Yaw"), yaw, -180, 180, 15, !operateMode, disabledReason);
+        m_property.addStepper("prop_yaw", VrPanel::tr("Yaw"), yaw, -180, 180, 90, !operateMode, disabledReason);
         m_property.addStepper("prop_length", VrPanel::tr("Length"), t->length, 0.5, 20, 0.5, !operateMode, disabledReason);
         m_property.addStepper("prop_width", VrPanel::tr("Width"), t->width, 0.1, 2.0, 0.05, !operateMode, disabledReason);
         m_property.addStepper("prop_height", VrPanel::tr("Height"), t->height, 0.1, 2.0, 0.05, !operateMode, disabledReason);
@@ -178,16 +178,28 @@ void VrHostUi::setTrussParam(const QString &param, int index, double value)
     }
 }
 
+quint32 VrHostUi::fixtureIdAt(int index) const
+{
+    return (index >= 0 && index < m_fixtureIds.size()) ? m_fixtureIds.at(index) : 0;
+}
+
+bool VrHostUi::fixtureIsPlaced(int index) const
+{
+    return (index >= 0 && index < m_fixturePlaced.size()) ? m_fixturePlaced.at(index) : false;
+}
+
 void VrHostUi::update(const VrSettings &settings, bool operateMode, bool livePreview,
                       double ambient, const VrSelection &selection,
                       const Preview3DScene &scene,
-                      const QList<quint32> &unplacedFixtureIds,
-                      const QStringList &unplacedFixtureNames,
+                      const QList<quint32> &fixtureIds,
+                      const QStringList &fixtureNames,
+                      const QList<bool> &fixturePlaced,
                       bool passthroughAvailable, const QString &passthroughExplanation,
                       VrTool currentTool, bool settingsOpen)
 {
     m_settings = settings;
-    m_unplacedFixtureIds = unplacedFixtureIds;
+    m_fixtureIds = fixtureIds;
+    m_fixturePlaced = fixturePlaced;
     m_scene = scene;
     m_operate = operateMode;
     m_selection = selection;
@@ -229,6 +241,13 @@ void VrHostUi::update(const VrSettings &settings, bool operateMode, bool livePre
     m_wrist.addSelector("quality_tier", VrPanel::tr("Quality tier"), tierItems, tierSel);
     m_wrist.endColumns();
 
+    int fixtureSelection = 0;
+    if (const VrWidget *oldFixtureList = m_radial.widget("fixture_list"))
+        fixtureSelection = oldFixtureList->selected;
+    if (fixtureSelection < 0 || fixtureSelection >= fixtureIds.size() ||
+        fixtureSelection >= fixtureNames.size())
+        fixtureSelection = 0;
+
     m_radial.clear();
     m_radial.addLabel(VrPanel::tr("Mode: %1").arg(m_modeBadge));
     m_radial.addButton("toggle_settings", VrPanel::tr("VR settings"));
@@ -247,13 +266,15 @@ void VrHostUi::update(const VrSettings &settings, bool operateMode, bool livePre
                         VrPanel::tr("Editing is disabled in Operate mode"));
     m_radial.addButton("tool_truss", VrPanel::tr("Create truss"), !operateMode,
                        VrPanel::tr("Editing is disabled in Operate mode"));
-    m_radial.addList("fixture_list", VrPanel::tr("Patched, unplaced fixtures"),
-                     unplacedFixtureNames, 0, !operateMode && !unplacedFixtureNames.isEmpty(),
+    const bool hasFixtures = !fixtureIds.isEmpty() && !fixtureNames.isEmpty();
+    m_radial.addList("fixture_list", VrPanel::tr("Fixtures"),
+                     fixtureNames, fixtureSelection, !operateMode && hasFixtures,
                      operateMode ? VrPanel::tr("Editing is disabled in Operate mode")
-                                 : VrPanel::tr("No patched-but-unplaced fixtures"));
-    m_radial.addButton("tool_fixture", VrPanel::tr("Place selected fixture"),
-                       !operateMode && !unplacedFixtureNames.isEmpty() && !unplacedFixtureIds.isEmpty(),
-                       VrPanel::tr("Select a patched, unplaced fixture first"));
+                                 : VrPanel::tr("No fixtures in project"));
+    m_radial.addButton("tool_fixture", VrPanel::tr("Place / select fixture"),
+                       !operateMode && hasFixtures,
+                       operateMode ? VrPanel::tr("Editing is disabled in Operate mode")
+                                   : VrPanel::tr("No fixtures in project"));
     m_radial.addButton("undo", VrPanel::tr("Undo"), !operateMode);
     m_radial.addButton("redo", VrPanel::tr("Redo"), !operateMode);
     m_radial.addButton("recenter", VrPanel::tr("Recenter VR"));
@@ -287,11 +308,10 @@ void VrHostUi::update(const VrSettings &settings, bool operateMode, bool livePre
                               !operateMode, currentTool == VrTool::CreateTruss, editReason);
     m_bottomBar.addIconButton("tool_link", VrPanel::tr("Link"), VrIconType::Link,
                               !operateMode, currentTool == VrTool::Link, editReason);
-    const bool fixturesAvailable = !operateMode && !unplacedFixtureIds.isEmpty() &&
-            !unplacedFixtureNames.isEmpty();
+    const bool fixturesAvailable = !operateMode && hasFixtures;
     m_bottomBar.addIconButton("tool_fixture", VrPanel::tr("Fixture"), VrIconType::Fixture,
                               fixturesAvailable, currentTool == VrTool::PlaceFixture,
-                              operateMode ? editReason : VrPanel::tr("No patched, unplaced fixtures"));
+                              operateMode ? editReason : VrPanel::tr("No fixtures in project"));
     if (scene.environment.mode == EnvironmentMode::Imported)
         m_bottomBar.addIconButton("tool_align", VrPanel::tr("Align"), VrIconType::Align,
                                   !operateMode, currentTool == VrTool::AlignEnvironment, editReason);

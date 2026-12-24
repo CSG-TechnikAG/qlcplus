@@ -7,6 +7,7 @@
 #include <QDateTime>
 #include <QElapsedTimer>
 #include <QFileInfo>
+#include <QMap>
 #include <QSharedPointer>
 
 #include "hostrenderthread.h"
@@ -614,19 +615,29 @@ void HostRenderThread::runOpenXr()
                 settingsVisible != lastUiSettingsOpen ||
                 settings != lastUiSettings)
             {
-                QList<quint32> unplacedIds;
-                QStringList unplacedNames;
+                QMap<quint32, const FixturePlacement *> fixtureById;
                 for (const FixturePlacement &p : scene.placements)
                 {
-                    if (!p.placed)
-                    {
-                        unplacedIds << p.key.fixtureId;
-                        unplacedNames << (p.name.isEmpty() ? QString::number(p.key.fixtureId) : p.name);
-                    }
+                    auto it = fixtureById.find(p.key.fixtureId);
+                    if (it == fixtureById.end())
+                        fixtureById.insert(p.key.fixtureId, &p);
+                    else if (p.key.headIndex == 0 && p.key.linkedIndex == 0)
+                        it.value() = &p;
+                }
+                QList<quint32> fixtureIds;
+                QStringList fixtureNames;
+                QList<bool> fixturePlaced;
+                for (auto it = fixtureById.constBegin(); it != fixtureById.constEnd(); ++it)
+                {
+                    const FixturePlacement *p = it.value();
+                    fixtureIds << it.key();
+                    fixtureNames << (p->name.isEmpty() ? QString::number(it.key()) : p->name);
+                    fixturePlaced << p->placed;
                 }
                 hostUi.update(settings, currentMode == 1, scene.livePreview,
                               scene.lighting.ambientLevel, currentSelection, scene,
-                              unplacedIds, unplacedNames, ptAvailableEffective, ptExplanation,
+                              fixtureIds, fixtureNames, fixturePlaced,
+                              ptAvailableEffective, ptExplanation,
                               interaction.tool(), settingsVisible);
                 panelsDirty = false;
                 panelsRenderDirty = true;
@@ -929,7 +940,19 @@ void HostRenderThread::runOpenXr()
                     {
                         const int idx = hostUi.radialPanel().widget("fixture_list") != nullptr
                                 ? hostUi.radialPanel().widget("fixture_list")->selected : 0;
-                        interaction.setPlaceFixtureId(hostUi.unplacedFixtureIds().value(idx));
+                        const quint32 fid = hostUi.fixtureIdAt(idx);
+                        if (fid != 0 && hostUi.fixtureIsPlaced(idx))
+                        {
+                            VrSelection fixtureSel;
+                            fixtureSel.type = VrObjectType::Fixture;
+                            fixtureSel.id = int(fid);
+                            interaction.select(fixtureSel);
+                            interaction.setTool(VrTool::Select);
+                            radialVisible = false;
+                            panelsDirty = true;
+                            break;
+                        }
+                        interaction.setPlaceFixtureId(fid);
                     }
                     if (tool == VrTool::CreateTruss)
                     {
@@ -957,7 +980,9 @@ void HostRenderThread::runOpenXr()
                     panelsDirty = true;
                     break;
                 case VrUiCommandType::FixtureSelected:
-                    interaction.setPlaceFixtureId(hostUi.unplacedFixtureIds().value(cmd.intValue));
+                    interaction.setPlaceFixtureId(
+                                hostUi.fixtureIsPlaced(cmd.intValue)
+                                ? 0 : hostUi.fixtureIdAt(cmd.intValue));
                     panelsDirty = true;
                     break;
                 case VrUiCommandType::TrussPlaceOnFloor:
@@ -1306,8 +1331,10 @@ void HostRenderThread::runOpenXr()
             }
             const VrInteractionPreview preview = interaction.preview();
             QVector3D selCenter, selHalf;
+            QQuaternion selOrientation;
             if (preview.selected.isValid())
-                interaction.selectionOutline(preview.selected, selCenter, selHalf);
+                interaction.selectionOutline(preview.selected, selCenter, selHalf,
+                                             selOrientation);
             // Update previous input edges.
             for (int hand = 0; hand < 2; ++hand)
             {
@@ -1402,7 +1429,7 @@ void HostRenderThread::runOpenXr()
                 overlay.hasSelectionBounds = preview.selected.isValid();
                 overlay.selectionCenter = selCenter;
                 overlay.selectionHalfExtents = selHalf;
-                overlay.selectionOrientation = QQuaternion();
+                overlay.selectionOrientation = selOrientation;
                 overlay.modeBadge = hostUi.modeBadge();
                 overlay.notice = preview.notice;
                 overlay.noticeError = preview.noticeIsError;

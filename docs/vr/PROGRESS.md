@@ -152,6 +152,14 @@ Post-M8 real-hardware fixes:
   Greenstein phase) so beams form physically in smoke and tint/dim with
   fixtures; Show beams off disables light scattering while keeping ambient
   smoke. Flat smoke billboards are replaced by the volume pass on Vulkan.
+- VR editing controls: the Fixture tool is enabled whenever patched fixtures
+  exist (listing all of them; unplaced ones are placed, already placed ones are
+  selected); the orange selection outline encloses the whole linked-truss
+  component in the selected truss orientation; holding trigger on a truss moves
+  it freely with the controller while a quick click only selects; truss rotation
+  uses 90° increments in drags and the property panel; Create truss supports
+  holding trigger and drawing the length along the floor/stage or outward from a
+  free port (quick click keeps the default length).
 
 M8 release checklist status:
 - Default-off and rollback: VR settings default `enabled=false`; disabling VR stops the host; deleting the helper leaves normal QLC+ 4 and projects working.

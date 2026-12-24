@@ -98,14 +98,16 @@ public:
     void update(const VrSettings &settings, bool operateMode, bool livePreview,
                 double ambient, const VrSelection &selection,
                 const Preview3DScene &scene,
-                const QList<quint32> &unplacedFixtureIds,
-                const QStringList &unplacedFixtureNames,
+                const QList<quint32> &fixtureIds,
+                const QStringList &fixtureNames,
+                const QList<bool> &fixturePlaced,
                 bool passthroughAvailable, const QString &passthroughExplanation,
                 VrTool currentTool = VrTool::Select, bool settingsOpen = false);
     bool processEvent(const VrUiEvent &event, VrUiCommand &command) const;
 
     TrussPiece currentTrussPrototype() const;
-    QList<quint32> unplacedFixtureIds() const { return m_unplacedFixtureIds; }
+    quint32 fixtureIdAt(int index) const;
+    bool fixtureIsPlaced(int index) const;
     void setTrussParam(const QString &param, int index, double value);
     QString modeBadge() const { return m_modeBadge; }
     QString lastNotice() const { return m_lastNotice; }
@@ -129,7 +131,8 @@ private:
     QString m_lastNotice;
     bool m_operate = false;
     bool m_hasFixtureSelection = false;
-    QList<quint32> m_unplacedFixtureIds;
+    QList<quint32> m_fixtureIds;
+    QList<bool> m_fixturePlaced;
 };
 
 } // namespace vr
