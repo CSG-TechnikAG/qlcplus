@@ -18,6 +18,7 @@
 #include "ui/vroverlay.h"
 #include "interaction/vrorigin.h"
 #include "interaction/vrinteraction.h"
+#include "scene/trussgeometry.h"
 #include "vrpassthrough.h"
 #include "protocol/vrprotocol.h"
 
@@ -846,7 +847,9 @@ void HostRenderThread::runOpenXr()
                 const QVector3D origin = rig.physicalToWorld(src.aimPos);
                 const QVector3D dir = rig.physicalToWorld(src.aimRot)
                         .rotatedVector(QVector3D(0, 1, 0)).normalized();
-                const double maxRay = 5.0;
+                const bool portTool = (interaction.tool() == VrTool::Link ||
+                                       interaction.tool() == VrTool::CreateTruss);
+                const double maxRay = portTool ? 12.0 : 5.0;
                 double bestT = maxRay;
                 bool hit = false;
                 bool clickable = false;
@@ -887,6 +890,41 @@ void HostRenderThread::runOpenXr()
                         bestT = wallT;
                         hit = true;
                         clickable = true;
+                    }
+                }
+                if (portTool)
+                {
+                    const Preview3DScene &portScene = translator.scene();
+                    const double radius = (interaction.tool() == VrTool::Link)
+                            ? 0.17 : 0.12;
+                    const QVector3D u = dir.normalized();
+                    for (const TrussPiece &truss : portScene.trusses)
+                    {
+                        if (!truss.visible)
+                            continue;
+                        const QList<TrussPortData> ports = trussLocalPorts(
+                                    truss.type, truss.length, truss.width, truss.height);
+                        const TrussXformData xf{ truss.rot, truss.pos };
+                        for (const TrussPortData &port : ports)
+                        {
+                            const QVector3D world = xf.apply(port.localPos);
+                            const QVector3D oc = origin - world;
+                            const double b = QVector3D::dotProduct(oc, u);
+                            const double c = QVector3D::dotProduct(oc, oc) -
+                                    radius * radius;
+                            const double disc = b * b - c;
+                            if (disc < 0.0)
+                                continue;
+                            double tHit = -b - qSqrt(disc);
+                            if (tHit < 0.0)
+                                tHit = -b + qSqrt(disc);
+                            if (tHit >= 0.0 && tHit < bestT)
+                            {
+                                bestT = tHit;
+                                hit = true;
+                                clickable = true;
+                            }
+                        }
                     }
                 }
                 rayInfo[hand].hasEnd = true;

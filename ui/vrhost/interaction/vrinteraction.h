@@ -123,6 +123,15 @@ struct VrGhostPreview
     QColor color = QColor(120, 220, 255);
 };
 
+struct VrLinkPortPreview
+{
+    QVector3D pos;
+    QVector3D direction = QVector3D(1, 0, 0);
+    bool linked = false;
+    bool hovered = false;
+    bool source = false;
+};
+
 struct VrInteractionPreview
 {
     VrSelection selected;
@@ -144,6 +153,7 @@ struct VrInteractionPreview
     bool hasEnvironmentPreview = false;
     EnvironmentDesc environmentPreview;
     int hoverMolleton = -1;
+    QList<VrLinkPortPreview> linkPorts;
 };
 
 class VrInteraction
@@ -214,6 +224,11 @@ public:
     bool requestCreateTruss(const TrussPiece &prototype, const QVector3D &pos,
                             double yaw, int snapTrussId = -1, int snapPort = -1,
                             bool snapToGrid = true);
+    bool requestCreateTrussOriented(const TrussPiece &prototype, const QVector3D &pos,
+                                    const QQuaternion &rotation);
+    bool requestCreateTrussLinked(const TrussPiece &prototype, const QVector3D &pos,
+                                  const QQuaternion &rotation,
+                                  int hostId, int hostPort);
     bool requestLinkPorts(int aId, int aPort, int bId, int bPort);
     bool requestSetEnvironment(const EnvironmentDesc &environment);
     bool requestSetMolleton(int side, bool enabled);
@@ -239,7 +254,8 @@ private:
     const FixturePlacement *findPlacement(const FixturePlacementKey &key) const;
     const FixturePlacement *findFixture(quint32 fixtureId) const;
     bool pickPort(const QVector3D &origin, const QVector3D &direction,
-                  VrSelection &out, double &bestScore) const;
+                  VrSelection &out, double &bestScore, bool includeLinked = false) const;
+    bool portIsLinked(const VrSelection &selection) const;
     bool pickTruss(const QVector3D &origin, const QVector3D &direction,
                    VrSelection &out, double &bestScore) const;
     bool pickFixture(const QVector3D &origin, const QVector3D &direction,

@@ -186,6 +186,10 @@ Post-M8 real-hardware fixes:
   with pleats and an uneven hem that stops slightly below the stage floor
   (never reaching the ground), catch fixture light, and occlude beams; rendered
   in Vulkan, OpenGL and the software fallback.
+- VR truss drawing and linking: drawn trusses snap to the world horizontal
+  axes (90° increments) or vertical (including port-linked draws); Link tool
+  shows port markers in VR (bright free ports, dim linked ports, source ring,
+  hover highlight, source-to-target guide) and reports already-linked ports.
 
 M8 release checklist status:
 - Default-off and rollback: VR settings default `enabled=false`; disabling VR stops the host; deleting the helper leaves normal QLC+ 4 and projects working.

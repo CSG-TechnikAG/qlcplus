@@ -330,6 +330,60 @@ void paintVrOverlay(QImage &image, const VrOverlayFrame &frame)
         p.drawPolygon(target);
     }
 
+    // Link tool: show truss port markers (free/linked), hover and selected source.
+    if (frame.preview.tool == VrTool::Link && !frame.preview.linkPorts.isEmpty())
+    {
+        QPointF sourcePoint, hoverPoint;
+        bool hasSource = false, hasHover = false;
+        for (const VrLinkPortPreview &port : frame.preview.linkPorts)
+        {
+            QPointF pt;
+            if (!proj.project(port.pos, pt))
+                continue;
+            if (port.source)
+            {
+                sourcePoint = pt;
+                hasSource = true;
+            }
+            if (port.hovered)
+            {
+                hoverPoint = pt;
+                hasHover = true;
+            }
+            const QColor color = port.source ? QColor(255, 196, 64, 255)
+                    : (port.hovered ? (port.linked ? QColor(255, 120, 90, 255)
+                                                   : QColor(140, 255, 190, 255))
+                                    : (port.linked ? QColor(110, 125, 140, 185)
+                                                   : QColor(120, 220, 255, 235)));
+            const double radius = port.source ? 8.0
+                    : (port.hovered ? 8.0 : (port.linked ? 3.2 : 5.5));
+            if (!port.linked && port.direction.lengthSquared() > 1e-6f)
+            {
+                QPointF end;
+                if (proj.project(port.pos + port.direction.normalized() * 0.12f, end))
+                {
+                    p.setPen(QPen(color, port.hovered ? 2.0 : 1.3));
+                    p.drawLine(pt, end);
+                }
+            }
+            p.setPen(QPen(QColor(12, 18, 26, 220), 1.4));
+            p.setBrush(color);
+            p.drawEllipse(pt, radius, radius);
+            if (port.source || (port.hovered && !port.linked))
+            {
+                p.setBrush(Qt::NoBrush);
+                p.setPen(QPen(QColor(255, 255, 255, 190), 1.4));
+                p.drawEllipse(pt, radius + 3.0, radius + 3.0);
+            }
+        }
+        if (hasSource && hasHover && sourcePoint != hoverPoint)
+        {
+            p.setPen(QPen(QColor(255, 210, 110, 200), 1.8, Qt::DashLine));
+            p.setBrush(Qt::NoBrush);
+            p.drawLine(sourcePoint, hoverPoint);
+        }
+    }
+
     // Molleton tool: outline every detected stage wall while the tool is active.
     if (frame.preview.tool == VrTool::Molleton && !frame.molletons.isEmpty())
     {

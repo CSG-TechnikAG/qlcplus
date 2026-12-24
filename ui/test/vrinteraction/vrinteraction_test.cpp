@@ -715,6 +715,70 @@ void VrInteraction_Test::interactionTrussTools()
     QVERIFY(qAbs(drawnAxis.y() - 1.0f) < 0.01f);
     interaction.deliverEditResult(EditResultMessage{ req.transactionId, true, 0, QString(), 8, QVariantMap() });
 
+    // Freehand floor drawing snaps to 90-degree horizontal axes.
+    frame = VrInputFrame();
+    frame.trackingValid = true;
+    frame.dominant.valid = true;
+    frame.dominant.aimOrigin = QVector3D(1.0f, 1.0f, 3.0f);
+    frame.dominant.aimDirection = QVector3D(0, 0, -1);
+    frame.dominant.triggerPressed = true;
+    frame.dominant.triggerDown = true;
+    interaction.processInput(frame);
+    frame.dominant.triggerPressed = false;
+    frame.dominant.aimOrigin = QVector3D(2.3f, 1.9f, 3.0f);
+    interaction.processInput(frame);
+    VrGhostPreview snappedGhost = interaction.preview().ghost;
+    QVERIFY(snappedGhost.active);
+    QVERIFY(qAbs(snappedGhost.length - 1.25) < 0.01);
+    QVERIFY(qAbs(snappedGhost.pos.x() - 1.625f) < 0.01f);
+    QVERIFY(qAbs(snappedGhost.pos.y() - 1.0f) < 0.01f);
+    const QVector3D snappedAxis = snappedGhost.rot.rotatedVector(QVector3D(1, 0, 0));
+    QVERIFY(qAbs(snappedAxis.x() - 1.0f) < 0.01f && qAbs(snappedAxis.y()) < 0.01f);
+    QVERIFY(!interaction.takeRequest(req));
+    frame.dominant.triggerDown = false;
+    frame.dominant.triggerReleased = true;
+    interaction.processInput(frame);
+    QVERIFY(interaction.takeRequest(req));
+    QCOMPARE(req.commandType, QString("AddTruss"));
+    const QVariantMap snappedMap = req.params.value("truss").toMap();
+    QVERIFY(qAbs(snappedMap.value("length").toDouble() - 1.25) < 0.01);
+    const QVector3D snappedStoredAxis = snappedMap.value("rot").value<QQuaternion>()
+            .rotatedVector(QVector3D(1, 0, 0));
+    QVERIFY(qAbs(snappedStoredAxis.x() - 1.0f) < 0.01f);
+    QVERIFY(qAbs(snappedStoredAxis.y()) < 0.01f);
+    interaction.deliverEditResult(EditResultMessage{ req.transactionId, true, 0, QString(), 8, QVariantMap() });
+
+    // Dragging upward draws a vertical truss.
+    frame = VrInputFrame();
+    frame.trackingValid = true;
+    frame.dominant.valid = true;
+    frame.dominant.aimOrigin = QVector3D(1.0f, 1.0f, 3.0f);
+    frame.dominant.aimDirection = QVector3D(0, 0, -1);
+    frame.dominant.triggerPressed = true;
+    frame.dominant.triggerDown = true;
+    interaction.processInput(frame);
+    frame.dominant.triggerPressed = false;
+    frame.dominant.aimOrigin = QVector3D(1.0f, 1.0f, 1.5f);
+    frame.dominant.aimDirection = QVector3D(0, 0, 1);
+    interaction.processInput(frame);
+    const VrGhostPreview verticalGhost = interaction.preview().ghost;
+    QVERIFY(verticalGhost.active);
+    QVERIFY(qAbs(verticalGhost.length - 1.5) < 0.01);
+    QVERIFY(qAbs(verticalGhost.pos.z() - 0.75f) < 0.01f);
+    const QVector3D verticalAxis = verticalGhost.rot.rotatedVector(QVector3D(1, 0, 0));
+    QVERIFY(qAbs(verticalAxis.z() - 1.0f) < 0.01f);
+    frame.dominant.triggerDown = false;
+    frame.dominant.triggerReleased = true;
+    interaction.processInput(frame);
+    QVERIFY(interaction.takeRequest(req));
+    QCOMPARE(req.commandType, QString("AddTruss"));
+    const QVariantMap verticalMap = req.params.value("truss").toMap();
+    QVERIFY(qAbs(verticalMap.value("pos").value<QVector3D>().z() - 0.75f) < 0.01f);
+    const QVector3D verticalStoredAxis = verticalMap.value("rot").value<QQuaternion>()
+            .rotatedVector(QVector3D(1, 0, 0));
+    QVERIFY(qAbs(verticalStoredAxis.z() - 1.0f) < 0.01f);
+    interaction.deliverEditResult(EditResultMessage{ req.transactionId, true, 0, QString(), 8, QVariantMap() });
+
     // Hold trigger on a free port and draw a linked truss by length.
     interaction.setTool(VrTool::CreateTruss);
     const QList<TrussPortData> ports = trussLocalPorts(TrussType::Box, 2.0, 0.3, 0.3);
@@ -758,6 +822,12 @@ void VrInteraction_Test::interactionTrussTools()
 
     // Link tool picks two free ports and sends one LinkTrussPorts command.
     interaction.setTool(VrTool::Link);
+    {
+        const VrInteractionPreview markers = interaction.preview();
+        QVERIFY(!markers.linkPorts.isEmpty());
+        for (const VrLinkPortPreview &marker : markers.linkPorts)
+            QVERIFY(!marker.linked);
+    }
     TrussXformData xf{ scene.trusses.first().rot, scene.trusses.first().pos };
     const QVector3D pA = xf.apply(ports.first().localPos);
     const QVector3D pB = QVector3D(4.0f - 1.0f, 0.5f, 3.0f); // truss 2 left port approx
@@ -773,6 +843,17 @@ void VrInteraction_Test::interactionTrussTools()
     linkFrame.dominant.triggerDown = true;
     interaction.processInput(linkFrame);
     QCOMPARE(interaction.preview().hover.type, VrObjectType::TrussPort);
+    {
+        const VrInteractionPreview markers = interaction.preview();
+        bool sawSource = false, sawHover = false;
+        for (const VrLinkPortPreview &marker : markers.linkPorts)
+        {
+            if (marker.source) sawSource = true;
+            if (marker.hovered) sawHover = true;
+        }
+        QVERIFY(sawSource);
+        QVERIFY(sawHover);
+    }
     linkFrame.dominant.aimOrigin = pB2 + QVector3D(0, 0, 1.0f);
     linkFrame.dominant.triggerPressed = true;
     interaction.processInput(linkFrame);
@@ -789,6 +870,25 @@ void VrInteraction_Test::interactionTrussTools()
     linkData.a = 1; linkData.aPort = 0; linkData.b = 2; linkData.bPort = 0;
     linked.links << linkData;
     interaction.setScene(linked);
+    interaction.setTool(VrTool::Link);
+    {
+        VrInputFrame linkedFrame;
+        linkedFrame.trackingValid = true;
+        linkedFrame.dominant.valid = true;
+        linkedFrame.dominant.aimOrigin = pA + QVector3D(0, 0, 1.0f);
+        linkedFrame.dominant.aimDirection = QVector3D(0, 0, -1);
+        linkedFrame.dominant.triggerPressed = true;
+        linkedFrame.dominant.triggerDown = true;
+        interaction.processInput(linkedFrame);
+        QCOMPARE(interaction.preview().hover.type, VrObjectType::TrussPort);
+        bool sawLinkedHover = false;
+        for (const VrLinkPortPreview &marker : interaction.preview().linkPorts)
+            if (marker.hovered && marker.linked)
+                sawLinkedHover = true;
+        QVERIFY(sawLinkedHover);
+        QVERIFY(interaction.preview().notice.contains("already linked"));
+        QVERIFY(!interaction.takeRequest(req));
+    }
     QVERIFY(interaction.requestUnlinkTruss(1, 0));
     QVERIFY(interaction.takeRequest(req));
     QCOMPARE(req.commandType, QString("UnlinkTruss"));
@@ -1246,6 +1346,39 @@ void VrInteraction_Test::overlayPaintsPanelsControllersAndGhost()
     behind.vignette = 0.0;
     paintVrOverlay(empty, behind);
     QCOMPARE(QColor(empty.pixel(320, 240)), QColor(0, 0, 0));
+
+    // Link tool port markers (free, linked, source, hover).
+    VrOverlayFrame linkFrame;
+    linkFrame.eye = QVector3D(0, 0, 1.6f);
+    linkFrame.forward = QVector3D(0, 1, 0);
+    linkFrame.right = QVector3D(-1, 0, 0);
+    linkFrame.up = QVector3D(0, 0, 1);
+    linkFrame.fovY = qDegreesToRadians(90.0);
+    linkFrame.width = 640;
+    linkFrame.height = 480;
+    linkFrame.preview.tool = VrTool::Link;
+    VrLinkPortPreview freePort;
+    freePort.pos = QVector3D(-0.5f, 2.0f, 1.6f);
+    freePort.direction = QVector3D(1, 0, 0);
+    freePort.source = true;
+    VrLinkPortPreview linkedPort;
+    linkedPort.pos = QVector3D(0.5f, 2.0f, 1.6f);
+    linkedPort.direction = QVector3D(-1, 0, 0);
+    linkedPort.linked = true;
+    linkedPort.hovered = true;
+    linkFrame.preview.linkPorts << freePort << linkedPort;
+    QImage portsImage(640, 480, QImage::Format_RGBA8888);
+    portsImage.fill(QColor(8, 10, 14));
+    paintVrOverlay(portsImage, linkFrame);
+    int portPixels = 0;
+    for (int y = 0; y < portsImage.height(); ++y)
+        for (int x = 0; x < portsImage.width(); ++x)
+        {
+            const QColor c = portsImage.pixelColor(x, y);
+            if (c.red() > 100 || c.green() > 100 || c.blue() > 100)
+                ++portPixels;
+        }
+    QVERIFY2(portPixels > 40, qPrintable(QString("portPixels=%1").arg(portPixels)));
 }
 void VrInteraction_Test::hostSceneZeroDmxStaysDarkAndBeamToggle()
 {
