@@ -145,6 +145,13 @@ Post-M8 real-hardware fixes:
   fixture light); fixture `powerConsumption` (watts, split per head, 100 W
   nominal) scales surface emitter brightness; non-spot emitters use a soft
   cone border while moving heads/scanners/lasers keep a tight spot edge.
+- Vulkan smoke/haze is now a volumetric participating medium: smoke-machine
+  puffs splat into a 3D density grid (haze baseline + wispy noise), ray-marched
+  at 1/3 resolution with depth-aware transmittance, ambient scattering and
+  per-light single scattering (spot cones, distance attenuation, Henyey-
+  Greenstein phase) so beams form physically in smoke and tint/dim with
+  fixtures; Show beams off disables light scattering while keeping ambient
+  smoke. Flat smoke billboards are replaced by the volume pass on Vulkan.
 
 M8 release checklist status:
 - Default-off and rollback: VR settings default `enabled=false`; disabling VR stops the host; deleting the helper leaves normal QLC+ 4 and projects working.

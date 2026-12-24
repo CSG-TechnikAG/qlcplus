@@ -1803,6 +1803,149 @@ void Preview3D_Test::vulkanCuboidWallsWattageAndSoftBorder()
     backend.shutdown();
 }
 
+void Preview3D_Test::vulkanVolumetricSmokeAndHaze()
+{
+    if (!Preview3DRenderBackendFactory::vulkanBackendAvailable())
+        QSKIP("Vulkan renderer is not available on this host");
+    VulkanPreview3DRenderBackend backend;
+    QString error;
+    if (!backend.initialize(&error))
+        QSKIP(qPrintable(QString("Vulkan backend unavailable on this host: %1").arg(error)));
+    backend.setQualityTier(QStringLiteral("rt-hw"));
+
+    Preview3DSceneFrame frame;
+    frame.viewport = QSize(200, 140);
+    frame.eye = QVector3D(0.0f, -3.0f, 2.0f);
+    frame.target = QVector3D(0.0f, 0.0f, 2.0f);
+    frame.up = QVector3D(0, 0, 1);
+    frame.fovY = qDegreesToRadians(50.0);
+    frame.roomX0 = -3; frame.roomX1 = 3;
+    frame.roomY0 = -3; frame.roomY1 = 3;
+    frame.zFloor = 0.0; frame.zTop = 4.0;
+    frame.stageX = 0.0; frame.stageY = 0.0;
+    frame.showGrid = false;
+    frame.haze = false;
+    frame.hazeDensity = 0.0;
+    frame.ambient = 0.0;
+    frame.hazeColor = QColor(0, 0, 0);
+    frame.beamPreview = false;
+    frame.resolutionScale = 1.0;
+
+    FixtureInstance spot;
+    spot.id = 1;
+    spot.pos = QVector3D(-2.0f, 0.0f, 2.0f);
+    spot.size = QVector3D(0.25f, 0.25f, 0.25f);
+    spot.color = QColor(255, 255, 255);
+    spot.model = FixtureModel::MovingHead;
+    spot.beamDeg = 18.0;
+    spot.live = true;
+    spot.liveDirValid = true;
+    spot.liveDir = QVector3D(1, 0, 0);
+    spot.liveColor = QColor(255, 40, 40);
+    spot.liveIntensity = 1.0;
+    frame.fixtures << spot;
+
+    auto countPixels = [&](const QImage &img, int &red, int &blue, double &sum) {
+        red = 0; blue = 0; sum = 0.0;
+        for (int y = 20; y < 120; ++y)
+        {
+            for (int x = 10; x < 190; ++x)
+            {
+                const QColor c = img.pixelColor(x, y);
+                sum += c.red() + c.green() + c.blue();
+                if (c.red() > 20 && c.red() > c.blue() + 12)
+                    ++red;
+                if (c.blue() > 20 && c.blue() > c.red() + 12)
+                    ++blue;
+            }
+        }
+    };
+
+    QImage clearAir;
+    QVERIFY2(backend.renderFrame(frame, clearAir, &error), qPrintable(error));
+    int clearRed = 0, clearBlue = 0;
+    double clearSum = 0.0;
+    countPixels(clearAir, clearRed, clearBlue, clearSum);
+
+    Preview3DSceneFrame hazy = frame;
+    hazy.haze = true;
+    hazy.hazeDensity = 0.08;
+    hazy.smokeHaze = 1.0;
+    QImage hazeRedImg;
+    QVERIFY2(backend.renderFrame(hazy, hazeRedImg, &error), qPrintable(error));
+    int hazeRedPixels = 0, hazeBluePixels = 0;
+    double hazeSum = 0.0;
+    countPixels(hazeRedImg, hazeRedPixels, hazeBluePixels, hazeSum);
+    QVERIFY2(hazeRedPixels > clearRed + 40,
+             qPrintable(QString("clearRed=%1 hazeRed=%2").arg(clearRed).arg(hazeRedPixels)));
+    QVERIFY2(hazeRedPixels > hazeBluePixels,
+             qPrintable(QString("red=%1 blue=%2").arg(hazeRedPixels).arg(hazeBluePixels)));
+
+    Preview3DSceneFrame hazeNoBeams = hazy;
+    hazeNoBeams.showBeams = false;
+    QImage noBeamsImg;
+    QVERIFY2(backend.renderFrame(hazeNoBeams, noBeamsImg, &error), qPrintable(error));
+    int noBeamRed = 0, noBeamBlue = 0;
+    double noBeamSum = 0.0;
+    countPixels(noBeamsImg, noBeamRed, noBeamBlue, noBeamSum);
+    QVERIFY2(noBeamRed < hazeRedPixels / 4,
+             qPrintable(QString("hazeRed=%1 noBeamRed=%2")
+                        .arg(hazeRedPixels).arg(noBeamRed)));
+
+    Preview3DSceneFrame hazeBlue = hazy;
+    hazeBlue.fixtures[0].liveColor = QColor(40, 40, 255);
+    QImage hazeBlueImg;
+    QVERIFY2(backend.renderFrame(hazeBlue, hazeBlueImg, &error), qPrintable(error));
+    int blueRedPixels = 0, blueBluePixels = 0;
+    double blueSum = 0.0;
+    countPixels(hazeBlueImg, blueRedPixels, blueBluePixels, blueSum);
+    QVERIFY2(blueBluePixels > hazeBluePixels + 20,
+             qPrintable(QString("redBlue=%1 blueBlue=%2")
+                        .arg(blueBluePixels).arg(hazeBluePixels)));
+
+    // Smoke puffs create local in-scattering that scales with density and dims.
+    Preview3DSceneFrame smoke = frame;
+    for (int i = 0; i < 5; ++i)
+    {
+        Preview3DSmokeSnapshot puff;
+        puff.pos = QVector3D(-0.8f + 0.4f * i, 0.0f, 2.0f);
+        puff.size = 0.55f;
+        puff.alpha = 0.16f;
+        puff.color = QColor(200, 200, 200);
+        smoke.smoke << puff;
+    }
+    QImage smokeImg;
+    QVERIFY2(backend.renderFrame(smoke, smokeImg, &error), qPrintable(error));
+    int smokeRed = 0, smokeBlue = 0;
+    double smokeSum = 0.0;
+    countPixels(smokeImg, smokeRed, smokeBlue, smokeSum);
+    QVERIFY2(smokeRed > clearRed + 30,
+             qPrintable(QString("clearRed=%1 smokeRed=%2").arg(clearRed).arg(smokeRed)));
+
+    Preview3DSceneFrame dense = smoke;
+    for (Preview3DSmokeSnapshot &puff : dense.smoke)
+        puff.alpha = 0.34f;
+    QImage denseImg;
+    QVERIFY2(backend.renderFrame(dense, denseImg, &error), qPrintable(error));
+    int denseRed = 0, denseBlue = 0;
+    double denseSum = 0.0;
+    countPixels(denseImg, denseRed, denseBlue, denseSum);
+    QVERIFY2(denseSum > smokeSum * 1.15,
+             qPrintable(QString("smokeSum=%1 denseSum=%2").arg(smokeSum).arg(denseSum)));
+
+    Preview3DSceneFrame dim = smoke;
+    dim.fixtures[0].liveIntensity = 0.25;
+    QImage dimImg;
+    QVERIFY2(backend.renderFrame(dim, dimImg, &error), qPrintable(error));
+    int dimRed = 0, dimBlue = 0;
+    double dimSum = 0.0;
+    countPixels(dimImg, dimRed, dimBlue, dimSum);
+    QVERIFY2(dimSum < smokeSum,
+             qPrintable(QString("smokeSum=%1 dimSum=%2").arg(smokeSum).arg(dimSum)));
+
+    backend.shutdown();
+}
+
 void Preview3D_Test::vulkanEnvironmentTexturesAndBlending()
 {
     if (!Preview3DRenderBackendFactory::vulkanBackendAvailable())

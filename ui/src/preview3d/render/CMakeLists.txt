@@ -52,6 +52,7 @@ add_p3d_shader(unlit.vert vert p3d_unlit_vert "--target-env=vulkan1.2")
 add_p3d_shader(unlit.frag frag p3d_unlit_frag "--target-env=vulkan1.2")
 add_p3d_shader(fullscreen.vert vert p3d_fullscreen_vert "--target-env=vulkan1.2")
 add_p3d_shader(tonemap.frag frag p3d_tonemap_frag "--target-env=vulkan1.2")
+add_p3d_shader(volumetric.frag frag p3d_volumetric_frag "--target-env=vulkan1.2")
 
 set(module_name "qlcpluspreview3drender")
 add_library(${module_name} STATIC

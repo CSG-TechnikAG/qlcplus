@@ -270,6 +270,7 @@ Preview3DSceneFrame HostSceneTranslator::buildFrame(
     frame.stageY = m_scene.room.stageY;
     frame.showGrid = m_scene.gridVisible;
     frame.beamPreview = m_scene.beamPreview;
+    frame.showBeams = settings.showBeams;
     frame.ambient = m_scene.lighting.ambientLevel;
     frame.live = m_live.source != LiveSource::None;
     frame.environment = m_scene.environment;
