@@ -12,6 +12,7 @@
 #include <QList>
 #include <QMap>
 
+#include "scene/preview3dscene.h"
 #include "fixturedescriptor.h"
 
 namespace preview3d

@@ -6,6 +6,7 @@
 #include <QColor>
 #include <QQueue>
 #include <QSet>
+#include <algorithm>
 #include <QtMath>
 
 #include "preview3deditadapter.h"
@@ -206,6 +207,10 @@ void Preview3DCommands::loadSceneExtensions(const LightingSettings &lighting,
     Preview3DScene scene = m_controller.scene();
     scene.lighting = lighting;
     scene.environment = environment;
+    scene.assetHashes.clear();
+    if (environment.mode == EnvironmentMode::Imported &&
+        !environment.sourceHash.isEmpty())
+        scene.assetHashes << environment.sourceHash;
     scene.revision = m_controller.scene().revision;
     ++m_applying;
     m_controller.setScene(scene);
@@ -265,8 +270,21 @@ Preview3DScene Preview3DCommands::sceneFromUi() const
         }
     }
     scene.placements.clear();
+    scene.descriptors.clear();
     if (m_fixtureScene != NULL)
+    {
         scene.placements = m_fixtureScene->placements();
+        QList<FixtureDescriptor> descriptors = m_fixtureScene->descriptors().values();
+        std::sort(descriptors.begin(), descriptors.end(),
+                  [](const FixtureDescriptor &a, const FixtureDescriptor &b) {
+            return a.fixtureId < b.fixtureId;
+        });
+        scene.descriptors = descriptors;
+    }
+    scene.assetHashes.clear();
+    if (scene.environment.mode == EnvironmentMode::Imported &&
+        !scene.environment.sourceHash.isEmpty())
+        scene.assetHashes << scene.environment.sourceHash;
     return scene;
 }
 

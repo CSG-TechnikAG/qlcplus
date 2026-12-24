@@ -13,6 +13,7 @@ add_library(${module_name} STATIC
     collision/collisionworld.cpp collision/collisionworld.h
     commands/editcontroller.cpp commands/editcontroller.h
     protocol/snapshotcodec.cpp protocol/snapshotcodec.h
+    protocol/vrprotocol.cpp protocol/vrprotocol.h
     environment/importedmodel.cpp environment/importedmodel.h
     environment/environmentimporter.cpp environment/environmentimporter.h
     environment/assetstore.cpp environment/assetstore.h

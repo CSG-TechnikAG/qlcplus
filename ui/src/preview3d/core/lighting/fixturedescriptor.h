@@ -17,7 +17,7 @@
 #include <QVector3D>
 #include <QtGlobal>
 
-#include "scene/preview3dscene.h"
+#include "scene/fixturetypes.h"
 
 namespace preview3d
 {

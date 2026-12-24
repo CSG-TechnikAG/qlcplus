@@ -115,6 +115,353 @@ bool readDouble(QDataStream &s, double &value, QString *error)
     return true;
 }
 
+
+int variantTypeId(const QVariant &v)
+{
+#if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
+    return v.metaType().id();
+#else
+    return v.userType();
+#endif
+}
+
+void writeVariant(QDataStream &s, const QVariant &v)
+{
+    if (!v.isValid())
+    { s << quint8(0); return; }
+    const int type = variantTypeId(v);
+    if (type == QMetaType::Bool)
+    { s << quint8(1) << v.toBool(); }
+    else if (type == QMetaType::Int || type == QMetaType::LongLong ||
+             type == QMetaType::UInt)
+    { s << quint8(2) << qint64(v.toLongLong()); }
+    else if (type == QMetaType::Double || type == QMetaType::Float)
+    { s << quint8(3) << v.toDouble(); }
+    else if (type == QMetaType::QString)
+    { s << quint8(4) << v.toString(); }
+    else if (type == QMetaType::QByteArray)
+    { s << quint8(5) << v.toByteArray(); }
+    else if (type == QMetaType::QColor)
+    { s << quint8(6) << v.value<QColor>(); }
+    else if (type == QMetaType::QVariantList)
+    {
+        const QVariantList list = v.toList();
+        s << quint8(7) << quint32(list.size());
+        for (const QVariant &item : list)
+            writeVariant(s, item);
+    }
+    else if (type == QMetaType::QVariantMap)
+    {
+        const QVariantMap map = v.toMap();
+        s << quint8(8) << quint32(map.size());
+        for (auto it = map.constBegin(); it != map.constEnd(); ++it)
+        {
+            s << it.key();
+            writeVariant(s, it.value());
+        }
+    }
+    else
+        s << quint8(4) << v.toString();
+}
+
+bool readVariant(QDataStream &s, QVariant &v, int depth, QString *error)
+{
+    if (depth > 8)
+    {
+        if (error) *error = QStringLiteral("variant nesting too deep");
+        return false;
+    }
+    quint8 type = 0;
+    s >> type;
+    if (s.status() != QDataStream::Ok)
+        return false;
+    switch (type)
+    {
+    case 0: v = QVariant(); return true;
+    case 1: { bool b = false; s >> b; v = b; return s.status() == QDataStream::Ok; }
+    case 2: { qint64 i = 0; s >> i; v = i; return s.status() == QDataStream::Ok; }
+    case 3: { double d = 0.0; s >> d; if (!qIsFinite(d)) return false; v = d; return true; }
+    case 4: { QString str; s >> str; if (s.status() != QDataStream::Ok ||
+              str.toUtf8().size() > SceneSnapshotCodec::kMaxStringBytes) return false;
+              v = str; return true; }
+    case 5: { QByteArray data; s >> data; if (s.status() != QDataStream::Ok ||
+              data.size() > SceneSnapshotCodec::kMaxStringBytes) return false;
+              v = data; return true; }
+    case 6: { QColor c; s >> c; if (s.status() != QDataStream::Ok) return false; v = c; return true; }
+    case 7:
+    {
+        quint32 count = 0;
+        s >> count;
+        if (s.status() != QDataStream::Ok || count > 10000)
+            return false;
+        QVariantList list;
+        for (quint32 i = 0; i < count; ++i)
+        {
+            QVariant item;
+            if (!readVariant(s, item, depth + 1, error))
+                return false;
+            list << item;
+        }
+        v = list;
+        return true;
+    }
+    case 8:
+    {
+        quint32 count = 0;
+        s >> count;
+        if (s.status() != QDataStream::Ok || count > 10000)
+            return false;
+        QVariantMap map;
+        for (quint32 i = 0; i < count; ++i)
+        {
+            QString key;
+            s >> key;
+            if (s.status() != QDataStream::Ok ||
+                key.toUtf8().size() > SceneSnapshotCodec::kMaxStringBytes)
+                return false;
+            QVariant item;
+            if (!readVariant(s, item, depth + 1, error))
+                return false;
+            map.insert(key, item);
+        }
+        v = map;
+        return true;
+    }
+    default:
+        if (error) *error = QStringLiteral("invalid variant tag");
+        return false;
+    }
+}
+
+void writeIntVector(QDataStream &s, const QVector<int> &list)
+{
+    s << quint32(list.size());
+    for (int v : list)
+        s << qint32(v);
+}
+
+bool readIntVector(QDataStream &s, QVector<int> &list, int maxCount, QString *error)
+{
+    quint32 count = 0;
+    s >> count;
+    if (s.status() != QDataStream::Ok || count > quint32(maxCount))
+    {
+        if (error) *error = QStringLiteral("invalid int vector count");
+        return false;
+    }
+    list.resize(int(count));
+    for (quint32 i = 0; i < count; ++i)
+    {
+        qint32 value = 0;
+        s >> value;
+        if (s.status() != QDataStream::Ok)
+            return false;
+        list[int(i)] = int(value);
+    }
+    return true;
+}
+
+void writeIntList(QDataStream &s, const QList<int> &list)
+{
+    s << quint32(list.size());
+    for (int v : list)
+        s << qint32(v);
+}
+
+bool readIntList(QDataStream &s, QList<int> &list, int maxCount, QString *error)
+{
+    quint32 count = 0;
+    s >> count;
+    if (s.status() != QDataStream::Ok || count > quint32(maxCount))
+    {
+        if (error) *error = QStringLiteral("invalid int list count");
+        return false;
+    }
+    list.clear();
+    for (quint32 i = 0; i < count; ++i)
+    {
+        qint32 value = 0;
+        s >> value;
+        if (s.status() != QDataStream::Ok)
+            return false;
+        list << int(value);
+    }
+    return true;
+}
+
+void writeDescriptor(QDataStream &s, const FixtureDescriptor &d)
+{
+    s << quint32(d.fixtureId);
+    writeString(s, d.name); writeString(s, d.manufacturer); writeString(s, d.model);
+    writeString(s, d.modeName); writeString(s, d.typeName);
+    s << quint8(d.fixtureType) << quint8(d.visualType);
+    writeVec3(s, d.size);
+    s << d.hasPhysical << qint32(d.ledCols) << qint32(d.ledRows)
+      << d.lensMinDeg << d.lensMaxDeg << d.hasLight << d.isSmoke << d.isHazer
+      << qint32(d.headCount) << quint32(d.heads.size());
+    for (const FixtureHeadDescriptor &h : d.heads)
+    {
+        s << qint32(h.index);
+        writeIntList(s, h.channels);
+        s << qint32(h.intensityMsb) << qint32(h.intensityLsb)
+          << qint32(h.panMsb) << qint32(h.panLsb)
+          << qint32(h.tiltMsb) << qint32(h.tiltLsb);
+        writeIntVector(s, h.rgb); writeIntVector(s, h.cmy);
+        s << qint32(h.white) << qint32(h.amber) << qint32(h.uv)
+          << qint32(h.lime) << qint32(h.indigo);
+        writeIntVector(s, h.colorWheels); writeIntVector(s, h.shutters);
+    }
+    writeIntList(s, d.globalChannels);
+    s << quint32(d.channels.size());
+    for (const ChannelDescriptor &c : d.channels)
+    {
+        writeString(s, c.name);
+        s << quint8(c.group) << quint32(c.colour) << qint32(c.controlByte)
+          << quint16(c.preset) << quint32(c.capabilities.size());
+        for (const CapabilityDescriptor &cap : c.capabilities)
+        {
+            s << quint8(cap.min) << quint8(cap.max);
+            writeString(s, cap.name);
+            s << quint16(cap.preset) << quint8(cap.type);
+            s << quint32(cap.resources.size());
+            for (const QVariant &res : cap.resources)
+                writeVariant(s, res);
+        }
+    }
+    s << qint32(d.masterMsb) << qint32(d.masterLsb)
+      << d.panMaxDeg << d.tiltMaxDeg << d.panInvert << d.tiltInvert
+      << d.panSwap << d.tiltSwap;
+    writeIntVector(s, d.smokeOutputChannels);
+    s << d.calibration.valid << d.calibration.panK << d.calibration.panT
+      << d.calibration.tiltK << d.calibration.tiltT
+      << qint32(d.calibration.panChannel) << qint32(d.calibration.tiltChannel)
+      << qint32(d.calibration.dimmerChannel);
+    writeVec3(s, d.calibration.position);
+}
+
+bool readDescriptor(QDataStream &s, FixtureDescriptor &d, QString *error)
+{
+    auto fail = [error](const QString &text) {
+        if (error) *error = text;
+        return false;
+    };
+    FixtureDescriptor out;
+    quint32 fixtureId = 0;
+    s >> fixtureId;
+    out.fixtureId = fixtureId;
+    if (!readString(s, out.name, error) || !readString(s, out.manufacturer, error) ||
+        !readString(s, out.model, error) || !readString(s, out.modeName, error) ||
+        !readString(s, out.typeName, error))
+        return false;
+    quint8 fixtureType = 0, visualType = 0;
+    s >> fixtureType >> visualType;
+    if (fixtureType > quint8(FixtureType::Strobe) || visualType > quint8(FixtureVisualType::Smoke))
+        return fail(QStringLiteral("invalid fixture descriptor enums"));
+    out.fixtureType = FixtureType(fixtureType);
+    out.visualType = FixtureVisualType(visualType);
+    if (!readVec3(s, out.size))
+        return fail(QStringLiteral("invalid fixture descriptor size"));
+    s >> out.hasPhysical;
+    qint32 ledCols = 1, ledRows = 1;
+    s >> ledCols >> ledRows >> out.lensMinDeg >> out.lensMaxDeg
+      >> out.hasLight >> out.isSmoke >> out.isHazer;
+    out.ledCols = qBound(0, int(ledCols), 4096);
+    out.ledRows = qBound(0, int(ledRows), 4096);
+    qint32 headCount = 1;
+    quint32 headsCount = 0;
+    s >> headCount >> headsCount;
+    if (s.status() != QDataStream::Ok || headsCount > 1024)
+        return fail(QStringLiteral("invalid fixture head count"));
+    out.headCount = int(headCount);
+    for (quint32 i = 0; i < headsCount; ++i)
+    {
+        FixtureHeadDescriptor h;
+        qint32 index = 0;
+        s >> index;
+        h.index = int(index);
+        if (!readIntList(s, h.channels, SceneSnapshotCodec::kMaxChannelsPerFixture, error))
+            return false;
+        s >> h.intensityMsb >> h.intensityLsb >> h.panMsb >> h.panLsb
+          >> h.tiltMsb >> h.tiltLsb;
+        if (s.status() != QDataStream::Ok ||
+            !readIntVector(s, h.rgb, 64, error) ||
+            !readIntVector(s, h.cmy, 64, error))
+            return false;
+        s >> h.white >> h.amber >> h.uv >> h.lime >> h.indigo;
+        if (s.status() != QDataStream::Ok ||
+            !readIntVector(s, h.colorWheels, 64, error) ||
+            !readIntVector(s, h.shutters, 64, error))
+            return false;
+        out.heads << h;
+    }
+    if (!readIntList(s, out.globalChannels, SceneSnapshotCodec::kMaxChannelsPerFixture, error))
+        return false;
+    quint32 channelCount = 0;
+    s >> channelCount;
+    if (s.status() != QDataStream::Ok ||
+        channelCount > quint32(SceneSnapshotCodec::kMaxChannelsPerFixture))
+        return fail(QStringLiteral("invalid descriptor channel count"));
+    for (quint32 i = 0; i < channelCount; ++i)
+    {
+        ChannelDescriptor c;
+        if (!readString(s, c.name, error))
+            return false;
+        quint8 group = 0, capType = 0;
+        quint32 colour = 0, capCount = 0;
+        quint16 preset = 0, capPreset = 0;
+        s >> group >> colour >> c.controlByte >> preset >> capCount;
+        if (s.status() != QDataStream::Ok || group > quint8(ChannelGroup::Nothing) ||
+            preset > quint16(ChannelPreset::LastPreset) || capCount > 4096)
+            return fail(QStringLiteral("invalid channel descriptor"));
+        c.group = ChannelGroup(group);
+        c.colour = ChannelColour(colour);
+        c.preset = ChannelPreset(preset);
+        for (quint32 ci = 0; ci < capCount; ++ci)
+        {
+            CapabilityDescriptor cap;
+            s >> cap.min >> cap.max;
+            if (!readString(s, cap.name, error))
+                return false;
+            quint32 resCount = 0;
+            s >> capPreset >> capType >> resCount;
+            if (s.status() != QDataStream::Ok ||
+                capPreset > quint16(CapabilityPreset::LastPreset) || capType > 16 ||
+                resCount > 256)
+                return fail(QStringLiteral("invalid capability descriptor"));
+            cap.preset = CapabilityPreset(capPreset);
+            cap.type = CapabilityType(capType);
+            for (quint32 ri = 0; ri < resCount; ++ri)
+            {
+                QVariant res;
+                if (!readVariant(s, res, 0, error))
+                    return false;
+                cap.resources << res;
+            }
+            c.capabilities << cap;
+        }
+        out.channels << c;
+    }
+    qint32 masterMsb = -1, masterLsb = -1;
+    s >> masterMsb >> masterLsb >> out.panMaxDeg >> out.tiltMaxDeg
+      >> out.panInvert >> out.tiltInvert >> out.panSwap >> out.tiltSwap;
+    out.masterMsb = int(masterMsb);
+    out.masterLsb = int(masterLsb);
+    if (s.status() != QDataStream::Ok ||
+        !readIntVector(s, out.smokeOutputChannels, 64, error))
+        return fail(QStringLiteral("truncated fixture descriptor"));
+    s >> out.calibration.valid >> out.calibration.panK >> out.calibration.panT
+      >> out.calibration.tiltK >> out.calibration.tiltT
+      >> out.calibration.panChannel >> out.calibration.tiltChannel
+      >> out.calibration.dimmerChannel;
+    if (s.status() != QDataStream::Ok ||
+        !qIsFinite(out.calibration.panK) || !qIsFinite(out.calibration.panT) ||
+        !qIsFinite(out.calibration.tiltK) || !qIsFinite(out.calibration.tiltT) ||
+        !readVec3(s, out.calibration.position))
+        return fail(QStringLiteral("invalid fixture descriptor calibration"));
+    d = out;
+    return true;
+}
+
 } // namespace
 
 QByteArray SceneSnapshotCodec::encode(const Preview3DScene &scene)
@@ -181,6 +528,10 @@ QByteArray SceneSnapshotCodec::encode(const Preview3DScene &scene)
           << qint32(p.calibration.dimmerChannel);
         writeVec3(s, p.calibration.position);
     }
+
+    s << quint32(scene.descriptors.size());
+    for (const FixtureDescriptor &d : scene.descriptors)
+        writeDescriptor(s, d);
 
     s << quint32(scene.assetHashes.size());
     for (const QString &hash : scene.assetHashes)
@@ -338,6 +689,21 @@ bool SceneSnapshotCodec::decode(const QByteArray &data, Preview3DScene &scene,
         if (s.status() != QDataStream::Ok)
             return fail(QStringLiteral("truncated fixture placement"));
         out.placements << p;
+    }
+
+    if (!readCount(s, count, kMaxItems, error))
+        return false;
+    out.descriptors.reserve(int(count));
+    for (quint32 i = 0; i < count; ++i)
+    {
+        FixtureDescriptor d;
+        if (!readDescriptor(s, d, error))
+        {
+            if (error && error->isEmpty())
+                *error = QStringLiteral("invalid fixture descriptor");
+            return false;
+        }
+        out.descriptors << d;
     }
 
     if (!readCount(s, count, kMaxItems, error))

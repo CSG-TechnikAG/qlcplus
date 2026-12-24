@@ -1415,6 +1415,9 @@ bool Preview3DEditController::applyToScene(const EditCommand &command,
         inverse.type = CommandType::SetEnvironment;
         inverse.params["environment"] = CommandCodec::environmentToVariant(after.environment);
         after.environment = env;
+        after.assetHashes.clear();
+        if (env.mode == EnvironmentMode::Imported && !env.sourceHash.isEmpty())
+            after.assetHashes << env.sourceHash;
         return true;
     }
     default:

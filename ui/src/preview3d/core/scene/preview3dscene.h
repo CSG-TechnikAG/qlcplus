@@ -18,6 +18,8 @@
 #include <QVector3D>
 #include <QtGlobal>
 
+#include "fixturetypes.h"
+#include "lighting/fixturedescriptor.h"
 #include "trussgeometry.h"
 
 namespace preview3d
@@ -30,20 +32,6 @@ enum class LiveSource : quint8
     None = 0,
     Operate = 1,
     DesignLivePreview = 2
-};
-
-enum class FixtureVisualType : quint8
-{
-    Dimmer = 0,
-    Lamp,
-    Par,
-    Bar,
-    Derby,
-    MovingHead,
-    Scanner,
-    Strobe,
-    Laser,
-    Smoke
 };
 
 struct RoomBounds
@@ -148,19 +136,6 @@ inline uint qHash(const FixturePlacementKey &k, uint seed = 0)
            (::qHash(k.linkedIndex, seed + 31) << 2);
 }
 
-struct FixtureCalibration
-{
-    bool valid = false;
-    double panK = 1.0;
-    double panT = 0.0;
-    double tiltK = 1.0;
-    double tiltT = 0.0;
-    int panChannel = -1;
-    int tiltChannel = -1;
-    int dimmerChannel = -1;
-    QVector3D position;
-};
-
 struct FixturePlacement
 {
     FixturePlacementKey key;
@@ -209,6 +184,7 @@ struct Preview3DScene
     QList<TrussPiece> trusses;
     QList<TrussLinkData> links;
     QList<FixturePlacement> placements;
+    QList<FixtureDescriptor> descriptors;
     QStringList assetHashes;
     bool gridVisible = true;
     bool beamPreview = false;
