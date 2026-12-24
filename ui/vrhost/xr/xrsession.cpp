@@ -1046,15 +1046,24 @@ bool XrHostSession::Impl::copyImageToSwapchain(int eye, const QImage &source, QS
         VkPhysicalDeviceMemoryProperties memProps{};
         vkGetPhysicalDeviceMemoryProperties(vkPhysicalDevice, &memProps);
         uint32_t typeIndex = UINT32_MAX;
-        for (uint32_t i = 0; i < memProps.memoryTypeCount; ++i)
+        const VkMemoryPropertyFlags preferred =
+                VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
+                VK_MEMORY_PROPERTY_HOST_COHERENT_BIT |
+                VK_MEMORY_PROPERTY_HOST_CACHED_BIT;
+        const VkMemoryPropertyFlags fallback =
+                VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
+                VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
+        for (int pass = 0; pass < 2 && typeIndex == UINT32_MAX; ++pass)
         {
-            if ((req.memoryTypeBits & (1u << i)) &&
-                (memProps.memoryTypes[i].propertyFlags & (VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
-                                                         VK_MEMORY_PROPERTY_HOST_COHERENT_BIT)) ==
-                (VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT))
+            const VkMemoryPropertyFlags want = pass == 0 ? preferred : fallback;
+            for (uint32_t i = 0; i < memProps.memoryTypeCount; ++i)
             {
-                typeIndex = i;
-                break;
+                if ((req.memoryTypeBits & (1u << i)) &&
+                    (memProps.memoryTypes[i].propertyFlags & want) == want)
+                {
+                    typeIndex = i;
+                    break;
+                }
             }
         }
         if (typeIndex == UINT32_MAX)
@@ -1474,9 +1483,29 @@ bool XrHostSession::beginFrame(XrFrameInfo &info, QString *errorCode, QString *e
         XrEyeView eye;
         eye.position = toQlcPos(v.pose.position);
         eye.orientation = toQlcOri(v.pose.orientation);
-        eye.fovY = qAbs(double(v.fov.angleUp) - double(v.fov.angleDown));
-        if (!qIsFinite(eye.fovY) || eye.fovY <= 0.01)
+        eye.angleLeft = double(v.fov.angleLeft);
+        eye.angleRight = double(v.fov.angleRight);
+        eye.angleUp = double(v.fov.angleUp);
+        eye.angleDown = double(v.fov.angleDown);
+        eye.fovY = eye.angleUp - eye.angleDown;
+        const bool fovValid = qIsFinite(eye.angleLeft) && qIsFinite(eye.angleRight) &&
+                qIsFinite(eye.angleUp) && qIsFinite(eye.angleDown) &&
+                eye.angleRight > eye.angleLeft && eye.angleUp > eye.angleDown &&
+                eye.angleLeft > -1.5 && eye.angleRight < 1.5 &&
+                eye.angleDown > -1.5 && eye.angleUp < 1.5;
+        if (!fovValid || eye.fovY <= 0.01)
+        {
             eye.fovY = qDegreesToRadians(90.0);
+            eye.angleLeft = -eye.fovY * 0.5;
+            eye.angleRight = eye.fovY * 0.5;
+            eye.angleUp = eye.fovY * 0.5;
+            eye.angleDown = -eye.fovY * 0.5;
+            eye.asymmetricFov = false;
+        }
+        else
+        {
+            eye.asymmetricFov = true;
+        }
         eye.width = m_impl->swapchains[i].width;
         eye.height = m_impl->swapchains[i].height;
         info.eyes << eye;

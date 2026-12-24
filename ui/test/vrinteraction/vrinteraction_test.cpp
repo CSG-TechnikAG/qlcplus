@@ -330,10 +330,15 @@ void VrInteraction_Test::originRigMovementTurnAndStageStep()
     rig.reset();
     QVERIFY(rig.state().originPos.z() >= 0.39f);
 
-    // Recenter places rig in front of stage facing it and vignette disabled works.
+    // Default/recenter places the rig at the center of the stage.
+    config.originX = 0.0;
+    config.originY = 0.0;
+    rig.setConfig(config);
     rig.recenter();
     QCOMPARE(rig.state().yawDeg, 0.0);
-    QVERIFY(rig.state().originPos.y() < 0.0f);
+    QVERIFY(qAbs(rig.state().originPos.x() - 2.0f) < 0.01f);
+    QVERIFY(qAbs(rig.state().originPos.y() - 1.5f) < 0.01f);
+    QVERIFY(qAbs(rig.state().floorHeight) < 0.01);
     config.seatedMode = false;
     config.comfortVignette = false;
     rig.setConfig(config);

@@ -75,6 +75,7 @@ public:
     QQuaternion physicalToWorld(const QQuaternion &physicalRot) const;
 
     double floorHeightAt(double x, double y) const;
+    QVector3D defaultOriginPos() const;
     const VrRigState &state() const { return m_state; }
 
 private:

@@ -30,6 +30,11 @@ struct XrEyeView
     QVector3D position;       // QLC local physical space (before VrOrigin)
     QQuaternion orientation;  // QLC orientation
     double fovY = 1.0;
+    double angleLeft = -0.5;
+    double angleRight = 0.5;
+    double angleUp = 0.5;
+    double angleDown = -0.5;
+    bool asymmetricFov = false;
     int width = 0;
     int height = 0;
 };

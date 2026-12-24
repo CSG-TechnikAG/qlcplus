@@ -57,15 +57,29 @@ double VrOriginRig::floorHeightAt(double x, double y) const
     return m_room.minZ;
 }
 
+QVector3D VrOriginRig::defaultOriginPos() const
+{
+    double x = m_room.centerX();
+    double y = m_room.centerY();
+    if (m_room.stageX > 0.0 && m_room.stageY > 0.0)
+    {
+        x = m_room.stageX * 0.5;
+        y = m_room.stageY * 0.5;
+    }
+    x += m_config.originX;
+    y += m_config.originY;
+    const double floorZ = floorHeightAt(x, y);
+    return QVector3D(float(x), float(y),
+                     float(floorZ + m_config.originZ +
+                           (m_config.seatedMode ? m_config.seatedOffset : 0.0)));
+}
+
 void VrOriginRig::reset()
 {
-    const double floorZ = floorHeightAt(m_room.centerX() + m_config.originX,
-                                        m_room.centerY() + m_config.originY);
+    const QVector3D origin = defaultOriginPos();
+    const double floorZ = floorHeightAt(origin.x(), origin.y());
     m_floorTarget = floorZ;
-    m_state.originPos = QVector3D(
-                float(m_room.centerX() + m_config.originX),
-                float(m_room.centerY() + m_config.originY),
-                float(floorZ + m_config.originZ + (m_config.seatedMode ? m_config.seatedOffset : 0.0)));
+    m_state.originPos = origin;
     m_state.yawDeg = m_config.originYaw;
     m_state.floorHeight = floorZ;
     m_state.vignette = 0.0;
@@ -77,12 +91,10 @@ void VrOriginRig::reset()
 
 void VrOriginRig::recenter()
 {
-    const double frontY = m_room.minY + m_room.depth() * 0.15;
-    const double x = m_room.centerX();
-    const double floorZ = floorHeightAt(x, frontY);
+    const QVector3D origin = defaultOriginPos();
+    const double floorZ = floorHeightAt(origin.x(), origin.y());
     m_floorTarget = floorZ;
-    m_state.originPos = QVector3D(float(x), float(frontY),
-                                  float(floorZ + (m_config.seatedMode ? m_config.seatedOffset : 0.0)));
+    m_state.originPos = origin;
     m_state.yawDeg = 0.0;
     m_state.floorHeight = floorZ;
     m_state.moving = false;

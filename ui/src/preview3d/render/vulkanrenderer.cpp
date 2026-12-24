@@ -494,7 +494,16 @@ struct Preview3DVulkanRenderer::Impl
             return false;
         VkMemoryRequirements req{};
         vkGetBufferMemoryRequirements(device, buffer, &req);
-        const uint32_t type = findMemoryType(req.memoryTypeBits, props);
+        uint32_t type = UINT32_MAX;
+        if (props & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT)
+        {
+            // Prefer cached host memory for CPU readback/write staging; the
+            // uncached coherent type is dramatically slower for large images.
+            type = findMemoryType(req.memoryTypeBits,
+                                  props | VK_MEMORY_PROPERTY_HOST_CACHED_BIT);
+        }
+        if (type == UINT32_MAX)
+            type = findMemoryType(req.memoryTypeBits, props);
         if (type == UINT32_MAX)
             return false;
         VkMemoryAllocateInfo alloc{};
@@ -2298,8 +2307,22 @@ bool Preview3DVulkanRenderer::Impl::uploadGeometry(
     const double nearP = qMax(0.01, double(frame.nearPlane));
     const double farP = 1000.0;
     QMatrix4x4 proj;
-    proj(0, 0) = float(f / aspect);
-    proj(1, 1) = float(-f);
+    const double tanL = qTan(qBound(-1.5, double(frame.fovLeft), 1.5));
+    const double tanR = qTan(qBound(-1.5, double(frame.fovRight), 1.5));
+    const double tanU = qTan(qBound(-1.5, double(frame.fovUp), 1.5));
+    const double tanD = qTan(qBound(-1.5, double(frame.fovDown), 1.5));
+    if (frame.asymmetricFov && tanR > tanL + 1e-4 && tanU > tanD + 1e-4)
+    {
+        proj(0, 0) = float(2.0 / (tanR - tanL));
+        proj(0, 2) = float((tanR + tanL) / (tanR - tanL));
+        proj(1, 1) = float(-2.0 / (tanU - tanD));
+        proj(1, 2) = float(-(tanU + tanD) / (tanU - tanD));
+    }
+    else
+    {
+        proj(0, 0) = float(f / aspect);
+        proj(1, 1) = float(-f);
+    }
     proj(2, 2) = float(-farP / (farP - nearP));
     proj(2, 3) = float(-farP * nearP / (farP - nearP));
     proj(3, 2) = -1.0f;

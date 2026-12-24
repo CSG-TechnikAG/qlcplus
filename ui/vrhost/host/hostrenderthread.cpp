@@ -625,15 +625,6 @@ void HostRenderThread::runOpenXr()
             propertyTransform = panelTransformFor(hostUi.propertyPanel(), 0.36, -0.06, 0.0);
             radialTransform = panelTransformFor(hostUi.radialPanel(), 0.0, 0.0, -0.04);
 
-            // Panel rendering cache.
-            if (panelsRenderDirty)
-            {
-                wristImage = hostUi.wristPanel().render(0.75);
-                radialImage = hostUi.radialPanel().render(0.75);
-                propertyImage = hostUi.propertyPanel().render(0.75);
-                panelsRenderDirty = false;
-            }
-
             // Raw controller UI interaction and aim rays.
             bool triggerPressed[2] = { false, false };
             bool triggerReleased[2] = { false, false };
@@ -1052,6 +1043,15 @@ void HostRenderThread::runOpenXr()
                     xr.applyHaptics(dominantHand, 0.12f, 0.6f);
                 panelsDirty = true;
             }
+            // Render panel textures after input handling so hover/press
+            // feedback is visible in the same frame.
+            if (panelsRenderDirty)
+            {
+                wristImage = hostUi.wristPanel().render(0.75);
+                radialImage = hostUi.radialPanel().render(0.75);
+                propertyImage = hostUi.propertyPanel().render(0.75);
+                panelsRenderDirty = false;
+            }
             const VrInteractionPreview preview = interaction.preview();
             QVector3D selCenter, selHalf;
             if (preview.selected.isValid())
@@ -1076,6 +1076,11 @@ void HostRenderThread::runOpenXr()
                 Preview3DSceneFrame frame = translator.buildFrame(
                             worldPos, worldPos + forward * 10.0f, up, ev.fovY,
                             QSize(ev.width, ev.height), 1.0, settings, timeSeconds);
+                frame.asymmetricFov = ev.asymmetricFov;
+                frame.fovLeft = ev.angleLeft;
+                frame.fovRight = ev.angleRight;
+                frame.fovUp = ev.angleUp;
+                frame.fovDown = ev.angleDown;
                 if (preview.hasEnvironmentPreview)
                     frame.environment = preview.environmentPreview;
                 const float effectiveBlend = effectivePassthroughBlend(
@@ -1097,6 +1102,11 @@ void HostRenderThread::runOpenXr()
                 overlay.right = QVector3D::crossProduct(forward, up).normalized();
                 overlay.up = QVector3D::crossProduct(overlay.right, forward).normalized();
                 overlay.fovY = ev.fovY;
+                overlay.asymmetricFov = ev.asymmetricFov;
+                overlay.fovLeft = ev.angleLeft;
+                overlay.fovRight = ev.angleRight;
+                overlay.fovUp = ev.angleUp;
+                overlay.fovDown = ev.angleDown;
                 overlay.width = ev.width;
                 overlay.height = ev.height;
                 if (headWorldRot.length() > 0.0f)

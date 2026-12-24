@@ -23,19 +23,28 @@ namespace
 struct Projector
 {
     QVector3D eye, right, up, forward;
-    double f = 500.0;
-    double cx = 0.0, cy = 0.0;
+    double left = -1.0, rightTan = 1.0, top = 1.0, bottom = -1.0;
+    double width = 1.0, height = 1.0;
     double nearZ = 0.05;
 
-    bool project(const QVector3D &world, QPointF &out) const
+    QPointF map(const QVector3D &world, double z) const
     {
         const QVector3D d = world - eye;
         const double x = QVector3D::dotProduct(d, right);
         const double y = QVector3D::dotProduct(d, up);
+        const double tx = x / z;
+        const double ty = y / z;
+        return QPointF(width * (tx - left) / (rightTan - left),
+                       height * (top - ty) / (top - bottom));
+    }
+
+    bool project(const QVector3D &world, QPointF &out) const
+    {
+        const QVector3D d = world - eye;
         const double z = QVector3D::dotProduct(d, forward);
         if (z < nearZ)
             return false;
-        out = QPointF(cx + x * f / z, cy - y * f / z);
+        out = map(world, z);
         return true;
     }
 };
@@ -43,10 +52,8 @@ struct Projector
 QPointF projectOrClamp(const Projector &p, const QVector3D &world)
 {
     const QVector3D d = world - p.eye;
-    const double x = QVector3D::dotProduct(d, p.right);
-    const double y = QVector3D::dotProduct(d, p.up);
     const double z = qMax(p.nearZ, double(QVector3D::dotProduct(d, p.forward)));
-    return QPointF(p.cx + x * p.f / z, p.cy - y * p.f / z);
+    return p.map(world, z);
 }
 
 } // namespace
@@ -71,9 +78,28 @@ void paintVrOverlay(QImage &image, const VrOverlayFrame &frame)
     proj.right = frame.right.normalized();
     proj.up = frame.up.normalized();
     proj.forward = frame.forward.normalized();
-    proj.f = (frame.height * 0.5) / qMax(0.05, qTan(frame.fovY * 0.5));
-    proj.cx = frame.width * 0.5;
-    proj.cy = frame.height * 0.5;
+    proj.width = double(frame.width);
+    proj.height = double(frame.height);
+    const double tanL = qTan(qBound(-1.5, double(frame.fovLeft), 1.5));
+    const double tanR = qTan(qBound(-1.5, double(frame.fovRight), 1.5));
+    const double tanU = qTan(qBound(-1.5, double(frame.fovUp), 1.5));
+    const double tanD = qTan(qBound(-1.5, double(frame.fovDown), 1.5));
+    if (frame.asymmetricFov && tanR > tanL + 1e-4 && tanU > tanD + 1e-4)
+    {
+        proj.left = tanL;
+        proj.rightTan = tanR;
+        proj.top = tanU;
+        proj.bottom = tanD;
+    }
+    else
+    {
+        const double t = qMax(0.05, qTan(qBound(0.1, double(frame.fovY), 3.0) * 0.5));
+        const double a = t * double(frame.width) / double(qMax(1, frame.height));
+        proj.left = -a;
+        proj.rightTan = a;
+        proj.top = t;
+        proj.bottom = -t;
+    }
 
     if (frame.vignette > 0.001)
     {

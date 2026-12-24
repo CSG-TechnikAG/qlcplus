@@ -49,6 +49,11 @@ struct VrOverlayFrame
     QVector3D up;
     QVector3D forward;
     double fovY = 1.0;
+    bool asymmetricFov = false;
+    double fovLeft = -0.5;
+    double fovRight = 0.5;
+    double fovUp = 0.5;
+    double fovDown = -0.5;
     int width = 1;
     int height = 1;
     QList<VrOverlayPanel> panels;

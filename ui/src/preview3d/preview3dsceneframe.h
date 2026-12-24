@@ -91,6 +91,11 @@ struct Preview3DSceneFrame
     double pitch = 0.0;
     double distance = 10.0;
     double fovY = 0.733;
+    bool asymmetricFov = false;
+    double fovLeft = -0.5;
+    double fovRight = 0.5;
+    double fovUp = 0.5;
+    double fovDown = -0.5;
     double nearPlane = 0.05;
 
     // Room and stage (metres)
