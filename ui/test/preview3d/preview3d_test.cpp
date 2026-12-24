@@ -1544,12 +1544,9 @@ void Preview3D_Test::vulkanFixtureLightDimmingAndColor()
         { 0.1, QColor(40, 40, 255) },
         { 0.5, QColor(80, 30, 10) }
     };
-    auto renderAverage = [&](const QString &tier, const Sample &sample,
-                             QVector3D &average) {
+    auto averageFrame = [&](const QString &tier, const Preview3DSceneFrame &f,
+                            QVector3D &average) {
         backend.setQualityTier(tier);
-        Preview3DSceneFrame f = frame;
-        f.fixtures[0].liveIntensity = sample.intensity;
-        f.fixtures[0].liveColor = sample.color;
         QImage img;
         QVERIFY2(backend.renderFrame(f, img, &error), qPrintable(error));
         double r = 0.0, g = 0.0, b = 0.0;
@@ -1564,6 +1561,13 @@ void Preview3D_Test::vulkanFixtureLightDimmingAndColor()
             }
         }
         average = QVector3D(float(r / count), float(g / count), float(b / count));
+    };
+    auto renderAverage = [&](const QString &tier, const Sample &sample,
+                             QVector3D &average) {
+        Preview3DSceneFrame f = frame;
+        f.fixtures[0].liveIntensity = sample.intensity;
+        f.fixtures[0].liveColor = sample.color;
+        averageFrame(tier, f, average);
     };
 
     QVector3D rasterAvg[4];
@@ -1597,6 +1601,41 @@ void Preview3D_Test::vulkanFixtureLightDimmingAndColor()
             }
         }
     }
+
+    // Multi-head fixtures must aggregate all live heads rather than using
+    // head 0's stale white/off value for surface lighting.
+    Preview3DSceneFrame multi = frame;
+    FixtureInstance &bar = multi.fixtures[0];
+    bar.model = FixtureModel::Bar;
+    bar.size = QVector3D(0.8f, 0.12f, 0.12f);
+    bar.liveColor = QColor(255, 255, 255);
+    bar.liveIntensity = 1.0;
+    for (int i = 0; i < 6; ++i)
+    {
+        bar.liveHeads << QColor(255, 40, 40);
+        bar.liveHeadIntensity << 1.0;
+    }
+    QVector3D multiRed;
+    averageFrame(QStringLiteral("raster"), multi, multiRed);
+    QVERIFY(multiRed.x() > multiRed.z() * 1.5f);
+    const float multiRedSum = multiRed.x() + multiRed.y() + multiRed.z();
+    QVERIFY(multiRedSum > 20.0f);
+
+    bar.liveHeadIntensity.fill(0.0);
+    QVector3D multiOff;
+    averageFrame(QStringLiteral("raster"), multi, multiOff);
+    QVERIFY2(multiOff.x() + multiOff.y() + multiOff.z() < multiRedSum * 0.25f,
+             qPrintable(QString("off avg=%1,%2,%3 on=%4").arg(multiOff.x())
+                        .arg(multiOff.y()).arg(multiOff.z()).arg(multiRedSum)));
+
+    bar.liveHeads.fill(QColor(40, 40, 255));
+    bar.liveHeadIntensity.fill(0.1);
+    bar.liveColor = QColor(255, 255, 255);
+    bar.liveIntensity = 1.0;
+    QVector3D multiDimBlue;
+    averageFrame(QStringLiteral("raster"), multi, multiDimBlue);
+    QVERIFY(multiDimBlue.z() > multiDimBlue.x() * 2.0f);
+    QVERIFY(multiDimBlue.x() + multiDimBlue.y() + multiDimBlue.z() < multiRedSum * 0.6f);
     backend.shutdown();
 }
 

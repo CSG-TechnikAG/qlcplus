@@ -276,7 +276,7 @@ Preview3DSceneFrame HostSceneTranslator::buildFrame(
     frame.environmentAsset = m_environmentAsset;
     frame.environmentLod = (settings.qualityTier == QStringLiteral("raster") &&
                             !m_environmentAsset.isNull()) ? 1 : 0;
-    frame.hazeColor = QColor(11, 17, 24);
+    frame.hazeColor = QColor(0, 0, 0);
     frame.resolutionScale = settings.renderScale;
 
     m_stats = HostSceneStats();

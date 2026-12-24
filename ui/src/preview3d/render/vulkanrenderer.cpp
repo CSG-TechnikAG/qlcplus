@@ -2026,26 +2026,51 @@ void Preview3DVulkanRenderer::Impl::buildLights(
         if (fi.model == FixtureModel::Smoke && !fi.hasLight)
             continue;
         double intensity = 0.0;
-        QColor color;
+        QVector3D linearColor(0.0f, 0.0f, 0.0f);
         if (fi.live)
         {
             if (fi.model == FixtureModel::Smoke)
             {
                 intensity = fi.lightIntensity;
-                color = fi.lightColor;
+                linearColor = srgbToLinear(fi.lightColor).toVector3D();
+            }
+            else if (!fi.liveHeads.isEmpty())
+            {
+                // Multi-head fixtures (LED bars/matrices, multi-segment
+                // strobes) must reflect all heads, not just head 0 which may
+                // be permanently white or off.
+                const int count = fi.liveHeads.size();
+                QVector3D weighted(0.0f, 0.0f, 0.0f);
+                double total = 0.0;
+                for (int i = 0; i < count; ++i)
+                {
+                    const double headIntensity = (i < fi.liveHeadIntensity.size())
+                            ? qBound(0.0, fi.liveHeadIntensity.at(i), 1.0)
+                            : qBound(0.0, fi.liveIntensity, 1.0);
+                    if (headIntensity <= 0.0)
+                        continue;
+                    const QVector4D headLinear = srgbToLinear(fi.liveHeads.at(i));
+                    weighted += headLinear.toVector3D() * float(headIntensity);
+                    total += headIntensity;
+                }
+                if (total > 0.0)
+                {
+                    linearColor = weighted / float(total);
+                    intensity = total / double(count);
+                }
             }
             else
             {
                 intensity = fi.liveIntensity;
-                color = fi.liveColor;
+                linearColor = srgbToLinear(fi.liveColor).toVector3D();
             }
         }
         else if (frame.beamPreview)
         {
             intensity = 1.0;
-            color = fi.color;
+            linearColor = srgbToLinear(fi.color).toVector3D();
         }
-        if (intensity <= 0.005)
+        if (intensity <= 0.005 || linearColor.lengthSquared() <= 1e-12f)
             continue;
 
         const QQuaternion rot = fixtureRot(fi);
@@ -2063,10 +2088,9 @@ void Preview3DVulkanRenderer::Impl::buildLights(
         const double diag = qMax(8.0, 2.0 * qMax(frame.roomX1 - frame.roomX0,
                                                  frame.roomY1 - frame.roomY0));
         light.direction[3] = float(qBound(6.0, diag, 80.0));
-        const QVector4D linear = srgbToLinear(color);
-        light.colorIntensity[0] = linear.x();
-        light.colorIntensity[1] = linear.y();
-        light.colorIntensity[2] = linear.z();
+        light.colorIntensity[0] = linearColor.x();
+        light.colorIntensity[1] = linearColor.y();
+        light.colorIntensity[2] = linearColor.z();
         light.colorIntensity[3] = float(intensity);
         light.params[0] = qCos(halfAngle * 1.05f);
         light.params[1] = qCos(halfAngle * 0.75f);
