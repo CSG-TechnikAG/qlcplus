@@ -684,26 +684,35 @@ Preview3DSceneFrame Preview3DView::sceneFrame() const
             case FixtureModel::Bar:
             {
                 const double sx = fi.size.x();
-                const double len = qMax(fi.size.y(), fi.size.z());
+                const double sz = fi.size.z();
+                const double len = qMax(fi.size.y(), sz);
                 const int cols = qMax(1, fi.ledCols);
+                const int rows = qMax(1, fi.ledRows);
                 const double dx = sx / cols;
+                const double dz = sz / rows;
                 for (int cix = 0; cix < cols; ++cix)
                 {
-                    const double lx = -sx * 0.5 + dx * (cix + 0.5);
-                    const QVector3D o = fi.pos + rot.rotatedVector(QVector3D(lx, len * 0.5 + 0.006, 0.0));
-                    QColor bc = gel;
-                    double bi = inten;
-                    if (live && fi.liveHeads.isEmpty() == false)
+                    for (int rix = 0; rix < rows; ++rix)
                     {
-                        const int idx = cix % fi.liveHeads.size();
-                        bc = fi.liveHeads.at(idx);
-                        if (idx < fi.liveHeadIntensity.size())
-                            bi = fi.liveHeadIntensity.at(idx);
+                        const double lx = -sx * 0.5 + dx * (cix + 0.5);
+                        const double lz = -sz * 0.5 + dz * (rix + 0.5);
+                        const QVector3D o = fi.pos + rot.rotatedVector(
+                                    QVector3D(lx, len * 0.5 + 0.006, lz));
+                        QColor bc = gel;
+                        double bi = inten;
+                        const int idx = rix * cols + cix;
+                        if (live && fi.liveHeads.isEmpty() == false)
+                        {
+                            const int hidx = idx % fi.liveHeads.size();
+                            bc = fi.liveHeads.at(hidx);
+                            if (hidx < fi.liveHeadIntensity.size())
+                                bi = fi.liveHeadIntensity.at(hidx);
+                        }
+                        const int a = qBound(0, int(55.0 * bi), 70);
+                        if (a > 0)
+                            addRectBeam(o, rot, qBound(6.0, fi.beamDeg, 45.0),
+                                        dx * 0.45, dz * 0.45, bc, a);
                     }
-                    const int a = qBound(0, int(55.0 * bi), 70);
-                    if (a > 0)
-                        addRectBeam(o, rot, qBound(6.0, fi.beamDeg, 45.0),
-                                    dx * 0.45, fi.size.z() * 0.5, bc, a);
                 }
                 break;
             }
@@ -2285,26 +2294,36 @@ void Preview3DView::rasterFixtures(SoftwareRaster &r) const
             const double sz = fi.size.z();
             const double len = qMax(fi.size.y(), sz);
             const int cols = qMax(1, fi.ledCols);
+            const int rows = qMax(1, fi.ledRows);
             const double dx = sx / cols;
+            const double dz = sz / rows;
             const QVector3D dir = rot.rotatedVector(QVector3D(0.0, 1.0, 0.0));
             for (int cix = 0; cix < cols; ++cix)
             {
-                const double lx = -sx * 0.5 + dx * (cix + 0.5);
-                const QVector3D o = fi.pos + rot.rotatedVector(QVector3D(lx, len * 0.5 + 0.006, 0.0));
-                const double blen = beamLength(o, dir);
-                const double spread = qTan(qDegreesToRadians(qBound(6.0, fi.beamDeg, 45.0) * 0.5)) * blen;
-                QColor bc = gel;
-                double bi = inten;
-                if (live && !fi.liveHeads.isEmpty())
+                for (int rix = 0; rix < rows; ++rix)
                 {
-                    const int idx = cix % fi.liveHeads.size();
-                    bc = fi.liveHeads.at(idx);
-                    if (idx < fi.liveHeadIntensity.size())
-                        bi = fi.liveHeadIntensity.at(idx);
+                    const double lx = -sx * 0.5 + dx * (cix + 0.5);
+                    const double lz = -sz * 0.5 + dz * (rix + 0.5);
+                    const QVector3D o = fi.pos + rot.rotatedVector(
+                                QVector3D(lx, len * 0.5 + 0.006, lz));
+                    const double blen = beamLength(o, dir);
+                    const double spread = qTan(qDegreesToRadians(
+                                qBound(6.0, fi.beamDeg, 45.0) * 0.5)) * blen;
+                    QColor bc = gel;
+                    double bi = inten;
+                    const int idx = rix * cols + cix;
+                    if (live && !fi.liveHeads.isEmpty())
+                    {
+                        const int hidx = idx % fi.liveHeads.size();
+                        bc = fi.liveHeads.at(hidx);
+                        if (hidx < fi.liveHeadIntensity.size())
+                            bi = fi.liveHeadIntensity.at(hidx);
+                    }
+                    const int a = qBound(0, int(55.0 * bi), 70);
+                    if (a > 0)
+                        rasterRectBeam(r, o, rot, dx * 0.45, dz * 0.45,
+                                       blen, spread, bc, a);
                 }
-                const int a = qBound(0, int(55.0 * bi), 70);
-                if (a > 0)
-                    rasterRectBeam(r, o, rot, dx * 0.45, sz * 0.5, blen, spread, bc, a);
             }
             break;
         }

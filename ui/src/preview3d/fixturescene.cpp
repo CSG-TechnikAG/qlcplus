@@ -498,6 +498,8 @@ void FixtureScene::updateLive()
             fi.smokeIntensity = 1.0;
             fi.lightIntensity = 1.0;
             fi.lightColor = fi.color;
+            fi.whiteBarColor = QColor(255, 255, 255);
+            fi.whiteBarIntensity = 0.0;
         };
 
         Fixture *fx = (m_doc != NULL) ? m_doc->fixture(fi.id) : NULL;
@@ -614,11 +616,13 @@ void FixtureScene::updateLive()
 
         for (const preview3d::LightEmitter &em : emitters)
         {
-            if (em.animated)
+            if (em.headIndex < 0)
             {
-                animate = true;
-                break;
+                fi.whiteBarColor = srgbFromLinear(em.linearColor);
+                fi.whiteBarIntensity = qBound(0.0, em.intensity, 1.0);
             }
+            if (em.animated)
+                animate = true;
         }
     }
 

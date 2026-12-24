@@ -82,6 +82,8 @@ struct FixtureInstance
     double lightPowerScale = 1.0;       // brightness scale from fixture wattage
     QColor lightColor = QColor(255, 255, 255);
     double lightIntensity = 1.0;
+    QColor whiteBarColor = QColor(255, 255, 255);
+    double whiteBarIntensity = 0.0;     // auxiliary white bar / blinder output
     double smokeIntensity = 1.0;        // fog/haze output channel, independent of the light
 
     // Live values from the solver. When `live` is false the renderer falls

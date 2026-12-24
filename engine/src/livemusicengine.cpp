@@ -1534,8 +1534,15 @@ void LiveMusicEngine::rebuildProfiles()
         int rows = layout.height();
         if (cols * rows != headCount)
         {
-            cols = headCount;
-            rows = 1;
+            if (cols > 1 && cols <= headCount)
+                rows = (headCount + cols - 1) / cols;
+            else if (rows > 1 && rows <= headCount)
+                cols = (headCount + rows - 1) / rows;
+            else
+            {
+                cols = headCount;
+                rows = 1;
+            }
         }
 
         // The physical dimensions tell us whether a linear fixture is a

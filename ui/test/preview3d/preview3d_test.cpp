@@ -719,6 +719,120 @@ void Preview3D_Test::multiHeadRespectsMasterAndShutter()
     QCOMPARE(fi->liveHeadIntensity.at(1), 0.0);
 }
 
+void Preview3D_Test::fixtureLayoutAndWhiteBarCalibration()
+{
+    Doc doc(NULL);
+    QDir dir(INTERNAL_FIXTUREDIR);
+    dir.setFilter(QDir::Files);
+    dir.setNameFilters(QStringList() << QString("*%1").arg(KExtFixture));
+    QVERIFY(doc.fixtureDefCache()->loadMap(dir));
+
+    auto buildMode = [&](const QString &manufacturer, const QString &model,
+                         const QString &modeName, Fixture &fx,
+                         QLCFixtureMode *&modeOut) -> preview3d::FixtureDescriptor {
+        QLCFixtureDef *def = doc.fixtureDefCache()->fixtureDef(manufacturer, model);
+        if (def == nullptr)
+            return preview3d::FixtureDescriptor();
+        modeOut = nullptr;
+        for (QLCFixtureMode *m : def->modes())
+            if (m->name() == modeName) { modeOut = m; break; }
+        if (modeOut == nullptr)
+            return preview3d::FixtureDescriptor();
+        fx.setName(model);
+        fx.setFixtureDefinition(def, modeOut);
+        fx.setAddress(0);
+        fx.setChannels(modeOut->channels().size());
+        return FixtureDescriptorAdapter::build(&fx);
+    };
+
+    // NerveStrobe HP: 12 heads are physically a 6 column x 2 row matrix;
+    // the white bar must not be picked as the RGBW master dimmer.
+    Fixture nerveFx;
+    QLCFixtureMode *nerveMode = nullptr;
+    const preview3d::FixtureDescriptor nerve =
+            buildMode("Varytec", "Colors NerveStrobe HP", "68 Channel",
+                      nerveFx, nerveMode);
+    QVERIFY(nerveMode != nullptr);
+    QCOMPARE(nerve.headCount, 12);
+    QCOMPARE(nerve.ledCols, 6);
+    QCOMPARE(nerve.ledRows, 2);
+    QCOMPARE(nerve.masterMsb, 3);
+
+    preview3d::FixturePlacement nervePlacement;
+    nervePlacement.key.fixtureId = 1;
+    nervePlacement.visible = true;
+    nervePlacement.pos = QVector3D(0.0f, 0.0f, 3.0f);
+    nervePlacement.size = nerve.size;
+    nervePlacement.gelColor = QColor(255, 255, 255);
+    preview3d::FixtureLightSolver solver;
+
+    // White bar on while all RGBW segments are off: only the auxiliary white
+    // bar emitter is active.
+    preview3d::FixtureLiveState live;
+    live.source = preview3d::LiveSource::Operate;
+    live.values = QByteArray(nerve.channels.size(), 0);
+    live.values[0] = char(255);   // White Bar Dimmer
+    live.values[1] = 0;           // White Bar Strobe open
+    live.values[3] = 255;         // Wash Dimmer
+    QList<preview3d::LightEmitter> emitters =
+            solver.solve(nerve, nervePlacement, live, 0.0);
+    QCOMPARE(emitters.size(), 1);
+    QCOMPARE(emitters.first().headIndex, -1);
+    QVERIFY(emitters.first().intensity > 0.9);
+
+    // White bar off, first RGBW segment active: the segment head must emit
+    // independently of the white bar channel.
+    live.values[0] = 0;
+    live.values[1] = 8;           // White Bar Strobe closed
+    live.values[8] = char(255);   // Wash Dimmer Segment 1
+    live.values[9] = char(255);   // Red 1
+    live.values[10] = 0;
+    live.values[11] = 0;
+    live.values[12] = 0;
+    emitters = solver.solve(nerve, nervePlacement, live, 0.0);
+    QCOMPARE(emitters.size(), 1);
+    QCOMPARE(emitters.first().headIndex, 0);
+    QVERIFY(emitters.first().linearColor.x() > 0.9f);
+    QVERIFY(emitters.first().linearColor.y() < 0.01f);
+
+    // LED bar 54ch: colored/dim RGB-only heads must not be attenuated twice
+    // by the colour-presence fallback, and the bar power scale is slightly
+    // raised.
+    Fixture barFx;
+    QLCFixtureMode *barMode = nullptr;
+    const preview3d::FixtureDescriptor bar =
+            buildMode("Stairville", "Show Bar Tri 18x3W RGB", "54-channel",
+                      barFx, barMode);
+    QVERIFY(barMode != nullptr);
+    QCOMPARE(bar.headCount, 18);
+    QCOMPARE(bar.ledCols, 18);
+    QCOMPARE(bar.ledRows, 1);
+    QVERIFY(preview3d::fixturePowerScale(bar) > 0.055);
+
+    preview3d::FixturePlacement barPlacement = nervePlacement;
+    barPlacement.key.fixtureId = 2;
+    barPlacement.size = bar.size;
+    preview3d::FixtureLiveState barLive;
+    barLive.source = preview3d::LiveSource::Operate;
+    barLive.values = QByteArray(bar.channels.size(), 0);
+    barLive.values[0] = char(128);  // Red 1 dimmed
+    barLive.values[1] = 0;
+    barLive.values[2] = 0;
+    emitters = solver.solve(bar, barPlacement, barLive, 0.0);
+    QCOMPARE(emitters.size(), 1);
+    QVERIFY(emitters.first().intensity > 0.9);
+    QVERIFY(emitters.first().linearColor.x() > 0.2f);
+
+    // Normal LED PARs get the brighter wash calibration.
+    Fixture parFx;
+    QLCFixtureMode *parMode = nullptr;
+    const preview3d::FixtureDescriptor par =
+            buildMode("Varytec", "LED Typhoon PAR Outdoor (12x10)",
+                      "13 channel", parFx, parMode);
+    QVERIFY(parMode != nullptr);
+    QVERIFY(qAbs(preview3d::fixturePowerScale(par) - 2.4) < 0.01);
+}
+
 void Preview3D_Test::hidingFixturePreservesMonitorData()
 {
     std::unique_ptr<QLCFixtureDef> def(new QLCFixtureDef());
@@ -1762,6 +1876,54 @@ void Preview3D_Test::vulkanCuboidWallsWattageAndSoftBorder()
     litPixels(strongImg, strongRed);
     QVERIFY2(strongRed > weakRed, qPrintable(QString("weak=%1 strong=%2")
                                              .arg(weakRed).arg(strongRed)));
+
+    // Dedicated white bar emitter lights the scene independently of the RGBW
+    // head list, with its own moderate calibration.
+    auto averageBrightness = [](const QImage &img) {
+        double sum = 0.0;
+        int count = 0;
+        for (int y = 20; y < 100; ++y)
+            for (int x = 20; x < 140; ++x)
+            {
+                const QColor c = img.pixelColor(x, y);
+                sum += c.red() + c.green() + c.blue();
+                ++count;
+            }
+        return sum / qMax(1, count);
+    };
+    Preview3DSceneFrame whiteBarFrame = base;
+    whiteBarFrame.ambient = 0.0;
+    whiteBarFrame.fixtures.clear();
+    FixtureInstance whiteBar;
+    whiteBar.id = 4;
+    whiteBar.pos = QVector3D(0.0f, -1.5f, 1.5f);
+    whiteBar.size = QVector3D(0.446f, 0.1f, 0.248f);
+    whiteBar.model = FixtureModel::Bar;
+    whiteBar.ledCols = 6;
+    whiteBar.ledRows = 2;
+    whiteBar.beamDeg = 120.0;
+    whiteBar.live = true;
+    whiteBar.liveColor = QColor(0, 0, 0);
+    whiteBar.liveIntensity = 0.0;
+    for (int h = 0; h < 12; ++h)
+    {
+        whiteBar.liveHeads << QColor(0, 0, 0);
+        whiteBar.liveHeadIntensity << 0.0;
+    }
+    whiteBar.whiteBarColor = QColor(255, 255, 255);
+    whiteBar.whiteBarIntensity = 1.0;
+    whiteBar.lightPowerScale = 0.208;
+    whiteBarFrame.fixtures << whiteBar;
+    QImage whiteOnImage;
+    QVERIFY2(backend.renderFrame(whiteBarFrame, whiteOnImage, &error), qPrintable(error));
+    Preview3DSceneFrame whiteBarOffFrame = whiteBarFrame;
+    whiteBarOffFrame.fixtures[0].whiteBarIntensity = 0.0;
+    QImage whiteOffImage;
+    QVERIFY2(backend.renderFrame(whiteBarOffFrame, whiteOffImage, &error), qPrintable(error));
+    const double whiteOn = averageBrightness(whiteOnImage);
+    const double whiteOff = averageBrightness(whiteOffImage);
+    QVERIFY2(whiteOn > whiteOff + 8.0,
+             qPrintable(QString("white bar on=%1 off=%2").arg(whiteOn).arg(whiteOff)));
 
     // Non-spot emitters have a softer border than spot moving heads.
     Preview3DSceneFrame floorFrame = base;

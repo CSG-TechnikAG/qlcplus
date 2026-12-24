@@ -378,6 +378,8 @@ Preview3DSceneFrame HostSceneTranslator::buildFrame(
             fi.liveIntensity = 0.0;
             fi.lightColor = fi.color;
             fi.lightIntensity = 0.0;
+            fi.whiteBarColor = QColor(255, 255, 255);
+            fi.whiteBarIntensity = 0.0;
             if (desc.isSmoke)
                 fi.smokeIntensity = SmokeSimulator::smokeOutputFor(desc, effectiveLive);
             const LightEmitter *base = nullptr;
@@ -438,6 +440,14 @@ Preview3DSceneFrame HostSceneTranslator::buildFrame(
                         fi.liveHeads << fi.color;
                         fi.liveHeadIntensity << 0.0;
                     }
+                }
+            }
+            for (const LightEmitter &em : emitters)
+            {
+                if (em.headIndex < 0)
+                {
+                    fi.whiteBarColor = srgbFromLinear(em.linearColor);
+                    fi.whiteBarIntensity = qBound(0.0, em.intensity, 1.0);
                 }
             }
         }

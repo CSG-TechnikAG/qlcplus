@@ -160,6 +160,12 @@ Post-M8 real-hardware fixes:
   uses 90° increments in drags and the property panel; Create truss supports
   holding trigger and drawing the length along the floor/stage or outward from a
   free port (quick click keeps the default length).
+- VR fixture lighting/layout calibration: matrix layouts infer missing rows
+  from the head count (NerveStrobe HP now shows and places all 12 heads in a
+  6x2 grid); dedicated white-bar channels emit a separate moderate white
+  auxiliary light instead of gating the RGBW heads; RGB-only LED bars no longer
+  double-attenuate colour/intensity; LED PAR/wash fixtures are brighter on RT
+  surfaces and LED bar beams slightly brighter.
 
 M8 release checklist status:
 - Default-off and rollback: VR settings default `enabled=false`; disabling VR stops the host; deleting the helper leaves normal QLC+ 4 and projects working.

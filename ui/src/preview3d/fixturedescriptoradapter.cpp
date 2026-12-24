@@ -244,9 +244,12 @@ preview3d::FixtureDescriptor build(Fixture *fx, quint32 monitorFlags)
         QLCFixtureHead head;
         for (quint32 i = 0; i < channelCount; ++i)
             head.addChannel(i);
-        heads.append(head);
         if (mode != nullptr)
+        {
+            head.cacheChannels(mode);
             mode->cacheHeads();
+        }
+        heads.append(head);
     }
 
     QSet<int> inHead;
@@ -288,6 +291,19 @@ preview3d::FixtureDescriptor build(Fixture *fx, quint32 monitorFlags)
         d.heads << hd;
     }
 
+    // Reconcile the physical layout with the actual head count: some
+    // definitions store only the column count (e.g. 6x1 for a 6x2 matrix).
+    if (d.visualType == FixtureVisualType::Bar && d.headCount > 1)
+    {
+        if (d.ledCols > 1 && d.ledRows == 1 && d.ledCols < d.headCount)
+            d.ledRows = (d.headCount + d.ledCols - 1) / d.ledCols;
+        else if (d.ledCols * d.ledRows < d.headCount && d.ledCols > 1)
+            d.ledRows = (d.headCount + d.ledCols - 1) / d.ledCols;
+        else if (d.ledCols * d.ledRows > d.headCount && d.ledRows > 1 &&
+                 d.ledCols <= d.headCount)
+            d.ledRows = (d.headCount + d.ledCols - 1) / d.ledCols;
+    }
+
     for (quint32 i = 0; i < channelCount; ++i)
     {
         if (!inHead.contains(int(i)))
@@ -306,8 +322,34 @@ preview3d::FixtureDescriptor build(Fixture *fx, quint32 monitorFlags)
         }
     }
 
-    d.masterMsb = fx->masterIntensityChannel() == QLCChannel::invalid()
-            ? -1 : int(fx->masterIntensityChannel());
+    // Pick the fixture master dimmer from global channels. Prefer an explicit
+    // master/wash dimmer and never let a dedicated white-bar channel gate the
+    // RGBW heads.
+    d.masterMsb = -1;
+    int masterFallback = -1;
+    for (quint32 i = 0; i < channelCount; ++i)
+    {
+        if (inHead.contains(int(i)))
+            continue;
+        const QLCChannel *ch = (mode != nullptr) ? mode->channel(i) : fx->channel(i);
+        if (ch == nullptr || ch->group() != QLCChannel::Intensity ||
+            ch->colour() != QLCChannel::NoColour ||
+            ch->controlByte() != QLCChannel::MSB)
+            continue;
+        const QString name = ch->name().toLower();
+        if (name.contains(QStringLiteral("white bar")) ||
+            name.contains(QStringLiteral("whitebar")))
+            continue;
+        if (masterFallback < 0)
+            masterFallback = int(i);
+        if (ch->preset() == QLCChannel::IntensityMasterDimmer)
+        {
+            d.masterMsb = int(i);
+            break;
+        }
+    }
+    if (d.masterMsb < 0)
+        d.masterMsb = masterFallback;
     d.masterLsb = -1;
     if (mode != nullptr && d.masterMsb >= 0)
     {
@@ -317,7 +359,7 @@ preview3d::FixtureDescriptor build(Fixture *fx, quint32 monitorFlags)
             if (ch != nullptr && ch->group() == QLCChannel::Intensity &&
                 ch->colour() == QLCChannel::NoColour &&
                 ch->controlByte() == QLCChannel::LSB &&
-                mode->headForChannel(i) == -1)
+                !inHead.contains(int(i)))
             {
                 d.masterLsb = int(i);
                 break;

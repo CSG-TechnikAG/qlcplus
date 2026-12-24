@@ -2586,12 +2586,10 @@ void Preview3DVulkanRenderer::Impl::buildLights(
                 int rows = qMax(1, fi.ledRows);
                 if (cols * rows != count)
                 {
-                    if (cols > 1 && rows > 1)
+                    if (cols > 1 && cols <= count)
                         rows = qMax(1, (count + cols - 1) / cols);
-                    else if (cols > 1)
-                        cols = count;
-                    else if (rows > 1)
-                        rows = count;
+                    else if (rows > 1 && rows <= count)
+                        cols = qMax(1, (count + rows - 1) / rows);
                     else
                     {
                         cols = count;
@@ -2627,6 +2625,15 @@ void Preview3DVulkanRenderer::Impl::buildLights(
                 appendLight(fi.pos + forward * float(forwardOffset), forward,
                             srgbToLinear(fi.liveColor).toVector3D(),
                             fi.liveIntensity * powerScale, fi.beamDeg, hardEdge);
+            }
+            if (fi.whiteBarIntensity > 0.005)
+            {
+                // Dedicated white bar/blinder emitter: keep it as its own
+                // moderate white wash instead of scaling all RGBW heads.
+                appendLight(fi.pos + forward * float(forwardOffset), forward,
+                            srgbToLinear(fi.whiteBarColor).toVector3D(),
+                            fi.whiteBarIntensity * powerScale * 5.0,
+                            fi.beamDeg, false);
             }
         }
         else if (frame.beamPreview)

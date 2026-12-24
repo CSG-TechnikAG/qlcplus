@@ -25,6 +25,7 @@ private slots:
     void gpuEffectsFrame();
     void softwareRasterCounters();
     void multiHeadRespectsMasterAndShutter();
+    void fixtureLayoutAndWhiteBarCalibration();
     void hidingFixturePreservesMonitorData();
     void fixtureDescriptorAdapterCoversLibrary();
     void bvhBeamCollisionSwitch();

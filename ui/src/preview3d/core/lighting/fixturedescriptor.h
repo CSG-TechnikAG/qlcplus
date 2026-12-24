@@ -311,7 +311,15 @@ inline double fixturePowerScale(const FixtureDescriptor &descriptor)
     if (!(descriptor.powerWatts > 0.0) || !qIsFinite(descriptor.powerWatts))
         return 1.0;
     const double perHead = descriptor.powerWatts / double(qMax(1, descriptor.headCount));
-    return qBound(0.05, perHead / 100.0, 4.0);
+    double scale = perHead / 100.0;
+    // Perceptual calibration for the preview's surface lighting: regular LED
+    // washes/PARs need more punch, multi-head LED bars slightly more, while
+    // hybrid pixel bars (like the NerveStrobe HP) keep their nominal scale.
+    if (descriptor.visualType == FixtureVisualType::Par)
+        scale *= 2.0;
+    else if (descriptor.fixtureType == FixtureType::LEDBarBeams)
+        scale *= 1.35;
+    return qBound(0.05, scale, 4.0);
 }
 
 enum class EmitterKind : quint8

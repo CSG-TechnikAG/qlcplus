@@ -649,10 +649,15 @@ QList<LightEmitter> FixtureLightSolver::solve(const FixtureDescriptor &descripto
         {
             for (int global : descriptor.globalChannels)
             {
-                if (global >= 0 && global < descriptor.channels.size() &&
-                    descriptor.channels.at(global).group == ChannelGroup::Shutter &&
-                    !effectiveShutters.contains(global))
-                    effectiveShutters << global;
+                if (global < 0 || global >= descriptor.channels.size() ||
+                    descriptor.channels.at(global).group != ChannelGroup::Shutter ||
+                    effectiveShutters.contains(global))
+                    continue;
+                const QString name = descriptor.channels.at(global).name.toLower();
+                if (name.contains(QStringLiteral("white bar")) ||
+                    name.contains(QStringLiteral("whitebar")))
+                    continue;
+                effectiveShutters << global;
             }
             if (effectiveShutters.isEmpty())
             {
@@ -908,18 +913,6 @@ QList<LightEmitter> FixtureLightSolver::solve(const FixtureDescriptor &descripto
                                         ? placement.gelColor : QColor(232, 232, 228));
         }
         colorLinear = clampLinear(colorLinear);
-
-        // Fixtures without any dimmer channel use colour presence as intensity.
-        if (hasChannels && !hasDimmerGate && !head.rgb.isEmpty())
-        {
-            headGate *= qMax(double(colorLinear.x()), qMax(double(colorLinear.y()),
-                                                            double(colorLinear.z())));
-        }
-        if (hasChannels && !hasDimmerGate && head.rgb.isEmpty() && !head.cmy.isEmpty())
-        {
-            headGate *= qMax(double(colorLinear.x()), qMax(double(colorLinear.y()),
-                                                            double(colorLinear.z())));
-        }
 
         if (qMax(double(colorLinear.x()), qMax(double(colorLinear.y()),
                                                double(colorLinear.z()))) <= 1e-6)
@@ -1438,6 +1431,141 @@ QList<LightEmitter> FixtureLightSolver::solve(const FixtureDescriptor &descripto
     {
         if (kept.contains(i))
             result << perHead.at(i);
+    }
+
+    // Dedicated white-bar channels (e.g. Varytec Colors NerveStrobe HP) are
+    // emitted as their own auxiliary white emitter instead of gating the RGBW
+    // heads.
+    if (hasChannels && result.size() < m_maxEmitters)
+    {
+        int whiteBarDimmer = -1;
+        QVector<int> whiteBarShutters;
+        for (int idx : descriptor.globalChannels)
+        {
+            if (idx < 0 || idx >= descriptor.channels.size())
+                continue;
+            const ChannelDescriptor &ch = descriptor.channels.at(idx);
+            const QString name = ch.name.toLower();
+            if (!name.contains(QStringLiteral("white bar")) &&
+                !name.contains(QStringLiteral("whitebar")))
+                continue;
+            if (ch.group == ChannelGroup::Shutter)
+            {
+                if (!name.contains(QStringLiteral("pulse")) &&
+                    !name.contains(QStringLiteral("constant")))
+                    whiteBarShutters << idx;
+            }
+            else if (ch.group == ChannelGroup::Intensity &&
+                     ch.colour == ChannelColour::NoColour &&
+                     !name.contains(QStringLiteral("strobe")) &&
+                     !name.contains(QStringLiteral("pulse")))
+            {
+                whiteBarDimmer = idx;
+            }
+        }
+        if (whiteBarDimmer >= 0 && whiteBarDimmer < values.size())
+        {
+            const double level = uchar(values.at(whiteBarDimmer)) / 255.0;
+            const ShutterResult shutter = evaluateShutters(
+                        descriptor, whiteBarShutters, values);
+            double temporalFactor = 1.0;
+            EmissionProfile profile = EmissionProfile::Steady;
+            double profilePhase = 0.0;
+            double profileFreq = 0.0;
+            double profileDuty = 0.5;
+            const int auxHead = 0x7FFF;
+            if (shutter.closed || level <= 1e-4)
+            {
+                advancePhase(descriptor.fixtureId ? descriptor.fixtureId
+                                                  : placement.key.fixtureId,
+                             auxHead, QStringLiteral("shutter"), false, 0.0, timeSeconds);
+            }
+            else if (shutter.strobe)
+            {
+                profile = shutter.profile;
+                profileFreq = qBound(kMinStrobeHz, shutter.frequency, kMaxStrobeHz);
+                profileDuty = qBound(0.05, shutter.duty, 0.95);
+                profilePhase = advancePhase(
+                            descriptor.fixtureId ? descriptor.fixtureId
+                                                 : placement.key.fixtureId,
+                            auxHead, QStringLiteral("shutter"), true, profileFreq,
+                            timeSeconds);
+                switch (profile)
+                {
+                case EmissionProfile::Strobe:
+                    temporalFactor = (profilePhase < 0.5) ? 1.0 : 0.0;
+                    break;
+                case EmissionProfile::Pulse:
+                    temporalFactor = (profilePhase < profileDuty) ? 1.0 : 0.0;
+                    break;
+                case EmissionProfile::RampUp:
+                    temporalFactor = profilePhase;
+                    break;
+                case EmissionProfile::RampDown:
+                    temporalFactor = 1.0 - profilePhase;
+                    break;
+                case EmissionProfile::RandomStrobe:
+                {
+                    const quint32 fixtureKey = descriptor.fixtureId
+                            ? descriptor.fixtureId : placement.key.fixtureId;
+                    const quint32 cycle = quint32(qFloor(timeSeconds * profileFreq));
+                    quint32 hash = fixtureKey * 2654435761u ^
+                            (cycle * 2246822519u) ^ (quint32(auxHead) * 3266489917u);
+                    hash ^= hash >> 16;
+                    temporalFactor = ((hash & 1u) == 0u) ? 1.0 : 0.0;
+                    break;
+                }
+                default:
+                    break;
+                }
+            }
+            else
+            {
+                advancePhase(descriptor.fixtureId ? descriptor.fixtureId
+                                                  : placement.key.fixtureId,
+                             auxHead, QStringLiteral("shutter"), false, 0.0, timeSeconds);
+            }
+            if (level > 1e-4 && temporalFactor > 1e-4)
+            {
+                const QQuaternion mount =
+                        QQuaternion::fromAxisAndAngle(QVector3D(0, 0, 1), placement.yaw) *
+                        QQuaternion::fromAxisAndAngle(QVector3D(1, 0, 0), placement.pitch);
+                const QVector3D forward = mount.rotatedVector(
+                            QVector3D(0.0f, 1.0f, 0.0f));
+                const double sx = safeDimension(placement.size.x());
+                const double sy = safeDimension(placement.size.y());
+                const double sz = safeDimension(placement.size.z());
+                LightEmitter em;
+                em.fixtureId = descriptor.fixtureId ? descriptor.fixtureId
+                                                    : placement.key.fixtureId;
+                em.headIndex = -1;
+                em.emitterIndex = 0;
+                em.stableId = makeStableId(em.fixtureId, placement.key.linkedIndex,
+                                           auxHead, 0);
+                setBasis(em, forward);
+                em.origin = placement.pos +
+                        forward * float(sy * 0.5 + 0.012);
+                em.kind = EmitterKind::Rectangular;
+                em.linearColor = QVector3D(1.0f, 1.0f, 1.0f);
+                em.intensity = qBound(0.0, level * temporalFactor, 1.0);
+                double beamDeg = descriptor.lensMaxDeg;
+                if (!qIsFinite(beamDeg) || beamDeg <= 0.0)
+                    beamDeg = kDefaultBeamDeg;
+                em.outerConeDeg = qBound(kMinBeamDeg, beamDeg, kMaxBeamDeg);
+                em.innerConeDeg = em.outerConeDeg * 0.85;
+                em.rectWidth = sx * 0.85;
+                em.rectHeight = qMax(0.04, sz * 0.18);
+                em.apertureRadius = qMax(0.01, sx * 0.18);
+                em.profile = profile;
+                em.strobeFrequencyHz = profileFreq;
+                em.strobeDuty = profileDuty;
+                em.profilePhase = profilePhase;
+                em.profileSeed = em.fixtureId * 2654435761u ^ quint32(auxHead);
+                em.visible = true;
+                em.animated = (profile != EmissionProfile::Steady);
+                result << em;
+            }
+        }
     }
 
     if (descriptor.fixtureType == FixtureType::Other)
