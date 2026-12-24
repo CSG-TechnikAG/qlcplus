@@ -1246,6 +1246,16 @@ bool Preview3DOpenGLRenderer::prepareGeometry(const Preview3DSceneFrame &frame, 
                             rot, qMax(0.006, qMin(dx, dz) * 0.36), pc);
                 }
             }
+            if (fi.hasWhiteBar)
+            {
+                const QColor barColor = selected ? selectColor
+                        : ((live && fi.whiteBarIntensity > 0.02)
+                           ? fi.whiteBarColor : QColor(10, 10, 12));
+                addBox(fixtureVertices,
+                       fi.pos + rot.rotatedVector(QVector3D(0.0, len * 0.5 + 0.007, 0.0)),
+                       rot, QVector3D(sx * 0.9f, 0.012f, qMax(0.012, sz * 0.12)),
+                       barColor);
+            }
             break;
         }
         case FixtureModel::Derby:

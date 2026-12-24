@@ -196,6 +196,7 @@ void FixtureScene::updateModel(FixtureInstance &fi,
     fi.beamDeg = (lens > 1.0) ? lens : 25.0;
     fi.ledCols = qMax(1, descriptor.ledCols);
     fi.ledRows = qMax(1, descriptor.ledRows);
+    fi.hasWhiteBar = preview3d::fixtureHasWhiteBar(descriptor);
     fi.lightPowerScale = preview3d::fixturePowerScale(descriptor);
     fi.hazer = descriptor.isHazer;
     fi.hasLight = descriptor.hasLight;

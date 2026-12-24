@@ -709,8 +709,10 @@ Preview3DSceneFrame Preview3DView::sceneFrame() const
                                 bi = fi.liveHeadIntensity.at(hidx);
                         }
                         const int a = qBound(0, int(55.0 * bi), 70);
+                        const double beamDeg = fi.hasWhiteBar
+                                ? qMin(fi.beamDeg, 22.0) : fi.beamDeg;
                         if (a > 0)
-                            addRectBeam(o, rot, qBound(6.0, fi.beamDeg, 45.0),
+                            addRectBeam(o, rot, qBound(6.0, beamDeg, 45.0),
                                         dx * 0.45, dz * 0.45, bc, a);
                     }
                 }
@@ -2009,6 +2011,15 @@ void Preview3DView::rasterFixtures(SoftwareRaster &r) const
                                rot, lr, pc, shellEdge.darker(130));
                 }
             }
+            if (fi.hasWhiteBar)
+            {
+                const QColor barColor = sel ? m_selectColor
+                        : ((live && fi.whiteBarIntensity > 0.02)
+                           ? fi.whiteBarColor : QColor(10, 10, 12));
+                rasterBox(r, fi.pos + rot.rotatedVector(QVector3D(0.0, len * 0.5 + 0.006, 0.0)),
+                          rot, QVector3D(sx * 0.9, 0.012, qMax(0.012, sz * 0.12)),
+                          barColor, shellEdge.darker(130));
+            }
             break;
         }
         case FixtureModel::Derby:
@@ -2307,8 +2318,10 @@ void Preview3DView::rasterFixtures(SoftwareRaster &r) const
                     const QVector3D o = fi.pos + rot.rotatedVector(
                                 QVector3D(lx, len * 0.5 + 0.006, lz));
                     const double blen = beamLength(o, dir);
+                    const double beamDeg = fi.hasWhiteBar
+                            ? qMin(fi.beamDeg, 22.0) : fi.beamDeg;
                     const double spread = qTan(qDegreesToRadians(
-                                qBound(6.0, fi.beamDeg, 45.0) * 0.5)) * blen;
+                                qBound(6.0, beamDeg, 45.0) * 0.5)) * blen;
                     QColor bc = gel;
                     double bi = inten;
                     const int idx = rix * cols + cix;

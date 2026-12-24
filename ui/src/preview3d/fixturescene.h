@@ -77,6 +77,7 @@ struct FixtureInstance
     FixtureModel model = FixtureModel::Par;
     int ledCols = 1;                    // LED bar / matrix columns (layout width)
     int ledRows = 1;                    // LED bar / matrix rows (layout height)
+    bool hasWhiteBar = false;           // hybrid fixture with dedicated white bar
     bool hazer = false;                 // true for a hazer (vs a fog machine)
     bool hasLight = true;               // smoke/hazer units may also contain a light
     double lightPowerScale = 1.0;       // brightness scale from fixture wattage

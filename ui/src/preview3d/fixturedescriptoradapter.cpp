@@ -291,6 +291,21 @@ preview3d::FixtureDescriptor build(Fixture *fx, quint32 monitorFlags)
         d.heads << hd;
     }
 
+    // Multi-head LED floods (e.g. Eurolite CLS-18) use the LED bar model
+    // even though their fixture type is ColorChanger/Par.
+    if (d.visualType == FixtureVisualType::Par && d.headCount > 1)
+    {
+        const QSize layout = ph.layoutSize();
+        d.ledCols = qMax(1, layout.width());
+        d.ledRows = qMax(1, layout.height());
+        if (d.ledCols <= 1 && d.ledRows <= 1)
+        {
+            d.ledCols = d.headCount;
+            d.ledRows = 1;
+        }
+        d.visualType = FixtureVisualType::Bar;
+    }
+
     // Reconcile the physical layout with the actual head count: some
     // definitions store only the column count (e.g. 6x1 for a 6x2 matrix).
     if (d.visualType == FixtureVisualType::Bar && d.headCount > 1)

@@ -1082,6 +1082,8 @@ QList<LightEmitter> FixtureLightSolver::solve(const FixtureDescriptor &descripto
             }
 
             beamDeg = qBound(kMinBeamDeg, beamDeg + focusSpread + frostSpread, kMaxBeamDeg);
+            if (fixtureHasWhiteBar(descriptor))
+                beamDeg = qMin(beamDeg, 22.0);
 
             // Gobo cookie and prism fan.
             QString goboPath;

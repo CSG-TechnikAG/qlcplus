@@ -2421,6 +2421,17 @@ void Preview3DVulkanRenderer::Impl::buildFixtureGeometry(
                                         qMax(0.012f, float(qMin(dx, dz) * 0.7))), lc);
                 }
             }
+            if (fi.hasWhiteBar)
+            {
+                const bool barLit = live ? (fi.whiteBarIntensity > 0.02)
+                                         : frame.beamPreview;
+                const QVector4D barColor = barLit
+                        ? srgbToLinear(fi.whiteBarColor, 0.2f)
+                        : srgbToLinear(QColor(10, 10, 12));
+                appendBox(out, pos + rot.rotatedVector(QVector3D(0.0f, yHalf + 0.01f, 0.0f)),
+                          rot, QVector3D(size.x() * 0.9f, 0.012f,
+                                         qMax(0.012f, size.z() * 0.12f)), barColor);
+            }
             break;
         }
         case FixtureModel::Derby:
@@ -2581,6 +2592,8 @@ void Preview3DVulkanRenderer::Impl::buildLights(
             {
                 // Emit one surface light per head so LED bars/matrices and
                 // multi-segment strobes light the scene head by head.
+                const double washBeamDeg = fi.hasWhiteBar
+                        ? qMin(fi.beamDeg, 22.0) : fi.beamDeg;
                 const int count = fi.liveHeads.size();
                 int cols = qMax(1, fi.ledCols);
                 int rows = qMax(1, fi.ledRows);
@@ -2617,7 +2630,7 @@ void Preview3DVulkanRenderer::Impl::buildLights(
                     const QVector3D origin = fi.pos + rot.rotatedVector(QVector3D(lx, 0.0f, lz))
                             + forward * float(forwardOffset);
                     appendLight(origin, forward, linear, headIntensity * powerScale,
-                                fi.beamDeg, hardEdge);
+                                washBeamDeg, hardEdge);
                 }
             }
             else
@@ -2628,11 +2641,12 @@ void Preview3DVulkanRenderer::Impl::buildLights(
             }
             if (fi.whiteBarIntensity > 0.005)
             {
-                // Dedicated white bar/blinder emitter: keep it as its own
-                // moderate white wash instead of scaling all RGBW heads.
+                // Dedicated white bar/blinder emitter between the two RGBW
+                // rows, kept slightly dimmer than before.
+                const double whiteBarScale = qBound(0.15, powerScale * 10.0, 1.5);
                 appendLight(fi.pos + forward * float(forwardOffset), forward,
                             srgbToLinear(fi.whiteBarColor).toVector3D(),
-                            fi.whiteBarIntensity * powerScale * 5.0,
+                            fi.whiteBarIntensity * whiteBarScale,
                             fi.beamDeg, false);
             }
         }

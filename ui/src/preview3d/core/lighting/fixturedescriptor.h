@@ -306,6 +306,18 @@ struct FixtureDescriptor
     FixtureCalibration calibration;
 };
 
+inline bool fixtureHasWhiteBar(const FixtureDescriptor &descriptor)
+{
+    for (const ChannelDescriptor &ch : descriptor.channels)
+    {
+        const QString name = ch.name.toLower();
+        if (name.contains(QStringLiteral("white bar")) ||
+            name.contains(QStringLiteral("whitebar")))
+            return true;
+    }
+    return false;
+}
+
 inline double fixturePowerScale(const FixtureDescriptor &descriptor)
 {
     if (!(descriptor.powerWatts > 0.0) || !qIsFinite(descriptor.powerWatts))
@@ -313,12 +325,19 @@ inline double fixturePowerScale(const FixtureDescriptor &descriptor)
     const double perHead = descriptor.powerWatts / double(qMax(1, descriptor.headCount));
     double scale = perHead / 100.0;
     // Perceptual calibration for the preview's surface lighting: regular LED
-    // washes/PARs need more punch, multi-head LED bars slightly more, while
-    // hybrid pixel bars (like the NerveStrobe HP) keep their nominal scale.
-    if (descriptor.visualType == FixtureVisualType::Par)
-        scale *= 2.0;
-    else if (descriptor.fixtureType == FixtureType::LEDBarBeams)
+    // washes/PARs need more punch, multi-head LED bars slightly more, multi-head
+    // LED floods a lot more, and hybrid pixel bars (NerveStrobe HP) have much
+    // dimmer RGBW wash segments.
+    if (descriptor.fixtureType == FixtureType::LEDBarBeams)
         scale *= 1.35;
+    else if (descriptor.fixtureType == FixtureType::LEDBarPixels &&
+             fixtureHasWhiteBar(descriptor))
+        scale *= 0.4;
+    else if (descriptor.fixtureType == FixtureType::ColorChanger &&
+             descriptor.visualType == FixtureVisualType::Bar)
+        scale *= 3.5;
+    else if (descriptor.visualType == FixtureVisualType::Par)
+        scale *= 2.0;
     return qBound(0.05, scale, 4.0);
 }
 

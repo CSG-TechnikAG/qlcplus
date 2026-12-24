@@ -757,6 +757,8 @@ void Preview3D_Test::fixtureLayoutAndWhiteBarCalibration()
     QCOMPARE(nerve.ledCols, 6);
     QCOMPARE(nerve.ledRows, 2);
     QCOMPARE(nerve.masterMsb, 3);
+    QVERIFY(preview3d::fixtureHasWhiteBar(nerve));
+    QVERIFY(qAbs(preview3d::fixturePowerScale(nerve) - 0.0833) < 0.005);
 
     preview3d::FixturePlacement nervePlacement;
     nervePlacement.key.fixtureId = 1;
@@ -794,6 +796,36 @@ void Preview3D_Test::fixtureLayoutAndWhiteBarCalibration()
     QCOMPARE(emitters.first().headIndex, 0);
     QVERIFY(emitters.first().linearColor.x() > 0.9f);
     QVERIFY(emitters.first().linearColor.y() < 0.01f);
+    QVERIFY(emitters.first().outerConeDeg <= 22.1);
+
+    // FixtureScene mirrors the 6x2 layout and the dedicated white bar.
+    QLCFixtureDef *nerveDef = doc.fixtureDefCache()->fixtureDef(
+                "Varytec", "Colors NerveStrobe HP");
+    QVERIFY(nerveDef != nullptr);
+    Fixture *nerveFixture = new Fixture(&doc);
+    nerveFixture->setFixtureDefinition(nerveDef, nerveMode);
+    nerveFixture->setName("Nerve");
+    nerveFixture->setAddress(0);
+    nerveFixture->setChannels(68);
+    QVERIFY(doc.addFixture(nerveFixture));
+    doc.monitorProperties()->setFixturePosition(
+                nerveFixture->id(), 0, 0, QVector3D(1000, 1000, 0));
+    FixtureScene nerveScene(&doc);
+    nerveScene.setLive(true);
+    QByteArray nerveValues(68, 0);
+    nerveValues[0] = char(255);
+    nerveValues[1] = 0;
+    nerveValues[3] = char(255);
+    nerveFixture->setChannelValues(nerveValues);
+    nerveScene.setLive(false);
+    nerveScene.setLive(true);
+    const FixtureInstance *nerveInstance = nerveScene.instance(nerveFixture->id());
+    QVERIFY(nerveInstance != nullptr);
+    QVERIFY(nerveInstance->hasWhiteBar);
+    QCOMPARE(nerveInstance->ledCols, 6);
+    QCOMPARE(nerveInstance->ledRows, 2);
+    QVERIFY(nerveInstance->whiteBarIntensity > 0.9);
+    QVERIFY(qAbs(nerveInstance->lightPowerScale - 0.0833) < 0.005);
 
     // LED bar 54ch: colored/dim RGB-only heads must not be attenuated twice
     // by the colour-presence fallback, and the bar power scale is slightly
@@ -831,6 +863,55 @@ void Preview3D_Test::fixtureLayoutAndWhiteBarCalibration()
                       "13 channel", parFx, parMode);
     QVERIFY(parMode != nullptr);
     QVERIFY(qAbs(preview3d::fixturePowerScale(par) - 2.4) < 0.01);
+
+    // A 3-head ColorChanger flood (CLS-18 style) must use the multi-head bar
+    // model and the brighter flood calibration.
+    std::unique_ptr<QLCFixtureDef> floodDef(new QLCFixtureDef());
+    floodDef->setManufacturer("QLC+ Test");
+    floodDef->setModel("Three Head Flood");
+    floodDef->setType(QLCFixtureDef::ColorChanger);
+    for (int h = 0; h < 3; ++h)
+    {
+        addTestChannel(floodDef.get(), QString("Red %1").arg(h + 1),
+                       QLCChannel::Intensity, QLCChannel::IntensityRed);
+        addTestChannel(floodDef.get(), QString("Green %1").arg(h + 1),
+                       QLCChannel::Intensity, QLCChannel::IntensityGreen);
+        addTestChannel(floodDef.get(), QString("Blue %1").arg(h + 1),
+                       QLCChannel::Intensity, QLCChannel::IntensityBlue);
+        addTestChannel(floodDef.get(), QString("White %1").arg(h + 1),
+                       QLCChannel::Intensity, QLCChannel::IntensityWhite);
+    }
+    QLCFixtureMode *floodMode = new QLCFixtureMode(floodDef.get());
+    floodMode->setName("15 Channel");
+    for (int i = 0; i < floodDef->channels().size(); ++i)
+        floodMode->insertChannel(floodDef->channels().at(i), i);
+    for (int h = 0; h < 3; ++h)
+    {
+        QLCFixtureHead head;
+        for (int c = 0; c < 4; ++c)
+            head.addChannel(quint32(h * 4 + c));
+        floodMode->insertHead(-1, head);
+    }
+    QLCPhysical floodPhysical;
+    floodPhysical.setWidth(170);
+    floodPhysical.setHeight(340);
+    floodPhysical.setDepth(220);
+    floodPhysical.setLayoutSize(QSize(3, 1));
+    floodPhysical.setPowerConsumption(114);
+    floodMode->setPhysical(floodPhysical);
+    floodDef->addMode(floodMode);
+    Fixture floodFx;
+    floodFx.setName("Flood");
+    floodFx.setFixtureDefinition(floodDef.get(), floodMode);
+    floodFx.setAddress(0);
+    floodFx.setChannels(12);
+    const preview3d::FixtureDescriptor flood =
+            FixtureDescriptorAdapter::build(&floodFx);
+    QCOMPARE(flood.headCount, 3);
+    QCOMPARE(flood.visualType, preview3d::FixtureVisualType::Bar);
+    QCOMPARE(flood.ledCols, 3);
+    QCOMPARE(flood.ledRows, 1);
+    QVERIFY(qAbs(preview3d::fixturePowerScale(flood) - 1.33) < 0.03);
 }
 
 void Preview3D_Test::hidingFixturePreservesMonitorData()
@@ -1910,9 +1991,10 @@ void Preview3D_Test::vulkanCuboidWallsWattageAndSoftBorder()
         whiteBar.liveHeads << QColor(0, 0, 0);
         whiteBar.liveHeadIntensity << 0.0;
     }
+    whiteBar.hasWhiteBar = true;
     whiteBar.whiteBarColor = QColor(255, 255, 255);
     whiteBar.whiteBarIntensity = 1.0;
-    whiteBar.lightPowerScale = 0.208;
+    whiteBar.lightPowerScale = 0.0833;
     whiteBarFrame.fixtures << whiteBar;
     QImage whiteOnImage;
     QVERIFY2(backend.renderFrame(whiteBarFrame, whiteOnImage, &error), qPrintable(error));

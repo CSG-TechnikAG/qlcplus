@@ -166,6 +166,11 @@ Post-M8 real-hardware fixes:
   auxiliary light instead of gating the RGBW heads; RGB-only LED bars no longer
   double-attenuate colour/intensity; LED PAR/wash fixtures are brighter on RT
   surfaces and LED bar beams slightly brighter.
+- VR fixture refinement: NerveStrobe HP renders the white bar as a dedicated
+  visual bar between the two RGBW rows, its RGBW wash heads are dimmer with a
+  directional cone, and the white bar is slightly dimmer; multi-head
+  ColorChanger floods (e.g. Eurolite CLS-18) use the multi-head LED bar model
+  with a brighter flood calibration.
 
 M8 release checklist status:
 - Default-off and rollback: VR settings default `enabled=false`; disabling VR stops the host; deleting the helper leaves normal QLC+ 4 and projects working.
