@@ -42,6 +42,7 @@ private slots:
     void softwareEnvironmentCuboidNoticeAndCollision();
     void environmentImportDialogPersistenceFallback();
     void vrSettingsDialogAndDisabledDefault();
+    void vrEditRequestAppliesOnceAndSchedulesSnapshot();
 };
 
 #endif

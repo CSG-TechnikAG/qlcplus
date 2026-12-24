@@ -22,6 +22,7 @@ private slots:
     void setupProbe();
     void mockHostSmoke();
     void realHostFailureOrStart();
+    void soakThirtyStartStopCycles();
 };
 
 #endif

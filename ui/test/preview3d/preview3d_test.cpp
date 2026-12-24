@@ -45,6 +45,9 @@
 #include "preview3dsettingsdialog.h"
 #include "vr/vrsupervisor.h"
 #include "vr/vrsettings.h"
+#include "protocol/vrprotocol.h"
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QXmlStreamWriter>
 #include <QXmlStreamReader>
 #include <QBuffer>
@@ -1848,6 +1851,84 @@ void Preview3D_Test::vrSettingsDialogAndDisabledDefault()
     }
     settings.remove("preview3d/vr");
     settings.sync();
+}
+
+
+void Preview3D_Test::vrEditRequestAppliesOnceAndSchedulesSnapshot()
+{
+#if defined(QLC_VR_FAKE_HOST)
+    if (!preview3d::vr::VrSupervisor::buildSupportsVr())
+        QSKIP("VR build gate is off on this target");
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString reportPath = dir.filePath("report.json");
+    qputenv("QLC_VR_FAKE_MODE", "edit-request");
+    qputenv("QLC_VR_FAKE_REPORT", reportPath.toUtf8());
+    QSettings settings;
+    settings.remove("preview3d/vr");
+    settings.sync();
+    {
+        Doc doc(NULL);
+        Preview3D page(NULL, &doc);
+        for (int i = 0; i < 3; ++i)
+        {
+            Truss t;
+            t.type = Truss::Box;
+            t.profile = Truss::Box;
+            t.length = 2.0;
+            t.pos = QVector3D(float(i), 0.0f, 3.0f);
+            page.editCommands()->addTruss(t);
+        }
+        const preview3d::TrussPiece *before = nullptr;
+        for (const preview3d::TrussPiece &t : page.editCommands()->controller()->scene().trusses)
+            if (t.id == 3)
+                before = &t;
+        QVERIFY(before != NULL);
+        const float startX = before->pos.x();
+
+        preview3d::vr::VrSettings enabled;
+        enabled.enabled = true;
+        page.applyVrSettings(enabled);
+        page.vrSupervisor()->setHostExecutable(QString::fromUtf8(QLC_VR_FAKE_HOST));
+        page.vrSupervisor()->setStartupTimeout(4000);
+        QMetaObject::invokeMethod(page.vrAction(), "trigger", Qt::DirectConnection);
+        QTRY_COMPARE_WITH_TIMEOUT(page.vrSupervisor()->state(),
+                                  preview3d::vr::VrState::Running, 5000);
+        // Fake host sends the same edit request twice (duplicate transaction).
+        QTRY_VERIFY_WITH_TIMEOUT(!page.vrSupervisor()->lastDiagnostics().isEmpty() ||
+                                 page.editCommands()->controller()->scene().revision > 0, 2000);
+        QTest::qWait(300);
+        const preview3d::TrussPiece *after = nullptr;
+        for (const preview3d::TrussPiece &t : page.editCommands()->controller()->scene().trusses)
+            if (t.id == 3)
+                after = &t;
+        QVERIFY(after != NULL);
+        QVERIFY2(qAbs(after->pos.x() - (startX + 1.0f)) < 0.01f,
+                 qPrintable(QString("x=%1 start=%2").arg(after->pos.x()).arg(startX)));
+        QTest::qWait(120);
+        page.vrSupervisor()->stopAndWait(1500);
+    }
+    QTest::qWait(80);
+    QFile reportFile(reportPath);
+    if (reportFile.open(QIODevice::ReadOnly))
+    {
+        const QJsonObject report = QJsonDocument::fromJson(reportFile.readAll()).object();
+        QVERIFY(report.value("welcome").toBool());
+        QVERIFY(report.value("editResultSeen").toBool());
+        QVERIFY(report.value("editAccepted").toBool());
+        QVERIFY(report.value("snapshotCount").toInt() >= 2);
+    }
+    else
+    {
+        QFAIL("fake host report was not written");
+    }
+    qunsetenv("QLC_VR_FAKE_MODE");
+    qunsetenv("QLC_VR_FAKE_REPORT");
+    settings.remove("preview3d/vr");
+    settings.sync();
+#else
+    QSKIP("fake host path is not available in this build");
+#endif
 }
 
 QTEST_MAIN(Preview3D_Test)

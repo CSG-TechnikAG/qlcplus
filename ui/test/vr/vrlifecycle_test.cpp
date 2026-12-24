@@ -446,4 +446,36 @@ void VrLifecycle_Test::realHostFailureOrStart()
     QSKIP("qlcplus-vr-host is not available in this build");
 #endif
 }
+void VrLifecycle_Test::soakThirtyStartStopCycles()
+{
+    if (!VrSupervisor::buildSupportsVr())
+        QSKIP("VR build gate is off on this target");
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    setFakeEnv("normal", dir.filePath("soak.json"));
+    VrSupervisor supervisor;
+    supervisor.setHostExecutable(fakeHostPath());
+    VrSettings s;
+    s.enabled = true;
+    supervisor.setSettings(s);
+    supervisor.setSessionContext(VrSessionContext{ 5, 0, testSceneBytes(), {}, dir.filePath("cache"), QString() });
+    for (int i = 0; i < 30; ++i)
+    {
+        supervisor.start();
+        QTRY_COMPARE_WITH_TIMEOUT(supervisor.state(), VrState::Running, 4000);
+        supervisor.sendSceneSnapshot(quint64(6 + i), testSceneBytes());
+        supervisor.sendLiveState(quint64(10 + i), i % 2 ? int(LiveSource::Operate)
+                                                       : int(LiveSource::DesignLivePreview),
+                                 testLiveBytes());
+        supervisor.stopAndWait(800);
+        QVERIFY2(supervisor.state() == VrState::Available,
+                 qPrintable(QString("cycle %1: %2").arg(i).arg(supervisor.diagnosticsText())));
+    }
+    QVERIFY(QFile::exists(dir.filePath("soak.json")));
+    const QJsonObject report = readReport(dir.filePath("soak.json"));
+    QVERIFY(report.value("welcome").toBool());
+    QVERIFY(report.value("stopRequested").toBool());
+    qunsetenv("QLC_VR_FAKE_MODE");
+    qunsetenv("QLC_VR_FAKE_REPORT");
+}
 QTEST_MAIN(VrLifecycle_Test)
