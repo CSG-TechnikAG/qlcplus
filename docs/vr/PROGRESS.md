@@ -138,6 +138,9 @@ Post-M8 real-hardware fixes:
   surface light per head instead of using only head 0; VR cuboid background
   clear colour is black; VR settings add a Show beams toggle (off = surface
   lights only, on = beams too; persisted in VrSettings and desktop VR dialog).
+- Host live-state conversion now resets fixture live colour/intensity to dark
+  before applying solver emitters, so zero-DMX fixtures stay dark in Operate
+  mode (no phantom lenses/surface lights).
 
 M8 release checklist status:
 - Default-off and rollback: VR settings default `enabled=false`; disabling VR stops the host; deleting the helper leaves normal QLC+ 4 and projects working.

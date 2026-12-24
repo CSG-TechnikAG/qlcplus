@@ -1,9 +1,13 @@
 set(module_name "vrinteraction_test")
-add_executable(${module_name} WIN32 MACOSX_BUNDLE ${module_name}.cpp ${module_name}.h)
+add_executable(${module_name} WIN32 MACOSX_BUNDLE
+    ${module_name}.cpp ${module_name}.h
+    ../../vrhost/host/hostscene.cpp
+)
 target_compile_features(${module_name} PRIVATE cxx_std_17)
 target_include_directories(${module_name} PRIVATE
     ../../vrhost
     ../../vrhost/ui
+    ../../vrhost/host
     ../../vrhost/interaction
     ../../src/preview3d/vr
     ../../src/preview3d/core

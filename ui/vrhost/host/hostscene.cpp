@@ -369,6 +369,13 @@ Preview3DSceneFrame HostSceneTranslator::buildFrame(
         if (m_live.source != LiveSource::None)
         {
             fi.live = true;
+            // Dark unless the solver produces an active emitter for this
+            // fixture/head (prevents default liveColor/liveIntensity=1 from
+            // lighting fixtures that have zero DMX values).
+            fi.liveColor = fi.color;
+            fi.liveIntensity = 0.0;
+            fi.lightColor = fi.color;
+            fi.lightIntensity = 0.0;
             if (desc.isSmoke)
                 fi.smokeIntensity = SmokeSimulator::smokeOutputFor(desc, effectiveLive);
             const LightEmitter *base = nullptr;

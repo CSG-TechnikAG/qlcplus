@@ -23,6 +23,7 @@ private slots:
     void interactionFixtureToolsAndModeLock();
     void environmentAlignmentCoarseDragAndTwoPoint();
     void overlayPaintsPanelsControllersAndGhost();
+    void hostSceneZeroDmxStaysDarkAndBeamToggle();
 };
 
 #endif

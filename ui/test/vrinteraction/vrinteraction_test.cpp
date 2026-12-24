@@ -14,6 +14,8 @@
 #include "interaction/vrorigin.h"
 #include "interaction/vrinteraction.h"
 #include "commands/editcontroller.h"
+#include "host/hostscene.h"
+#include "protocol/snapshotcodec.h"
 #include "scene/trussgeometry.h"
 
 using namespace preview3d;
@@ -991,4 +993,101 @@ void VrInteraction_Test::overlayPaintsPanelsControllersAndGhost()
     paintVrOverlay(empty, behind);
     QCOMPARE(QColor(empty.pixel(320, 240)), QColor(0, 0, 0));
 }
+void VrInteraction_Test::hostSceneZeroDmxStaysDarkAndBeamToggle()
+{
+    Preview3DScene scene;
+    scene.revision = 1;
+    scene.room = RoomBounds{ -2, 2, -2, 2, 0.0, 3.0, 0.0, 0.0 };
+    FixturePlacement placement;
+    placement.key = FixturePlacementKey{ 1, 0, 0 };
+    placement.name = "Moving Head";
+    placement.typeName = "Moving Head";
+    placement.pos = QVector3D(0.0f, 0.0f, 2.4f);
+    placement.placed = true;
+    placement.visible = true;
+    placement.gelColor = QColor(255, 255, 255);
+    placement.size = QVector3D(0.3f, 0.3f, 0.3f);
+    placement.beamDeg = 25.0;
+    placement.visualType = FixtureVisualType::MovingHead;
+    scene.placements << placement;
+
+    FixtureDescriptor desc;
+    desc.fixtureId = 1;
+    desc.name = "Moving Head";
+    desc.fixtureType = FixtureType::MovingHead;
+    desc.visualType = FixtureVisualType::MovingHead;
+    desc.size = placement.size;
+    desc.lensMinDeg = desc.lensMaxDeg = 25.0;
+    desc.headCount = 1;
+    ChannelDescriptor dim;
+    dim.name = "Dimmer";
+    dim.group = ChannelGroup::Intensity;
+    dim.preset = ChannelPreset::IntensityMasterDimmer;
+    ChannelDescriptor red;
+    red.name = "Red";
+    red.group = ChannelGroup::Colour;
+    red.colour = ChannelColour::Red;
+    ChannelDescriptor green = red;
+    green.name = "Green";
+    green.colour = ChannelColour::Green;
+    ChannelDescriptor blue = red;
+    blue.name = "Blue";
+    blue.colour = ChannelColour::Blue;
+    desc.channels << dim << red << green << blue;
+    FixtureHeadDescriptor head;
+    head.index = 0;
+    head.channels = { 0, 1, 2, 3 };
+    head.intensityMsb = 0;
+    head.rgb = { 1, 2, 3 };
+    desc.heads << head;
+    scene.descriptors << desc;
+
+    HostSceneTranslator translator;
+    QString error;
+    QVERIFY2(translator.updateSnapshot(SceneSnapshotCodec::encode(scene), &error),
+             qPrintable(error));
+
+    SceneLiveState live;
+    live.sequence = 1;
+    live.source = LiveSource::Operate;
+    live.timeSeconds = 0.0;
+    FixtureLiveState fixtureLive;
+    fixtureLive.values = QByteArray(4, 0);
+    fixtureLive.source = LiveSource::Operate;
+    live.fixtures.insert(1, fixtureLive);
+    QVERIFY2(translator.updateLiveState(SceneSnapshotCodec::encodeLiveState(live), &error),
+             qPrintable(error));
+
+    VrSettings settings;
+    settings.showBeams = true;
+    Preview3DSceneFrame frame = translator.buildFrame(
+                QVector3D(0, -3, 2), QVector3D(0, 0, 1), QVector3D(0, 0, 1),
+                1.0, QSize(160, 120), 1.0, settings, 0.0);
+    QCOMPARE(frame.fixtures.size(), 1);
+    QVERIFY(frame.fixtures[0].live);
+    QCOMPARE(frame.fixtures[0].liveIntensity, 0.0);
+    QCOMPARE(frame.fixtures[0].liveColor, frame.fixtures[0].color);
+    QVERIFY(frame.beams.isEmpty());
+
+    // Lit fixture renders beams normally, and the VR Show beams toggle only
+    // removes the beam cones while leaving surface lighting active.
+    fixtureLive.values[0] = char(255);
+    fixtureLive.values[1] = char(255);
+    live.sequence = 2;
+    live.fixtures.insert(1, fixtureLive);
+    QVERIFY2(translator.updateLiveState(SceneSnapshotCodec::encodeLiveState(live), &error),
+             qPrintable(error));
+    frame = translator.buildFrame(
+                QVector3D(0, -3, 2), QVector3D(0, 0, 1), QVector3D(0, 0, 1),
+                1.0, QSize(160, 120), 1.0, settings, 0.0);
+    QVERIFY(frame.fixtures[0].liveIntensity > 0.9);
+    QVERIFY(!frame.beams.isEmpty());
+    settings.showBeams = false;
+    frame = translator.buildFrame(
+                QVector3D(0, -3, 2), QVector3D(0, 0, 1), QVector3D(0, 0, 1),
+                1.0, QSize(160, 120), 1.0, settings, 0.0);
+    QVERIFY(frame.fixtures[0].liveIntensity > 0.9);
+    QVERIFY(frame.beams.isEmpty());
+}
+
 QTEST_MAIN(VrInteraction_Test)
