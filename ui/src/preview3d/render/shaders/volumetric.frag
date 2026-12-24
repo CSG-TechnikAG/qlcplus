@@ -113,7 +113,8 @@ void main()
             density *= wisp;
             float sigmaS = density * 0.92;
 
-            vec3 lightSum = vec3(0.0);
+            vec3 directLight = vec3(0.0);
+            vec3 multiLight = vec3(0.0);
             for (uint li = 0u; li < lightCount; ++li)
             {
                 Light light = lights[li];
@@ -124,22 +125,30 @@ void main()
                 float dist = sqrt(d2);
                 vec3 L = toLight / dist;
                 float cone = 1.0;
+                float broadCone = 1.0;
                 if (light.origin.w < 0.5)
                 {
                     float cosAngle = dot(-L, normalize(light.direction.xyz));
                     cone = smoothstep(light.params.x, light.params.y, cosAngle);
-                    if (cone <= 0.0)
-                        continue;
+                    // Narrowed multiple-scattering halo around each beam.
+                    broadCone = smoothstep(-0.35, 0.65, cosAngle);
                 }
                 float range = max(light.direction.w, 0.01);
                 float atten = 1.0 / (1.0 + d2 / (range * range));
                 float cosTheta = clamp(dot(L, rd), -1.0, 1.0);
-                float phase = phaseHG(cosTheta, g);
+                // Dual-lobe phase function: strong forward Mie scattering
+                // plus a broad lobe for multiple scattering in dense haze.
+                float phase = mix(phaseHG(cosTheta, g),
+                                  phaseHG(cosTheta, g * 0.22), 0.28);
                 vec3 radiance = light.colorIntensity.rgb * light.colorIntensity.w;
-                lightSum += radiance * (cone * atten * phase);
+                if (cone > 0.0)
+                    directLight += radiance * (cone * atten * phase);
+                multiLight += radiance * atten *
+                        (0.15 + 0.85 * broadCone) * 0.040;
             }
 
             vec3 ambientScatter = vec3(0.16, 0.18, 0.22) * ambientLevel;
+            vec3 lightSum = directLight + multiLight;
             vec3 source = lightSum * sigmaS * 8.0 + ambientScatter * sigmaS * 0.80;
             inscatter += transmittance * source * dt;
             transmittance *= exp(-density * dt);

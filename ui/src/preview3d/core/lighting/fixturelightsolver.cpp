@@ -914,6 +914,23 @@ QList<LightEmitter> FixtureLightSolver::solve(const FixtureDescriptor &descripto
         }
         colorLinear = clampLinear(colorLinear);
 
+        // Single-head fixtures without a dimmer use colour presence as
+        // intensity (contract01). Multi-head RGB bars carry per-head levels in
+        // their colour channels and must not be attenuated twice.
+        if (hasChannels && !hasDimmerGate && descriptor.headCount <= 1)
+        {
+            if (!head.rgb.isEmpty())
+            {
+                headGate *= qMax(double(colorLinear.x()),
+                                 qMax(double(colorLinear.y()), double(colorLinear.z())));
+            }
+            else if (!head.cmy.isEmpty())
+            {
+                headGate *= qMax(double(colorLinear.x()),
+                                 qMax(double(colorLinear.y()), double(colorLinear.z())));
+            }
+        }
+
         if (qMax(double(colorLinear.x()), qMax(double(colorLinear.y()),
                                                double(colorLinear.z()))) <= 1e-6)
         {

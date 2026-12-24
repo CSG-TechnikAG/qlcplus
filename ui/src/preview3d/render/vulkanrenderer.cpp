@@ -428,6 +428,8 @@ struct Preview3DVulkanRenderer::Impl
     VkImageView noiseView = VK_NULL_HANDLE;
     bool densityInitialized = false;
     bool volumeActive = false;
+    bool densityDirty = true;
+    quint64 densitySignature = 0;
     QElapsedTimer volumeClock;
     std::vector<float> densityScratch;
     VkBuffer staticBuffer = VK_NULL_HANDLE;
@@ -1693,6 +1695,8 @@ bool Preview3DVulkanRenderer::Impl::createVolumeResources(QString *error)
     memset(densityStagingMapped, 0, densityBytes);
     densityScratch.assign(size_t(P3D_DENSITY_X) * P3D_DENSITY_Y * P3D_DENSITY_Z, 0.0f);
     densityInitialized = false;
+    densityDirty = true;
+    densitySignature = 0;
 
     if (!createImage3D(P3D_NOISE_SIZE, P3D_NOISE_SIZE, P3D_NOISE_SIZE, VK_FORMAT_R8_UNORM,
                        VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
@@ -2519,6 +2523,7 @@ void Preview3DVulkanRenderer::Impl::buildLights(
         const Preview3DSceneFrame &frame, std::vector<P3DLight> &out) const
 {
     out.clear();
+    std::vector<std::pair<size_t, size_t>> fixtureRanges;
     const double diag = qMax(8.0, 2.0 * qMax(frame.roomX1 - frame.roomX0,
                                              frame.roomY1 - frame.roomY0));
     const double range = qBound(6.0, diag, 80.0);
@@ -2569,6 +2574,7 @@ void Preview3DVulkanRenderer::Impl::buildLights(
             continue;
         if (fi.model == FixtureModel::Smoke && !fi.hasLight)
             continue;
+        const size_t rangeStart = out.size();
 
         const QQuaternion rot = fixtureRot(fi);
         QVector3D forward = rot.rotatedVector(QVector3D(0, 1, 0)).normalized();
@@ -2582,6 +2588,16 @@ void Preview3DVulkanRenderer::Impl::buildLights(
 
         if (fi.live)
         {
+            if (fi.whiteBarIntensity > 0.005)
+            {
+                // Dedicated white bar/blinder emitter between the two RGBW
+                // rows, kept slightly dimmer than before.
+                const double whiteBarScale = qBound(0.15, powerScale * 10.0, 1.5);
+                appendLight(fi.pos + forward * float(forwardOffset), forward,
+                            srgbToLinear(fi.whiteBarColor).toVector3D(),
+                            fi.whiteBarIntensity * whiteBarScale,
+                            fi.beamDeg, false);
+            }
             if (fi.model == FixtureModel::Smoke)
             {
                 appendLight(fi.pos + forward * float(forwardOffset), forward,
@@ -2639,16 +2655,6 @@ void Preview3DVulkanRenderer::Impl::buildLights(
                             srgbToLinear(fi.liveColor).toVector3D(),
                             fi.liveIntensity * powerScale, fi.beamDeg, hardEdge);
             }
-            if (fi.whiteBarIntensity > 0.005)
-            {
-                // Dedicated white bar/blinder emitter between the two RGBW
-                // rows, kept slightly dimmer than before.
-                const double whiteBarScale = qBound(0.15, powerScale * 10.0, 1.5);
-                appendLight(fi.pos + forward * float(forwardOffset), forward,
-                            srgbToLinear(fi.whiteBarColor).toVector3D(),
-                            fi.whiteBarIntensity * whiteBarScale,
-                            fi.beamDeg, false);
-            }
         }
         else if (frame.beamPreview)
         {
@@ -2656,6 +2662,29 @@ void Preview3DVulkanRenderer::Impl::buildLights(
                         srgbToLinear(fi.color).toVector3D(),
                             powerScale, fi.beamDeg, hardEdge);
         }
+        if (out.size() > rangeStart)
+            fixtureRanges.push_back(std::make_pair(rangeStart, out.size()));
+    }
+
+    // The volumetric pass consumes the first 32 lights; spread them across
+    // fixtures so multiple heads of one bar cannot hide the other fixtures.
+    if (fixtureRanges.size() > 1)
+    {
+        std::vector<P3DLight> ordered;
+        ordered.reserve(out.size());
+        size_t maxCount = 0;
+        for (const auto &range : fixtureRanges)
+            maxCount = qMax(maxCount, range.second - range.first);
+        for (size_t offset = 0; offset < maxCount; ++offset)
+        {
+            for (const auto &range : fixtureRanges)
+            {
+                if (range.first + offset < range.second)
+                    ordered.push_back(out[range.first + offset]);
+            }
+        }
+        if (ordered.size() == out.size())
+            out.swap(ordered);
     }
 }
 
@@ -2967,8 +2996,10 @@ bool Preview3DVulkanRenderer::Impl::prepareVolume(
                       (activeTier == Tier::RtReduced ? 18 : 12);
     u.params[0] = float(steps);
     u.params[1] = float(qBound(0.0, double(frame.ambient), 1.0));
-    u.params[2] = 0.55f;
-    u.params[3] = frame.showBeams ? float(qMin<size_t>(32, lightCount)) : 0.0f;
+    u.params[2] = 0.58f;
+    // Smoke/haze always scatters the active lights; Show beams only controls
+    // the geometric beam cones, not the physical volumetric beams in smoke.
+    u.params[3] = float(qMin<size_t>(32, lightCount));
     u.grid[0] = float(P3D_DENSITY_X);
     u.grid[1] = float(P3D_DENSITY_Y);
     u.grid[2] = float(P3D_DENSITY_Z);
@@ -2986,7 +3017,37 @@ bool Preview3DVulkanRenderer::Impl::prepareVolume(
     const float cellZ = roomD / float(P3D_DENSITY_Z);
     const float baseDensity = frame.haze
             ? qBound(0.0f, float(frame.hazeDensity), 0.12f) : 0.0f;
+
+    quint64 signature = 1469598103934665603ULL;
+    auto mixSig = [&](quint64 v) {
+        signature ^= v;
+        signature *= 1099511628211ULL;
+    };
+    auto mixFloatSig = [&](float v) {
+        quint32 bits = 0;
+        memcpy(&bits, &v, sizeof(bits));
+        mixSig(bits);
+    };
+    mixFloatSig(roomW); mixFloatSig(roomH); mixFloatSig(roomD); mixFloatSig(baseDensity);
+    mixFloatSig(float(frame.roomX0)); mixFloatSig(float(frame.roomY0));
+    mixFloatSig(float(frame.zFloor));
+    mixSig(quint64(frame.smoke.size()));
+    for (const Preview3DSmokeSnapshot &puff : frame.smoke)
+    {
+        if (puff.alpha <= 0.002 || !qIsFinite(puff.pos.x()) ||
+            !qIsFinite(puff.pos.y()) || !qIsFinite(puff.pos.z()))
+            continue;
+        mixFloatSig(puff.pos.x()); mixFloatSig(puff.pos.y()); mixFloatSig(puff.pos.z());
+        mixFloatSig(float(puff.size)); mixFloatSig(float(puff.alpha));
+        mixSig(puff.haze ? 1u : 0u);
+    }
+    if (densityInitialized && !densityDirty && signature == densitySignature)
+        return true;
+
     std::fill(densityScratch.begin(), densityScratch.end(), baseDensity);
+    float wx[P3D_DENSITY_X];
+    float wy[P3D_DENSITY_Y];
+    float wz[P3D_DENSITY_Z];
     for (const Preview3DSmokeSnapshot &puff : frame.smoke)
     {
         if (puff.alpha <= 0.002 || !qIsFinite(puff.pos.x()) ||
@@ -2997,7 +3058,6 @@ bool Preview3DVulkanRenderer::Impl::prepareVolume(
         const float peak = float(puff.alpha) * (puff.haze ? 2.8f : 4.2f) /
                 qMax(0.12f, radius);
         const float cutoff = radius * 1.7f;
-        const float cutoff2 = cutoff * cutoff;
         const float inv2s2 = 1.0f / (2.0f * sigma * sigma);
         const int x0 = qMax(0, int(qFloor((puff.pos.x() - cutoff - frame.roomX0) / cellX)));
         const int x1 = qMin(P3D_DENSITY_X - 1,
@@ -3008,24 +3068,32 @@ bool Preview3DVulkanRenderer::Impl::prepareVolume(
         const int z0 = qMax(0, int(qFloor((puff.pos.z() - cutoff - frame.zFloor) / cellZ)));
         const int z1 = qMin(P3D_DENSITY_Z - 1,
                             int(qFloor((puff.pos.z() + cutoff - frame.zFloor) / cellZ)));
+        if (x1 < x0 || y1 < y0 || z1 < z0)
+            continue;
+        for (int ix = x0; ix <= x1; ++ix)
+        {
+            const float dx = float(frame.roomX0) + (float(ix) + 0.5f) * cellX - puff.pos.x();
+            wx[ix - x0] = qExp(-dx * dx * inv2s2);
+        }
+        for (int iy = y0; iy <= y1; ++iy)
+        {
+            const float dy = float(frame.roomY0) + (float(iy) + 0.5f) * cellY - puff.pos.y();
+            wy[iy - y0] = qExp(-dy * dy * inv2s2);
+        }
         for (int iz = z0; iz <= z1; ++iz)
         {
-            const float pz = float(frame.zFloor) + (float(iz) + 0.5f) * cellZ;
-            const float dz = pz - puff.pos.z();
+            const float dz = float(frame.zFloor) + (float(iz) + 0.5f) * cellZ - puff.pos.z();
+            wz[iz - z0] = qExp(-dz * dz * inv2s2);
+        }
+        for (int iz = z0; iz <= z1; ++iz)
+        {
+            const float wzv = peak * wz[iz - z0];
             for (int iy = y0; iy <= y1; ++iy)
             {
-                const float py = float(frame.roomY0) + (float(iy) + 0.5f) * cellY;
-                const float dy = py - puff.pos.y();
+                const float rowBase = wzv * wy[iy - y0];
                 const size_t row = (size_t(iz) * P3D_DENSITY_Y + size_t(iy)) * P3D_DENSITY_X;
                 for (int ix = x0; ix <= x1; ++ix)
-                {
-                    const float px = float(frame.roomX0) + (float(ix) + 0.5f) * cellX;
-                    const float dx = px - puff.pos.x();
-                    const float d2 = dx * dx + dy * dy + dz * dz;
-                    if (d2 >= cutoff2)
-                        continue;
-                    densityScratch[row + size_t(ix)] += peak * qExp(-d2 * inv2s2);
-                }
+                    densityScratch[row + size_t(ix)] += rowBase * wx[ix - x0];
             }
         }
     }
@@ -3036,6 +3104,8 @@ bool Preview3DVulkanRenderer::Impl::prepareVolume(
         const float v = qBound(0.0f, densityScratch[i] / P3D_DENSITY_MAX, 1.0f);
         dst[i] = uint16_t(v * 65535.0f + 0.5f);
     }
+    densitySignature = signature;
+    densityDirty = true;
     return true;
 }
 
@@ -3824,7 +3894,7 @@ bool Preview3DVulkanRenderer::render(const Preview3DSceneFrame &frame, QImage &i
     if (m_impl->timestamps)
         vkCmdWriteTimestamp(cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, m_impl->queryPool, 0);
 
-    if (m_impl->volumeActive)
+    if (m_impl->volumeActive && m_impl->densityDirty)
     {
         VkImageMemoryBarrier densityBarrier{};
         densityBarrier.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
@@ -3858,6 +3928,7 @@ bool Preview3DVulkanRenderer::render(const Preview3DSceneFrame &frame, QImage &i
                              VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0, 0, nullptr, 0, nullptr, 1,
                              &densityBarrier);
         m_impl->densityInitialized = true;
+        m_impl->densityDirty = false;
     }
 
     VkClearValue clearValues[2]{};

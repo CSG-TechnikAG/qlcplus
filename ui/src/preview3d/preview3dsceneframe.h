@@ -110,7 +110,7 @@ struct Preview3DSceneFrame
 
     bool showGrid = true;
     bool beamPreview = false;
-    bool showBeams = true;         // volumetric beams/smoke scattering by lights
+    bool showBeams = true;         // virtual beam cones; smoke/haze always scatters lights
     bool live = false;
     bool fixtureInteractive = false;
     bool shadows = true;

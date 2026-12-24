@@ -272,7 +272,7 @@ Preview3DSettingsDialog::Preview3DSettingsDialog(const Preview3DRenderSettings &
     m_hapticsCheck = new QCheckBox(tr("Controller haptics"), vrBox);
     m_hapticsCheck->setChecked(vrSettings.haptics);
     vrForm->addRow(QString(), m_hapticsCheck);
-    m_showBeamsCheck = new QCheckBox(tr("Show volumetric beams"), vrBox);
+    m_showBeamsCheck = new QCheckBox(tr("Show beam cones"), vrBox);
     m_showBeamsCheck->setChecked(vrSettings.showBeams);
     vrForm->addRow(QString(), m_showBeamsCheck);
 

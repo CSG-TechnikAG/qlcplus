@@ -32,7 +32,7 @@ struct VrSettings
     double seatedOffset = 0.0;         // m
     bool leftHanded = false;
     bool haptics = true;
-    bool showBeams = true;              // volumetric beams; off = surface lighting only
+    bool showBeams = true;              // geometric beam cones; volumetric smoke scattering always stays active
     double panelScale = 1.0;
     double panelDistance = 1.1;
     double gridSnap = 0.25;            // 0.1/0.25/0.5

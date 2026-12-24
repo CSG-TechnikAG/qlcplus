@@ -2202,6 +2202,8 @@ void Preview3D_Test::vulkanVolumetricSmokeAndHaze()
     QVERIFY2(hazeRedPixels > hazeBluePixels,
              qPrintable(QString("red=%1 blue=%2").arg(hazeRedPixels).arg(hazeBluePixels)));
 
+    // Turning the geometric beam toggle off must not stop the smoke from
+    // scattering the fixtures' light: the real beam still appears in haze.
     Preview3DSceneFrame hazeNoBeams = hazy;
     hazeNoBeams.showBeams = false;
     QImage noBeamsImg;
@@ -2209,7 +2211,7 @@ void Preview3D_Test::vulkanVolumetricSmokeAndHaze()
     int noBeamRed = 0, noBeamBlue = 0;
     double noBeamSum = 0.0;
     countPixels(noBeamsImg, noBeamRed, noBeamBlue, noBeamSum);
-    QVERIFY2(noBeamRed < hazeRedPixels / 4,
+    QVERIFY2(noBeamRed > hazeRedPixels * 3 / 4,
              qPrintable(QString("hazeRed=%1 noBeamRed=%2")
                         .arg(hazeRedPixels).arg(noBeamRed)));
 
@@ -2263,6 +2265,36 @@ void Preview3D_Test::vulkanVolumetricSmokeAndHaze()
     countPixels(dimImg, dimRed, dimBlue, dimSum);
     QVERIFY2(dimSum < smokeSum,
              qPrintable(QString("smokeSum=%1 dimSum=%2").arg(smokeSum).arg(dimSum)));
+
+    // Many emitters in one fixture must not crowd other fixtures out of the
+    // volumetric light subset.
+    Preview3DSceneFrame crowded = smoke;
+    crowded.showBeams = false;
+    FixtureInstance manyHeads;
+    manyHeads.id = 3;
+    manyHeads.pos = QVector3D(2.0f, 0.0f, 2.0f);
+    manyHeads.size = QVector3D(0.8f, 0.12f, 0.12f);
+    manyHeads.model = FixtureModel::Bar;
+    manyHeads.ledCols = 20;
+    manyHeads.ledRows = 2;
+    manyHeads.beamDeg = 10.0;
+    manyHeads.live = true;
+    manyHeads.liveDirValid = true;
+    manyHeads.liveDir = QVector3D(1, 0, 0); // pointing away from the smoke
+    for (int i = 0; i < 40; ++i)
+    {
+        manyHeads.liveHeads << QColor(20, 30, 255);
+        manyHeads.liveHeadIntensity << 0.02;
+    }
+    crowded.fixtures.prepend(manyHeads);
+    QImage crowdedImg;
+    QVERIFY2(backend.renderFrame(crowded, crowdedImg, &error), qPrintable(error));
+    int crowdedRed = 0, crowdedBlue = 0;
+    double crowdedSum = 0.0;
+    countPixels(crowdedImg, crowdedRed, crowdedBlue, crowdedSum);
+    QVERIFY2(crowdedRed > clearRed + 30,
+             qPrintable(QString("clearRed=%1 crowdedRed=%2")
+                        .arg(clearRed).arg(crowdedRed)));
 
     backend.shutdown();
 }

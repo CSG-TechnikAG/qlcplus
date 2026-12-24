@@ -176,15 +176,34 @@ void SmokeSimulator::stepOnce()
         else
         {
             const double rate = (hazer ? 1.4 : 32.0) * inten;
-            const int maxParticles = qMax(1, int((hazer ? 22.0 : 110.0) * inten));
+            const int maxParticles = qMax(1, int((hazer ? 32.0 : 140.0) * inten));
             state.accum += rate * kFixedStep;
             while (state.accum >= 1.0)
             {
                 state.accum -= 1.0;
                 if (state.particles.size() >= maxParticles)
                 {
-                    state.accum = 0.0;
-                    break;
+                    // While the machine keeps pumping, recycle only old tail
+                    // puffs so the plume stays continuous without losing the
+                    // long-lived residual cloud after release.
+                    int oldest = -1;
+                    double oldestAge = -1.0;
+                    for (int pi = 0; pi < state.particles.size(); ++pi)
+                    {
+                        if (state.particles.at(pi).age > oldestAge)
+                        {
+                            oldestAge = state.particles.at(pi).age;
+                            oldest = pi;
+                        }
+                    }
+                    const double recycleAge = hazer ? 20.0 : 4.0;
+                    if (oldest >= 0 && oldestAge >= recycleAge)
+                        state.particles.removeAt(oldest);
+                    else
+                    {
+                        state.accum = 0.0;
+                        break;
+                    }
                 }
                 SmokeParticle p;
                 const double spread = hazer ? 0.10 : 0.72;
@@ -199,7 +218,7 @@ void SmokeSimulator::stepOnce()
                 {
                     p.color = QColor(176, 186, 199);
                     p.size = 0.7 + randomUnit(state) * 0.35;
-                    p.life = 10.0 + randomUnit(state) * 6.0;
+                    p.life = 44.0 + randomUnit(state) * 18.0;
                     p.vel = state.dir * float(thrust * (0.85 + randomUnit(state) * 0.3))
                           + QVector3D(float(randomSigned(state) * spread),
                                       float(randomSigned(state) * spread),
@@ -209,7 +228,7 @@ void SmokeSimulator::stepOnce()
                 {
                     p.color = QColor(174, 180, 187);
                     p.size = 0.12 + randomUnit(state) * 0.09;
-                    p.life = 7.0 + randomUnit(state) * 4.0;
+                    p.life = 32.0 + randomUnit(state) * 14.0;
                     p.vel = state.dir * float(thrust * (0.82 + randomUnit(state) * 0.36))
                           + QVector3D(float(randomSigned(state) * spread),
                                       float(randomSigned(state) * spread),
@@ -236,23 +255,57 @@ void SmokeSimulator::stepOnce()
                 state.particles.removeAt(i);
                 continue;
             }
-            const double u = qBound(0.0, p.age / p.life, 1.0);
             const QVector3D turbulent = noise(p.seed, p.age);
             if (p.haze)
             {
-                p.size = 0.7 + 3.2 * (1.0 - qExp(-2.6 * u));
-                p.alpha = 0.042 * qPow(1.0 - u, 0.7);
-                p.vel += turbulent * float(0.012 * kFixedStep);
-                p.vel.setZ(p.vel.z() + float(0.018 * kFixedStep));
-                p.vel *= 0.997f;
+                // Keep the initial plume identical, then let the haze expand
+                // and mix further while fading very slowly over its lifetime.
+                const double earlyAge = qMin(p.age, 6.0);
+                const double earlyU = qBound(0.0, earlyAge / 13.0, 1.0);
+                const double earlySize = 0.7 + 3.2 * (1.0 - qExp(-2.6 * earlyU));
+                const double lateAge = qMax(0.0, p.age - 6.0);
+                const double lateSize = 2.2 * (1.0 - qExp(-lateAge / 18.0));
+                p.size = earlySize + lateSize;
+                const double earlyTail = qPow(qMax(0.0, 1.0 - earlyU), 0.7);
+                double fade = 1.0;
+                if (p.age > 6.0)
+                {
+                    const double tail = qBound(0.0,
+                            1.0 - (p.age - 6.0) / qMax(1.0, p.life - 6.0), 1.0);
+                    fade = qPow(tail, 1.25);
+                }
+                p.alpha = 0.042 * earlyTail * fade;
+                const double lateBlend = qBound(0.0, (p.age - 6.0) / 12.0, 1.0);
+                p.vel += turbulent * float((0.012 + 0.028 * lateBlend) * kFixedStep);
+                p.vel.setZ(p.vel.z() + float((0.018 + 0.006 * lateBlend) * kFixedStep));
+                p.vel *= float(0.997 - 0.002 * lateBlend);
             }
             else
             {
-                p.size = 0.14 + 1.55 * (1.0 - qExp(-2.2 * u));
-                p.alpha = 0.12 * qPow(1.0 - u, 1.05);
-                p.vel += turbulent * float(0.72 * kFixedStep);
-                p.vel.setZ(p.vel.z() - float(0.12 * kFixedStep));
-                p.vel *= 0.965f;
+                const double earlyAge = qMin(p.age, 6.0);
+                const double earlyU = qBound(0.0, earlyAge / 9.0, 1.0);
+                const double earlySize = 0.14 + 1.55 * (1.0 - qExp(-2.2 * earlyU));
+                const double lateAge = qMax(0.0, p.age - 6.0);
+                const double lateSize = 2.8 * (1.0 - qExp(-lateAge / 15.0));
+                p.size = earlySize + lateSize;
+                const double earlyTail = qPow(qMax(0.0, 1.0 - earlyU), 1.05);
+                double fade = 1.0;
+                if (p.age > 6.0)
+                {
+                    const double tail = qBound(0.0,
+                            1.0 - (p.age - 6.0) / qMax(1.0, p.life - 6.0), 1.0);
+                    fade = qPow(tail, 1.35);
+                }
+                p.alpha = 0.12 * earlyTail * fade;
+                const double lateBlend = qBound(0.0, (p.age - 6.0) / 6.0, 1.0);
+                p.vel += turbulent * float((0.72 + 1.35 * lateBlend) * kFixedStep);
+                QVector3D radial = p.pos - state.nozzle;
+                radial.setZ(0.0f);
+                if (radial.lengthSquared() > 0.01f)
+                    p.vel += radial.normalized() *
+                            float(0.10 * lateBlend * kFixedStep);
+                p.vel.setZ(p.vel.z() + float((-0.12 + 0.105 * lateBlend) * kFixedStep));
+                p.vel *= float(0.965 + 0.023 * lateBlend);
             }
             p.pos += p.vel * float(kFixedStep);
 
@@ -298,9 +351,14 @@ void SmokeSimulator::stepOnce()
         }
     }
 
-    const double smooth = qMin(1.0, kFixedStep * 0.35);
-    m_hazeLevel += (targetHaze - m_hazeLevel) * smooth;
-    m_fogLevel += (targetFog - m_fogLevel) * smooth;
+    // Build up quickly while machines are pumping, then let residual haze/fog
+    // linger and dissipate slowly across the room.
+    auto approach = [](double current, double target) {
+        const double rate = (target > current) ? 0.35 : 0.025;
+        return current + (target - current) * (1.0 - qExp(-rate * kFixedStep));
+    };
+    m_hazeLevel = approach(m_hazeLevel, targetHaze);
+    m_fogLevel = approach(m_fogLevel, targetFog);
 }
 
 void SmokeSimulator::emitStep(State &state)

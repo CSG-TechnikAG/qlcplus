@@ -1139,6 +1139,39 @@ void Preview3DContract_Test::contract29_smokeHaze()
         sim3.advance(1.0 / 30.0);
     QCOMPARE(sim3.particles(8).size(), sim1.particles(7).size());
     QVERIFY((sim3.particles(8).first().pos - sim1.particles(7).first().pos).length() > 1e-5f);
+
+    // Smoke must diffuse far into the room and linger long after the machine
+    // stops pumping.
+    SmokeSimulator sim4;
+    sim4.setBounds(bounds);
+    fog.fixtureId = 9;
+    sim4.setEmission(9, false, 1.0, fp, fog);
+    for (int i = 0; i < 60; ++i)   // 2 s of pumping
+        sim4.advance(1.0 / 30.0);
+    sim4.setEmission(9, false, 0.0, fp, fog);
+    for (int i = 0; i < 600; ++i)  // 20 s after release
+        sim4.advance(1.0 / 30.0);
+    QVERIFY(!sim4.particles(9).isEmpty());
+    QVERIFY2(sim4.fogLevel() > 0.15, qPrintable(QString("fog=%1").arg(sim4.fogLevel())));
+    double maxSize = 0.0;
+    QVector3D lo(1e9f, 1e9f, 1e9f), hi(-1e9f, -1e9f, -1e9f);
+    for (const SmokeParticle &p : sim4.particles(9))
+    {
+        maxSize = qMax(maxSize, p.size);
+        lo.setX(qMin(lo.x(), p.pos.x())); hi.setX(qMax(hi.x(), p.pos.x()));
+        lo.setY(qMin(lo.y(), p.pos.y())); hi.setY(qMax(hi.y(), p.pos.y()));
+        lo.setZ(qMin(lo.z(), p.pos.z())); hi.setZ(qMax(hi.z(), p.pos.z()));
+    }
+    QVERIFY2(maxSize > 2.0, qPrintable(QString("maxSize=%1").arg(maxSize)));
+    QVERIFY2((hi - lo).length() > 2.0,
+             qPrintable(QString("spread=%1").arg((hi - lo).length())));
+    const double lingering = sim4.fogLevel();
+    for (int i = 0; i < 2400; ++i) // another 80 s
+        sim4.advance(1.0 / 30.0);
+    QVERIFY(sim4.particles(9).isEmpty());
+    QVERIFY(sim4.fogLevel() < lingering);
+    QVERIFY2(sim4.fogLevel() > 0.01,
+             qPrintable(QString("late fog=%1").arg(sim4.fogLevel())));
 }
 
 void Preview3DContract_Test::contract30_effects()

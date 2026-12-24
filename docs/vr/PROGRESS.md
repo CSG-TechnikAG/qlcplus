@@ -145,13 +145,16 @@ Post-M8 real-hardware fixes:
   fixture light); fixture `powerConsumption` (watts, split per head, 100 W
   nominal) scales surface emitter brightness; non-spot emitters use a soft
   cone border while moving heads/scanners/lasers keep a tight spot edge.
-- Vulkan smoke/haze is now a volumetric participating medium: smoke-machine
+- Vulkan smoke/haze is a volumetric participating medium: smoke-machine
   puffs splat into a 3D density grid (haze baseline + wispy noise), ray-marched
   at 1/3 resolution with depth-aware transmittance, ambient scattering and
-  per-light single scattering (spot cones, distance attenuation, Henyey-
-  Greenstein phase) so beams form physically in smoke and tint/dim with
-  fixtures; Show beams off disables light scattering while keeping ambient
-  smoke. Flat smoke billboards are replaced by the volume pass on Vulkan.
+  per-light dual-lobe scattering (spot cones, distance attenuation, forward
+  Henyey-Greenstein + multiple-scattering halo) with representative lights
+  spread across fixtures, so beams form physically in smoke and tint/dim with
+  fixtures even when Show beams hides the geometric cones. Fog/haze particles
+  now diffuse further, live much longer and dissipate slowly, with a lingering
+  room haze reservoir; density splats are separable and cached across eyes.
+  Flat smoke billboards are replaced by the volume pass on Vulkan.
 - VR editing controls: the Fixture tool is enabled whenever patched fixtures
   exist (listing all of them; unplaced ones are placed, already placed ones are
   selected); the orange selection outline encloses the whole linked-truss
