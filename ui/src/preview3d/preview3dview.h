@@ -106,6 +106,12 @@ public:
     void setRenderSettings(const Preview3DRenderSettings &settings);
     /** Ambient base light level (0..1), independent from fixture output. */
     void setAmbientLevel(double level);
+    /** Imported environment descriptor/model and fallback notice (empty = usable). */
+    void setEnvironment(const preview3d::EnvironmentDesc &environment,
+                        const QSharedPointer<const preview3d::EnvironmentAsset> &asset,
+                        const QString &fallbackNotice);
+    preview3d::EnvironmentDesc environmentDescriptor() const { return m_environment; }
+    QString environmentNotice() const;
     /** Enable/disable fixture picking and dragging. */
     void setFixtureInteractive(bool on);
     bool isFixtureInteractive() const { return m_fixtureInteractive; }
@@ -223,6 +229,7 @@ private:
     bool pickFixture(const QPoint &screen, int &id, double &dist) const;
     void renderTrussGizmos(QPainter &p);
     void renderOverlay(QPainter &p);
+    void renderEnvironmentNotice(QPainter &p, bool gpuFrame);
 
     // geometry (metres)
     double m_rx0, m_rx1, m_ry0, m_ry1;
@@ -259,6 +266,9 @@ private:
     Preview3DRenderBackend *m_renderBackend;
     Preview3DRenderSettings m_renderSettings;
     double m_ambientLevel = 0.15;
+    preview3d::EnvironmentDesc m_environment;
+    QSharedPointer<const preview3d::EnvironmentAsset> m_environmentAsset;
+    QString m_environmentFallbackNotice;
     bool m_fixtureInteractive;
     int m_selectedFixture;
     bool m_dragFixture;

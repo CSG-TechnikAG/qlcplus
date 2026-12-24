@@ -346,6 +346,37 @@ void Preview3DView::setAmbientLevel(double level)
     update();
 }
 
+void Preview3DView::setEnvironment(const preview3d::EnvironmentDesc &environment,
+                                   const QSharedPointer<const preview3d::EnvironmentAsset> &asset,
+                                   const QString &fallbackNotice)
+{
+    const bool changed = !(m_environment == environment) ||
+                         (m_environmentAsset.data() != asset.data()) ||
+                         (m_environmentFallbackNotice != fallbackNotice);
+    m_environment = environment;
+    m_environmentAsset = asset;
+    m_environmentFallbackNotice = fallbackNotice;
+    if (m_environmentAsset.isNull() || !m_environmentAsset->isValid() ||
+        m_environment.mode != preview3d::EnvironmentMode::Imported)
+        m_environmentAsset.clear();
+    if (changed)
+    {
+        m_occludersDirty = true;
+        update();
+    }
+}
+
+QString Preview3DView::environmentNotice() const
+{
+    if (m_environment.mode != preview3d::EnvironmentMode::Imported)
+        return QString();
+    if (!m_environmentFallbackNotice.isEmpty())
+        return m_environmentFallbackNotice;
+    if (m_environmentAsset.isNull())
+        return tr("Imported environment is unavailable; using the room cuboid.");
+    return QString();
+}
+
 void Preview3DView::setRenderSettings(const Preview3DRenderSettings &settings)
 {
     m_renderSettings = settings;
@@ -445,6 +476,14 @@ Preview3DSceneFrame Preview3DView::sceneFrame() const
     frame.showGrid = m_showGrid;
     frame.beamPreview = m_beamPreview;
     frame.ambient = m_ambientLevel;
+    frame.environment = m_environment;
+    frame.environmentAsset = m_environmentAsset;
+    switch (m_renderSettings.quality)
+    {
+    case Preview3DQuality::Low: frame.environmentLod = 2; break;
+    case Preview3DQuality::Medium: frame.environmentLod = 1; break;
+    default: frame.environmentLod = 0; break;
+    }
     frame.live = (m_fixtureScene != NULL && m_fixtureScene->isLive());
     frame.fixtureInteractive = m_fixtureInteractive;
     frame.selectedFixture = (m_selectedFixture >= 0) ? quint32(m_selectedFixture) : 0xFFFFFFFFu;
@@ -1775,7 +1814,19 @@ void Preview3DView::rebuildOccluders() const
         bounds.maxZ = m_zTop;
         bounds.stageX = m_stageX;
         bounds.stageY = m_stageY;
-        m_beamCollision.addRoomStage(bounds);
+        const bool imported = (m_environment.mode == preview3d::EnvironmentMode::Imported &&
+                               !m_environmentAsset.isNull() && m_environmentAsset->isValid());
+        if (imported)
+        {
+            m_beamCollision.addStage(bounds);
+            if (m_environment.collision)
+                m_beamCollision.addEnvironment(m_environment, bounds,
+                                               m_environmentAsset->model);
+        }
+        else
+        {
+            m_beamCollision.addRoomStage(bounds);
+        }
         if (m_scene != NULL)
         {
             for (const Truss &t : m_scene->trusses())
@@ -2569,6 +2620,34 @@ void Preview3DView::renderTrussGizmos(QPainter &p)
     }
 }
 
+void Preview3DView::renderEnvironmentNotice(QPainter &p, bool gpuFrame)
+{
+    if (m_environment.mode != preview3d::EnvironmentMode::Imported)
+        return;
+    QString notice = m_environmentFallbackNotice;
+    if (notice.isEmpty() && !gpuFrame)
+        notice = tr("Imported environment needs Vulkan or OpenGL - showing the room cuboid.");
+    if (notice.isEmpty() && m_environmentAsset.isNull())
+        notice = tr("Imported environment is unavailable - showing the room cuboid.");
+    if (notice.isEmpty())
+        return;
+
+    QFont f = p.font();
+    f.setPointSizeF(qMax(8.0, f.pointSizeF() - 0.5));
+    f.setBold(true);
+    p.setFont(f);
+    const QFontMetrics fm(f);
+    const int pad = 8;
+    const int tw = fm.horizontalAdvance(notice);
+    const QRect box(pad, pad, qMin(width() - pad * 2, tw + pad * 2), fm.height() + pad);
+    p.setPen(Qt::NoPen);
+    p.setBrush(QColor(58, 34, 12, 210));
+    p.drawRoundedRect(box, 5, 5);
+    p.setPen(QColor(255, 214, 150));
+    p.drawText(box, Qt::AlignCenter,
+               fm.elidedText(notice, Qt::ElideRight, box.width() - pad));
+}
+
 void Preview3DView::renderOverlay(QPainter &p)
 {
     if (m_renderSettings.showHints == false && m_renderSettings.showFps == false)
@@ -2688,6 +2767,7 @@ void Preview3DView::renderScene(QPainter &p)
     }
 
     renderTrussGizmos(p);
+    renderEnvironmentNotice(p, gpuFrame);
     renderOverlay(p);
 }
 

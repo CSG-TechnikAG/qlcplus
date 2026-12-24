@@ -34,6 +34,8 @@ public:
 signals:
     /** Ask Preview3D to capture the current preview image. */
     void capturePreviewRequested();
+    /** Ask Preview3D to open the environment dialog. */
+    void environmentRequested();
 
 private slots:
     void slotCopyDiagnostics();

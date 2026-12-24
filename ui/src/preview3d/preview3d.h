@@ -17,8 +17,10 @@
 #define PREVIEW3D_H
 
 #include <QWidget>
+#include <QSharedPointer>
 
 #include "preview3drenderbackend.h"
+#include "environment/environmentasset.h"
 
 #define KXMLQLCPreview3D          QStringLiteral("Preview3D")
 
@@ -38,6 +40,8 @@ class QXmlStreamWriter;
 class Doc;
 class Preview3DRenderBackend;
 class Preview3DCommands;
+class Preview3DEnvironmentDialog;
+namespace preview3d { class EnvironmentImportJob; }
 
 /** @addtogroup ui_preview3d UI
  * @{
@@ -75,6 +79,13 @@ public:
     bool isLivePreviewEnabled() const;
     void setLivePreviewEnabled(bool on);
 
+    /** Environment dialog/state accessors (for tests and integrations). */
+    Preview3DEnvironmentDialog *environmentDialog() const { return m_environmentDialog; }
+    void showEnvironmentDialog();
+    QSharedPointer<const preview3d::EnvironmentAsset> environmentAsset() const { return m_environmentAsset; }
+    QString environmentFallbackNotice() const { return m_environmentFallbackNotice; }
+    preview3d::EnvironmentDesc environmentDescriptor() const;
+
     /*********************************************************************
      * Load & Save
      *********************************************************************/
@@ -97,6 +108,12 @@ private slots:
     void slotCapturePreview();
     void slotUndo();
     void slotRedo();
+    void slotEnvironment();
+    void slotEnvironmentEdited(const preview3d::EnvironmentDesc &environment);
+    void slotEnvironmentApplyRequested(const preview3d::EnvironmentDesc &environment,
+                                       const QByteArray &assetBytes,
+                                       const QString &linkedPath,
+                                       const QString &linkedHash);
     void updateUndoActions();
     void updateSceneExtensions();
 
@@ -106,6 +123,14 @@ private:
     void rebuildRenderBackend();
     void updateRenderStatus();
     QString diagnosticsText() const;
+    void refreshEnvironment();
+    void refreshEnvironmentDialogState();
+    void cancelEnvironmentJob();
+    void startLinkedEnvironmentImport(const preview3d::EnvironmentDesc &environment,
+                                      const QString &resolvedPath,
+                                      const QString &rawHash);
+    QString projectDirectory() const;
+    QString resolveLinkedPath(const QString &path) const;
 
     static Preview3D *s_instance;
     Doc *m_doc;
@@ -129,7 +154,20 @@ private:
     QAction *m_settingsAction;
     QComboBox *m_rendererCombo;
     QDoubleSpinBox *m_ambientSpin = NULL;
+    QAction *m_environmentAction = NULL;
     Preview3DCommands *m_editCommands = NULL;
+    Preview3DEnvironmentDialog *m_environmentDialog = NULL;
+    QSharedPointer<const preview3d::EnvironmentAsset> m_environmentAsset;
+    preview3d::EnvironmentDesc m_environmentApplied;
+    QString m_environmentFallbackNotice;
+    QString m_loadedEnvironmentHash;
+    QString m_loadedEnvironmentNotice;
+    preview3d::EnvironmentImportJob *m_environmentJob = NULL;
+    QString m_environmentJobPath;
+    QString m_environmentJobHash;
+    QString m_environmentJobExpectedHash;
+    quint64 m_environmentGeneration = 0;
+    bool m_environmentRefreshing = false;
     QString m_schemaWarning;
     bool m_newerSchema = false;
     mutable bool m_allowNewerSchemaSave = false;

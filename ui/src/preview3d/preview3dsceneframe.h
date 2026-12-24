@@ -19,7 +19,10 @@
 #include <QVector3D>
 #include <QQuaternion>
 
+#include <QSharedPointer>
+
 #include "fixturescene.h"
+#include "environment/environmentasset.h"
 
 class TrussScene;
 
@@ -111,6 +114,9 @@ struct Preview3DSceneFrame
     int msaaSamples = 0;
     double ambient = 0.15;
     double hazeDensity = 0.018;
+    preview3d::EnvironmentDesc environment;
+    QSharedPointer<const preview3d::EnvironmentAsset> environmentAsset;
+    int environmentLod = 0;      // 0 = full, 1 = LOD1, 2 = LOD2
     double smokeHaze = 0.0;
     double smokeFog = 0.0;
     QColor hazeColor = QColor(11, 17, 24);

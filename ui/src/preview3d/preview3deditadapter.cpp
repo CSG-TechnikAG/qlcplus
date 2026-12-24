@@ -679,12 +679,18 @@ bool Preview3DCommands::setEnvironment(const EnvironmentDesc &environment)
 
 bool Preview3DCommands::undo()
 {
-    return applyResult(m_controller.undo());
+    const bool ok = applyResult(m_controller.undo());
+    if (ok)
+        emit environmentOrLightingChanged();
+    return ok;
 }
 
 bool Preview3DCommands::redo()
 {
-    return applyResult(m_controller.redo());
+    const bool ok = applyResult(m_controller.redo());
+    if (ok)
+        emit environmentOrLightingChanged();
+    return ok;
 }
 
 bool Preview3DCommands::captureExtraState(const EditCommand &command,
@@ -786,8 +792,5 @@ bool Preview3DCommands::applyCommand(const EditCommand &command,
     }
 
     --m_applying;
-    if (command.type == CommandType::SetEnvironment ||
-        command.type == CommandType::SetLighting)
-        emit environmentOrLightingChanged();
     return true;
 }

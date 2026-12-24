@@ -24,6 +24,8 @@
 #include <QMessageBox>
 #include <QSysInfo>
 #include <QTextStream>
+#include <QPointer>
+#include <QFileInfo>
 
 #include "preview3d.h"
 #include "qlcconfig.h"
@@ -40,6 +42,13 @@
 #include <QMessageBox>
 #include "stagegeometry.h"
 #include "doc.h"
+#include "app.h"
+#include "preview3denvironmentdialog.h"
+#include "environment/environmentimportjob.h"
+#include "environment/environmentimporter.h"
+#include "environment/environmentasset.h"
+#include "environment/assetstore.h"
+#include "persistence/preview3dschema.h"
 
 Preview3D *Preview3D::s_instance = NULL;
 
@@ -146,6 +155,10 @@ Preview3D::Preview3D(QWidget *parent, Doc *doc)
     m_settingsAction->setToolTip(tr("3D Preview settings and diagnostics"));
     connect(m_settingsAction, &QAction::triggered, this, &Preview3D::slotSettings);
 
+    m_environmentAction = m_toolbar->addAction(AppIcons::icon("3dview", 24), tr("Environment"));
+    m_environmentAction->setToolTip(tr("Import and align a 3D environment model"));
+    connect(m_environmentAction, &QAction::triggered, this, &Preview3D::slotEnvironment);
+
     QWidget *spacer = new QWidget(m_toolbar);
     spacer->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
     m_toolbar->addWidget(spacer);
@@ -231,6 +244,7 @@ Preview3D::Preview3D(QWidget *parent, Doc *doc)
     if (sg != NULL)
         connect(sg, &StageGeometry::stageChanged, this, &Preview3D::slotGeometryChanged);
 
+    preview3d::EnvironmentAssetStore::cleanupStaleCache();
     m_renderSettings = Preview3DRenderBackendFactory::loadSettings();
     rebuildRenderBackend();
 
@@ -240,6 +254,7 @@ Preview3D::Preview3D(QWidget *parent, Doc *doc)
 
 Preview3D::~Preview3D()
 {
+    cancelEnvironmentJob();
     if (m_view != NULL)
         m_view->setRenderBackend(NULL);
 
@@ -279,6 +294,11 @@ void Preview3D::clearContents()
     if (m_view != NULL)
         m_view->resetView();
     m_loading = false;
+    cancelEnvironmentJob();
+    m_environmentAsset.clear();
+    m_environmentFallbackNotice.clear();
+    m_loadedEnvironmentHash.clear();
+    m_loadedEnvironmentNotice.clear();
     if (m_editCommands != NULL)
     {
         m_editCommands->rebuildSceneFromUi(true);
@@ -318,10 +338,18 @@ void Preview3D::slotSettings()
                                    diagnosticsText(), this);
     connect(&dialog, &Preview3DSettingsDialog::capturePreviewRequested,
             this, &Preview3D::slotCapturePreview);
+    bool openEnvironment = false;
+    connect(&dialog, &Preview3DSettingsDialog::environmentRequested, this,
+            [&dialog, &openEnvironment]() {
+        openEnvironment = true;
+        dialog.accept();
+    });
     if (dialog.exec() != QDialog::Accepted)
         return;
 
     applyRenderSettings(dialog.settings());
+    if (openEnvironment)
+        showEnvironmentDialog();
 }
 
 void Preview3D::slotCapturePreview()
@@ -453,6 +481,8 @@ void Preview3D::updateRenderStatus()
             text += tr("  \u00b7  Live preview (Design)");
         if (m_newerSchema)
             text += tr("  \u00b7  Newer schema loaded");
+        if (!m_environmentFallbackNotice.isEmpty())
+            text += tr("  \u00b7  Environment fallback: cuboid");
     }
     m_renderStatusLabel->setText(text);
     m_renderStatusLabel->setToolTip(diagnosticsText());
@@ -509,6 +539,36 @@ QString Preview3D::diagnosticsText() const
                  .arg(stats.sprites);
         lines << tr("Fixtures: %1; truss segments: %2")
                  .arg(stats.fixtures).arg(stats.trussSegments);
+    }
+
+    if (m_editCommands != NULL)
+    {
+        const preview3d::EnvironmentDesc env = m_editCommands->environmentDesc();
+        lines << tr("Environment: mode=%1, source=%2, name=%3")
+                 .arg(env.mode == preview3d::EnvironmentMode::Imported ? tr("imported") : tr("cuboid"))
+                 .arg(env.mode == preview3d::EnvironmentMode::Cuboid ? tr("n/a")
+                      : (env.embedded ? tr("embedded") : tr("linked")))
+                 .arg(env.name.isEmpty() ? tr("none") : env.name);
+        if (env.mode == preview3d::EnvironmentMode::Imported)
+        {
+            lines << tr("Environment size: %1 x %2 x %3 m; offset (%4, %5, %6); yaw %7; collision %8")
+                     .arg(env.dimensions.x(), 0, 'f', 2).arg(env.dimensions.y(), 0, 'f', 2)
+                     .arg(env.dimensions.z(), 0, 'f', 2)
+                     .arg(env.offset.x(), 0, 'f', 2).arg(env.offset.y(), 0, 'f', 2)
+                     .arg(env.offset.z(), 0, 'f', 2).arg(env.yaw, 0, 'f', 1)
+                     .arg(env.collision ? tr("on") : tr("off"));
+            if (m_environmentAsset != NULL && m_environmentAsset->isValid())
+                lines << tr("Environment asset: %1 triangles, %2 parts, %3 materials, %4 textures, hash %5")
+                         .arg(m_environmentAsset->triangleCount())
+                         .arg(m_environmentAsset->partCount())
+                         .arg(m_environmentAsset->materialCount())
+                         .arg(m_environmentAsset->textureCount())
+                         .arg(m_environmentAsset->hash);
+            else
+                lines << tr("Environment asset: unavailable");
+        }
+        lines << tr("Environment fallback: %1")
+                 .arg(m_environmentFallbackNotice.isEmpty() ? tr("none") : m_environmentFallbackNotice);
     }
 
     return lines.join(QStringLiteral("\n"));
@@ -592,7 +652,24 @@ bool Preview3D::saveXML(QXmlStreamWriter *doc) const
             preview3d::Preview3DSchema::writeLighting(doc, lighting);
         const preview3d::EnvironmentDesc environment = m_editCommands->environmentDesc();
         if (!preview3d::Preview3DSchema::isDefaultEnvironment(environment))
-            preview3d::Preview3DSchema::writeEnvironment(doc, environment);
+        {
+            QByteArray assetBytes;
+            if (environment.mode == preview3d::EnvironmentMode::Imported &&
+                environment.embedded && !environment.sourceHash.isEmpty())
+            {
+                if (m_environmentAsset != NULL && m_environmentAsset->isValid() &&
+                    m_environmentAsset->hash == environment.sourceHash)
+                    assetBytes = m_environmentAsset->bytes;
+                else
+                {
+                    const QSharedPointer<const preview3d::EnvironmentAsset> cached =
+                            preview3d::EnvironmentAsset::fromStore(environment.sourceHash);
+                    if (cached != NULL)
+                        assetBytes = cached->bytes;
+                }
+            }
+            preview3d::Preview3DSchema::writeEnvironment(doc, environment, assetBytes);
+        }
     }
 
     doc->writeEndElement(); // Preview3D
@@ -619,6 +696,9 @@ bool Preview3D::loadXML(QXmlStreamReader &root)
     m_allowNewerSchemaSave = false;
     preview3d::LightingSettings lighting;
     preview3d::EnvironmentDesc environment;
+    QByteArray environmentAssetBytes;
+    QString environmentError;
+    bool environmentReadOk = true;
 
     m_loading = true;
 
@@ -650,7 +730,8 @@ bool Preview3D::loadXML(QXmlStreamReader &root)
         }
         else if (root.name() == KXMLQLCPreview3DEnvironment)
         {
-            preview3d::Preview3DSchema::readEnvironment(root, environment);
+            environmentReadOk = preview3d::Preview3DSchema::readEnvironment(
+                        root, environment, &environmentAssetBytes, &environmentError);
         }
         else
         {
@@ -685,6 +766,33 @@ bool Preview3D::loadXML(QXmlStreamReader &root)
     }
 
     m_loading = false;
+    cancelEnvironmentJob();
+    m_environmentAsset.clear();
+    m_loadedEnvironmentHash = environment.sourceHash;
+    m_loadedEnvironmentNotice.clear();
+    if (!environmentAssetBytes.isEmpty())
+    {
+        if (environment.sourceHash.isEmpty())
+            environment.sourceHash = preview3d::environmentHash(environmentAssetBytes);
+        QSharedPointer<const preview3d::EnvironmentAsset> asset;
+        QString assetError;
+        if (!preview3d::EnvironmentAsset::store(environmentAssetBytes, asset, &assetError) ||
+            asset == NULL || asset->hash != environment.sourceHash)
+        {
+            m_loadedEnvironmentNotice = tr("Embedded environment asset is corrupt or has a hash mismatch; using the room cuboid.");
+        }
+    }
+    if (!environmentReadOk && m_loadedEnvironmentNotice.isEmpty())
+    {
+        m_loadedEnvironmentNotice = environmentError.isEmpty()
+                ? tr("Environment asset is corrupt; using the room cuboid.")
+                : tr("Environment asset is corrupt (%1); using the room cuboid.").arg(environmentError);
+    }
+    if (environment.mode == preview3d::EnvironmentMode::Imported && environment.embedded &&
+        environmentAssetBytes.isEmpty() && m_loadedEnvironmentNotice.isEmpty())
+    {
+        m_loadedEnvironmentNotice = tr("Embedded environment asset is missing; using the room cuboid.");
+    }
     if (m_editCommands != NULL)
     {
         m_editCommands->rebuildSceneFromUi(true);
@@ -756,6 +864,346 @@ void Preview3D::updateSceneExtensions()
     }
     if (m_view != NULL)
         m_view->setAmbientLevel(ambient);
+    refreshEnvironment();
+}
+
+preview3d::EnvironmentDesc Preview3D::environmentDescriptor() const
+{
+    return (m_editCommands != NULL) ? m_editCommands->environmentDesc()
+                                    : preview3d::EnvironmentDesc();
+}
+
+QString Preview3D::projectDirectory() const
+{
+    if (m_doc == NULL)
+        return QString();
+    App *app = qobject_cast<App *>(m_doc->parent());
+    if (app != NULL && !app->fileName().isEmpty())
+        return QFileInfo(app->fileName()).absolutePath();
+    return QString();
+}
+
+QString Preview3D::resolveLinkedPath(const QString &path) const
+{
+    if (path.isEmpty())
+        return QString();
+    const QFileInfo info(path);
+    if (info.isAbsolute())
+        return info.absoluteFilePath();
+    QString base = projectDirectory();
+    if (base.isEmpty())
+        base = QDir::currentPath();
+    return QDir(base).absoluteFilePath(path);
+}
+
+void Preview3D::cancelEnvironmentJob()
+{
+    ++m_environmentGeneration;
+    if (m_environmentJob != NULL)
+    {
+        preview3d::EnvironmentImportJob *job = m_environmentJob;
+        m_environmentJob = NULL;
+        job->cancel();
+        job->wait();
+        job->disconnect(this);
+        delete job;
+    }
+    m_environmentJobPath.clear();
+    m_environmentJobHash.clear();
+    m_environmentJobExpectedHash.clear();
+}
+
+void Preview3D::startLinkedEnvironmentImport(const preview3d::EnvironmentDesc &environment,
+                                             const QString &resolvedPath,
+                                             const QString &rawHash)
+{
+    cancelEnvironmentJob();
+    preview3d::EnvironmentImportOptions options;
+    options.uniformScale = false;
+    if (environment.dimensions.x() > 0.01f && environment.dimensions.y() > 0.01f &&
+        environment.dimensions.z() > 0.01f)
+        options.targetDimensions = environment.dimensions;
+    m_environmentJob = new preview3d::EnvironmentImportJob(resolvedPath, options, this);
+    m_environmentJobPath = resolvedPath;
+    m_environmentJobHash = rawHash;
+    m_environmentJobExpectedHash = environment.sourceHash;
+    const quint64 generation = ++m_environmentGeneration;
+    QPointer<preview3d::EnvironmentImportJob> guard(m_environmentJob);
+    const QString expectedHash = environment.sourceHash;
+    connect(m_environmentJob, &preview3d::EnvironmentImportJob::importFinished,
+            this, [this, guard, generation, expectedHash](const preview3d::EnvironmentImportResult &result) {
+        if (guard.isNull())
+            return;
+        preview3d::EnvironmentImportJob *job = guard.data();
+        job->wait();
+        if (m_environmentJob == job)
+            m_environmentJob = NULL;
+        job->disconnect(this);
+        job->deleteLater();
+        if (generation != m_environmentGeneration)
+            return;
+        m_environmentJobPath.clear();
+        m_environmentJobHash.clear();
+        m_environmentJobExpectedHash.clear();
+        if (!result.ok)
+        {
+            m_loadedEnvironmentHash = expectedHash;
+            m_loadedEnvironmentNotice = tr("Linked environment import failed (%1); using the room cuboid.")
+                    .arg(result.error.message);
+            refreshEnvironment();
+            return;
+        }
+        if (!expectedHash.isEmpty() && result.hash != expectedHash)
+        {
+            m_loadedEnvironmentHash = expectedHash;
+            m_loadedEnvironmentNotice = tr("Linked environment file changed or normalizes differently than the saved asset; using the room cuboid.");
+            refreshEnvironment();
+            return;
+        }
+        QSharedPointer<const preview3d::EnvironmentAsset> asset;
+        QString storeError;
+        if (!preview3d::EnvironmentAsset::store(result.asset, asset, &storeError))
+        {
+            m_loadedEnvironmentHash = expectedHash;
+            m_loadedEnvironmentNotice = tr("Linked environment asset could not be cached (%1); using the room cuboid.")
+                    .arg(storeError);
+            refreshEnvironment();
+            return;
+        }
+        if (m_loadedEnvironmentHash == expectedHash)
+            m_loadedEnvironmentNotice.clear();
+        refreshEnvironment();
+    });
+    m_environmentJob->start();
+}
+
+void Preview3D::refreshEnvironment()
+{
+    if (m_environmentRefreshing || m_editCommands == NULL || m_view == NULL)
+        return;
+    m_environmentRefreshing = true;
+    const preview3d::EnvironmentDesc env = m_editCommands->environmentDesc();
+    QSharedPointer<const preview3d::EnvironmentAsset> asset;
+    QString notice;
+
+    if (env.mode == preview3d::EnvironmentMode::Cuboid)
+    {
+        cancelEnvironmentJob();
+        notice.clear();
+    }
+    else if (env.embedded)
+    {
+        cancelEnvironmentJob();
+        if (!env.sourceHash.isEmpty())
+            asset = preview3d::EnvironmentAsset::fromStore(env.sourceHash);
+        if (asset == NULL)
+        {
+            if (m_loadedEnvironmentHash == env.sourceHash &&
+                !m_loadedEnvironmentNotice.isEmpty())
+                notice = m_loadedEnvironmentNotice;
+            else
+                notice = tr("Embedded environment asset is missing or corrupt; using the room cuboid.");
+        }
+    }
+    else
+    {
+        const QString resolved = resolveLinkedPath(env.linkedPath);
+        if (resolved.isEmpty() || !QFileInfo::exists(resolved))
+        {
+            cancelEnvironmentJob();
+            notice = tr("Linked environment file is missing (%1); using the room cuboid.")
+                    .arg(env.linkedPath.isEmpty() ? tr("no path") : env.linkedPath);
+        }
+        else
+        {
+            const QString rawHash = preview3d::EnvironmentAsset::fileHash(resolved);
+            if (!env.linkedHash.isEmpty() && rawHash != env.linkedHash)
+            {
+                cancelEnvironmentJob();
+                notice = tr("Linked environment file changed (hash mismatch): %1. Using the room cuboid.")
+                        .arg(env.linkedPath);
+            }
+            else if (!env.sourceHash.isEmpty())
+            {
+                asset = preview3d::EnvironmentAsset::fromStore(env.sourceHash);
+            }
+            if (asset != NULL)
+            {
+                cancelEnvironmentJob();
+            }
+            else if (notice.isEmpty() &&
+                     m_loadedEnvironmentHash == env.sourceHash &&
+                     !m_loadedEnvironmentNotice.isEmpty())
+            {
+                cancelEnvironmentJob();
+                notice = m_loadedEnvironmentNotice;
+            }
+            else if (notice.isEmpty())
+            {
+                if (m_environmentJob != NULL &&
+                    m_environmentJobPath == QFileInfo(resolved).absoluteFilePath() &&
+                    m_environmentJobHash == rawHash)
+                {
+                    notice = tr("Loading linked environment: %1...")
+                            .arg(env.name.isEmpty() ? env.linkedPath : env.name);
+                }
+                else
+                {
+                    startLinkedEnvironmentImport(env, resolved, rawHash);
+                    notice = tr("Loading linked environment: %1...")
+                            .arg(env.name.isEmpty() ? env.linkedPath : env.name);
+                }
+            }
+        }
+    }
+
+    m_environmentAsset = asset;
+    m_environmentApplied = env;
+    m_environmentFallbackNotice = notice;
+    QSharedPointer<const preview3d::EnvironmentAsset> viewAsset;
+    if (asset != NULL && asset->isValid() &&
+        env.mode == preview3d::EnvironmentMode::Imported)
+        viewAsset = asset;
+    m_view->setEnvironment(env, viewAsset, notice);
+    refreshEnvironmentDialogState();
+    updateRenderStatus();
+    m_environmentRefreshing = false;
+}
+
+void Preview3D::refreshEnvironmentDialogState()
+{
+    if (m_environmentDialog == NULL)
+        return;
+    preview3d::RoomBounds room;
+    StageGeometry *sg = StageGeometry::instance();
+    if (sg != NULL)
+    {
+        const StageGeom::Room r = sg->room();
+        const StageGeom::Stage st = sg->stage();
+        room.minX = r.minX(); room.maxX = r.maxX();
+        room.minY = r.minY(); room.maxY = r.maxY();
+        room.minZ = r.minZ(); room.maxZ = r.maxZ();
+        room.stageX = st.sx(); room.stageY = st.sy();
+    }
+    m_environmentDialog->setCurrentState(m_editCommands ? m_editCommands->environmentDesc()
+                                                       : preview3d::EnvironmentDesc(),
+                                         m_environmentAsset,
+                                         m_environmentFallbackNotice,
+                                         room, projectDirectory());
+}
+
+void Preview3D::showEnvironmentDialog()
+{
+    if (m_environmentDialog == NULL)
+    {
+        m_environmentDialog = new Preview3DEnvironmentDialog(this);
+        m_environmentDialog->setAttribute(Qt::WA_DeleteOnClose, false);
+        connect(m_environmentDialog, &Preview3DEnvironmentDialog::environmentEdited,
+                this, &Preview3D::slotEnvironmentEdited);
+        connect(m_environmentDialog, &Preview3DEnvironmentDialog::environmentApplyRequested,
+                this, &Preview3D::slotEnvironmentApplyRequested);
+        connect(m_environmentDialog, &QObject::destroyed, this, [this]() {
+            m_environmentDialog = NULL;
+        });
+    }
+    refreshEnvironmentDialogState();
+    m_environmentDialog->show();
+    m_environmentDialog->raise();
+    m_environmentDialog->activateWindow();
+}
+
+void Preview3D::slotEnvironment()
+{
+    showEnvironmentDialog();
+}
+
+void Preview3D::slotEnvironmentEdited(const preview3d::EnvironmentDesc &environment)
+{
+    if (m_editCommands == NULL || m_loading)
+        return;
+    if (!m_editCommands->setEnvironment(environment))
+        refreshEnvironmentDialogState();
+}
+
+void Preview3D::slotEnvironmentApplyRequested(const preview3d::EnvironmentDesc &environment,
+                                              const QByteArray &assetBytes,
+                                              const QString &linkedPath,
+                                              const QString &linkedHash)
+{
+    preview3d::EnvironmentDesc env = environment;
+    env.mode = preview3d::EnvironmentMode::Imported;
+    QSharedPointer<const preview3d::EnvironmentAsset> asset;
+    QString notice;
+    if (env.embedded)
+    {
+        env.linkedPath.clear();
+        env.linkedHash.clear();
+        if (assetBytes.isEmpty())
+        {
+            notice = tr("Imported environment asset is empty; using the room cuboid.");
+        }
+        else
+        {
+            QString err;
+            if (!preview3d::EnvironmentAsset::store(assetBytes, asset, &err))
+            {
+                notice = tr("Imported environment asset is invalid (%1); using the room cuboid.")
+                        .arg(err);
+            }
+            else
+            {
+                env.sourceHash = asset->hash;
+                m_loadedEnvironmentHash = env.sourceHash;
+                m_loadedEnvironmentNotice.clear();
+            }
+        }
+    }
+    else
+    {
+        env.embedded = false;
+        env.linkedPath = linkedPath;
+        env.linkedHash = linkedHash;
+        const QString resolved = resolveLinkedPath(linkedPath);
+        if (resolved.isEmpty() || !QFileInfo::exists(resolved) ||
+            preview3d::EnvironmentAsset::fileHash(resolved) != linkedHash)
+        {
+            notice = tr("Linked environment file is missing or changed; using the room cuboid.");
+        }
+        else if (!assetBytes.isEmpty())
+        {
+            QString err;
+            if (!preview3d::EnvironmentAsset::store(assetBytes, asset, &err) ||
+                asset == NULL)
+            {
+                notice = tr("Imported environment asset is invalid (%1); using the room cuboid.")
+                        .arg(err);
+            }
+            else if (!env.sourceHash.isEmpty() && asset->hash != env.sourceHash)
+            {
+                notice = tr("Imported environment asset hash mismatch; using the room cuboid.");
+            }
+            else
+            {
+                env.sourceHash = asset->hash;
+                m_loadedEnvironmentHash = env.sourceHash;
+                m_loadedEnvironmentNotice.clear();
+            }
+        }
+    }
+    if (!notice.isEmpty())
+    {
+        m_loadedEnvironmentHash = env.sourceHash;
+        m_loadedEnvironmentNotice = notice;
+    }
+    if (m_editCommands != NULL)
+    {
+        if (!m_editCommands->setEnvironment(env))
+            refreshEnvironmentDialogState();
+    }
+    else
+    {
+        refreshEnvironment();
+    }
 }
 
 bool Preview3D::isLivePreviewEnabled() const

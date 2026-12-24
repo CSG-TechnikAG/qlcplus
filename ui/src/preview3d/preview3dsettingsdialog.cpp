@@ -157,9 +157,11 @@ Preview3DSettingsDialog::Preview3DSettingsDialog(const Preview3DRenderSettings &
     QPushButton *copyButton = new QPushButton(tr("Copy diagnostics"), diagnosticsBox);
     QPushButton *saveButton = new QPushButton(tr("Save diagnostics..."), diagnosticsBox);
     QPushButton *captureButton = new QPushButton(tr("Capture preview..."), diagnosticsBox);
+    QPushButton *environmentButton = new QPushButton(tr("Environment..."), diagnosticsBox);
     actionLayout->addWidget(copyButton);
     actionLayout->addWidget(saveButton);
     actionLayout->addWidget(captureButton);
+    actionLayout->addWidget(environmentButton);
     actionLayout->addStretch();
     diagnosticsLayout->addLayout(actionLayout);
     layout->addWidget(diagnosticsBox, 1);
@@ -179,6 +181,8 @@ Preview3DSettingsDialog::Preview3DSettingsDialog(const Preview3DRenderSettings &
             this, &Preview3DSettingsDialog::slotSaveDiagnostics);
     connect(captureButton, &QPushButton::clicked,
             this, &Preview3DSettingsDialog::capturePreviewRequested);
+    connect(environmentButton, &QPushButton::clicked,
+            this, &Preview3DSettingsDialog::environmentRequested);
 }
 
 Preview3DRenderSettings Preview3DSettingsDialog::settings() const
