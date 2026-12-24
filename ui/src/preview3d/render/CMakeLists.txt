@@ -4,7 +4,10 @@ endif()
 
 find_program(QLC_GLSLC glslc HINTS "${Vulkan_GLSLC_EXECUTABLE}")
 if(NOT QLC_GLSLC)
-    message(STATUS "Vulkan Preview3D renderer: disabled (glslc not found)")
+    find_program(QLC_GLSLANG_VALIDATOR glslangValidator)
+endif()
+if(NOT QLC_GLSLC AND NOT QLC_GLSLANG_VALIDATOR)
+    message(STATUS "Vulkan Preview3D renderer: disabled (glslc/glslangValidator not found)")
     set(QLC_VULKAN_ENABLED OFF CACHE BOOL "Build the Vulkan Preview3D renderer" FORCE)
     return()
 endif()
@@ -16,15 +19,29 @@ set(SPIRV_HEADERS "")
 function(add_p3d_shader SRC STAGE NAME EXTRA_FLAGS)
     set(_spv "${SPIRV_GEN_DIR}/${NAME}.${STAGE}")
     set(_hdr "${SPIRV_GEN_DIR}/${NAME}.h")
-    add_custom_command(
-        OUTPUT "${_spv}" "${_hdr}"
-        COMMAND "${QLC_GLSLC}" ${EXTRA_FLAGS} -mfmt=c -o "${_spv}" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/${SRC}"
-        COMMAND "${CMAKE_COMMAND}" -DINPUT=${_spv} -DOUTPUT=${_hdr} -DNAME=${NAME}
-                -P "${CMAKE_SOURCE_DIR}/cmake/spirv_header.cmake"
-        DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/shaders/${SRC}" "${CMAKE_SOURCE_DIR}/cmake/spirv_header.cmake"
-        COMMENT "Compiling Preview3D shader ${NAME}"
-        VERBATIM
-    )
+    if(QLC_GLSLC)
+        add_custom_command(
+            OUTPUT "${_spv}" "${_hdr}"
+            COMMAND "${QLC_GLSLC}" ${EXTRA_FLAGS} -mfmt=c -o "${_spv}" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/${SRC}"
+            COMMAND "${CMAKE_COMMAND}" -DINPUT=${_spv} -DOUTPUT=${_hdr} -DNAME=${NAME}
+                    -P "${CMAKE_SOURCE_DIR}/cmake/spirv_header.cmake"
+            DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/shaders/${SRC}" "${CMAKE_SOURCE_DIR}/cmake/spirv_header.cmake"
+            COMMENT "Compiling Preview3D shader ${NAME}"
+            VERBATIM
+        )
+    else()
+        string(REPLACE "--target-env=" "--target-env " _vflags "${EXTRA_FLAGS}")
+        separate_arguments(_vflags UNIX_COMMAND "${_vflags}")
+        add_custom_command(
+            OUTPUT "${_spv}" "${_hdr}"
+            COMMAND "${QLC_GLSLANG_VALIDATOR}" ${_vflags} -o "${_spv}" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/${SRC}"
+            COMMAND "${CMAKE_COMMAND}" -DINPUT=${_spv} -DOUTPUT=${_hdr} -DNAME=${NAME} -DINPUT_FORMAT=binary
+                    -P "${CMAKE_SOURCE_DIR}/cmake/spirv_header.cmake"
+            DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/shaders/${SRC}" "${CMAKE_SOURCE_DIR}/cmake/spirv_header.cmake"
+            COMMENT "Compiling Preview3D shader ${NAME} (glslangValidator)"
+            VERBATIM
+        )
+    endif()
     set(SPIRV_HEADERS ${SPIRV_HEADERS} "${_spv}" "${_hdr}" PARENT_SCOPE)
 endfunction()
 

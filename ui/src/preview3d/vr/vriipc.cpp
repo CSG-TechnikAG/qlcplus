@@ -101,6 +101,11 @@ void VrIpcConnection::close()
     m_serverMode = false;
 }
 
+QString VrIpcConnection::fullServerName() const
+{
+    return m_server != nullptr ? m_server->fullServerName() : QString();
+}
+
 bool VrIpcConnection::isListening() const
 {
     return m_server != nullptr && m_server->isListening();

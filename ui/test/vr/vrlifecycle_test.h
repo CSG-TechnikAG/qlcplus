@@ -14,6 +14,7 @@ class VrLifecycle_Test final : public QObject
 
 private slots:
     void settingsDefaultsAndRoundTrip();
+    void ipcEndpointPermissions();
     void availabilityAndDisabledDefault();
     void normalStartSyncAndStop();
     void failurePaths();

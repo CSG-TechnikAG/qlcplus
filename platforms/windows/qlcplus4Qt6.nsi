@@ -15,7 +15,7 @@
 ;--------------------------------
 ;General
 Name "Q Light Controller ++"
-OutFile "QLC++_4_20_Windows.exe"
+OutFile "QLC++_4_21_Windows.exe"
 InstallDir C:\QLC+
 InstallDirRegKey HKCU "Software\qlcplus" "Install_Dir"
 RequestExecutionLevel user
@@ -83,6 +83,10 @@ SectionEnd
 Section
 	File qlcplus.exe
 	File qlcplus-fixtureeditor.exe
+	!if /FileExists "qlcplus-vr-host.exe"
+	File qlcplus-vr-host.exe
+	File qlcplus-vr-probe.exe
+	!endif
 	File *.dll
 	File /r platforms
 	File /r imageformats
@@ -99,6 +103,11 @@ Section
 	File /r RGBScripts
 	File /r translations
 	File /r Web
+	!if /FileExists "Documents\vr\setup.md"
+	SetOutPath $INSTDIR\Documents\vr
+	File Documents\vr\setup.md
+	SetOutPath $INSTDIR
+	!endif
 
 	WriteRegStr HKCR ".qxw" "" "QLightControllerPlus.Document"
 	WriteRegStr HKCR "QLightControllerPlus.Document" "" "Q Light Controller ++ Workspace"
@@ -124,6 +133,8 @@ Section "Uninstall"
 	Delete $INSTDIR\uninstall.exe
 	Delete $INSTDIR\qlcplus.exe
 	Delete $INSTDIR\qlcplus-fixtureeditor.exe
+	Delete $INSTDIR\qlcplus-vr-host.exe
+	Delete $INSTDIR\qlcplus-vr-probe.exe
 	Delete $INSTDIR\*.dll
 	RMDir /r $INSTDIR\platforms
 	RMDir /r $INSTDIR\imageformats

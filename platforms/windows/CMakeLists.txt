@@ -35,6 +35,11 @@ copy_system_library(mmedia_files "libfftw3-3.dll")
 
 install(FILES ${mmedia_files} DESTINATION ${mmedia_path})
 
+if(NOT qmlui AND EXISTS "${CMAKE_SOURCE_DIR}/docs/vr/setup.md")
+    install(FILES "${CMAKE_SOURCE_DIR}/docs/vr/setup.md"
+            DESTINATION "${INSTALLROOT}/${DOCSDIR}/vr")
+endif()
+
 # NullSoft installer files
 set(nsis_path "${INSTALLROOT}/${DATADIR}")
 if(qmlui)

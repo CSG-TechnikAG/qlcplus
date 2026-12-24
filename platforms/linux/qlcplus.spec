@@ -22,6 +22,9 @@ BuildRequires:  pkgconfig(libudev)
 BuildRequires:  pkgconfig(sndfile)
 %if %{defined fedora}
 BuildRequires:  pkgconfig(libusb-1.0)
+BuildRequires:  pkgconfig(vulkan)
+BuildRequires:  pkgconfig(openxr)
+BuildRequires:  glslang
 BuildRequires:  qt5-linguist
 BuildRequires:  qt5-qtconfiguration-devel
 %if "%{ui}" == "qmlui"

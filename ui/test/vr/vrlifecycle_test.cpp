@@ -11,9 +11,11 @@
 #include <QProcess>
 #include <QSettings>
 #include <QTemporaryDir>
+#include <QFileInfo>
 
 #include "vrlifecycle_test.h"
 #include "vrsupervisor.h"
+#include "vriipc.h"
 #include "vrsettings.h"
 #include "vrpassthrough.h"
 #include "protocol/snapshotcodec.h"
@@ -125,6 +127,31 @@ void VrLifecycle_Test::settingsDefaultsAndRoundTrip()
     settings.remove("preview3d/vr");
     settings.sync();
     Q_UNUSED(hadGroup);
+}
+
+void VrLifecycle_Test::ipcEndpointPermissions()
+{
+#if !defined(Q_OS_WIN)
+    VrIpcConnection connection;
+    const QString endpoint = QStringLiteral("qlcplus-vr-permtest-%1").arg(QCoreApplication::applicationPid());
+    QString error;
+    QVERIFY2(connection.listen(endpoint, &error), qPrintable(error));
+    const QString path = connection.fullServerName();
+    QVERIFY(!path.isEmpty());
+    const QFileInfo info(path);
+    QVERIFY(info.exists());
+    const QFile::Permissions perms = info.permissions();
+    QVERIFY(perms.testFlag(QFile::ReadOwner));
+    QVERIFY(perms.testFlag(QFile::WriteOwner));
+    QVERIFY(!perms.testFlag(QFile::ReadGroup));
+    QVERIFY(!perms.testFlag(QFile::WriteGroup));
+    QVERIFY(!perms.testFlag(QFile::ReadOther));
+    QVERIFY(!perms.testFlag(QFile::WriteOther));
+    connection.close();
+    QFile::remove(path);
+#else
+    QSKIP("POSIX permissions are not applicable on Windows");
+#endif
 }
 
 void VrLifecycle_Test::availabilityAndDisabledDefault()

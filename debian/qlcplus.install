@@ -1,5 +1,7 @@
 usr/bin/qlcplus
 usr/bin/qlcplus-fixtureeditor
+usr/bin/qlcplus-vr-host
+usr/bin/qlcplus-vr-probe
 usr/lib/*/libqlcplusengine.so
 usr/lib/*/libqlcplusui.so
 usr/lib/*/libqlcpluswebaccess.so

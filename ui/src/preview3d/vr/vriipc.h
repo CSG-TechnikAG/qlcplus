@@ -38,6 +38,7 @@ public:
     bool isListening() const;
     bool isConnected() const;
     QString endpoint() const { return m_endpoint; }
+    QString fullServerName() const;
     qint64 bytesToWrite() const;
 
     bool sendFrame(const Frame &frame);

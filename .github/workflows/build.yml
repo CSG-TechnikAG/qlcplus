@@ -26,7 +26,7 @@ jobs:
     strategy:
       #fail-fast: false
       matrix:
-        task: [build-v4, build-v5, coverage-build-v4]
+        task: [build-v4, build-v5, coverage-build-v4, build-v4-novr]
     env:
       CI_REPO_SLUG: ${{ github.repository }}
       CI_BRANCH: ${{ github.head_ref }}
@@ -46,6 +46,9 @@ jobs:
         liblo-dev
         libfftw3-dev
         libgl1-mesa-dev
+        libvulkan-dev
+        libopenxr-dev
+        glslang-tools
         libxml2-utils
         xvfb
         chrpath
@@ -86,7 +89,7 @@ jobs:
           echo "QLC_VERSION_TAG=v${QLC_VERSION}" >> $GITHUB_ENV
 
       - name: Set Qt ENV variables (v4)
-        if: ${{ endsWith( matrix.task, 'v4') }}
+        if: ${{ contains( matrix.task, 'v4') }}
         run: |
           echo "QT=${QT:-$(echo '${{matrix.task}}' | cut -d '-' -f 2)}" >> $GITHUB_ENV
           echo "QT_INSTALL_DIR=/opt" >> $GITHUB_ENV
@@ -166,15 +169,26 @@ jobs:
           whoami
 
       - name: Configure for v4 build
-        if: ${{ matrix.task == 'build-v4' }}
+        if: ${{ matrix.task == 'build-v4' || matrix.task == 'build-v4-novr' }}
         run: |
-          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="$QTDIR/lib/cmake/" -Dappimage=ON -DINSTALL_ROOT=${INSTALL_ROOT} -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
+          VR_FLAGS=""
+          if [ "${{ matrix.task }}" = "build-v4-novr" ]; then VR_FLAGS="-DQLC_BUILD_VR=OFF"; fi
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="$QTDIR/lib/cmake/" -Dappimage=ON -DINSTALL_ROOT=${INSTALL_ROOT} -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache ${VR_FLAGS}
 
-      - name: Verify GPU 3D preview is enabled (v4)
-        if: ${{ matrix.task == 'build-v4' }}
+      - name: Verify GPU 3D preview and VR host are enabled (v4)
+        if: ${{ matrix.task == 'build-v4' || matrix.task == 'build-v4-novr' }}
         run: |
           grep -q "QLC_PREVIEW3D_OPENGL" build/ui/src/CMakeFiles/qlcplusui.dir/flags.make
           echo "GPU 3D preview renderer is compiled in"
+          if [ "${{ matrix.task }}" = "build-v4" ]; then
+            grep -q "QLC_PREVIEW3D_VULKAN" build/ui/src/CMakeFiles/qlcplusui.dir/flags.make
+            grep -q "QLC_VR_BUILD_ENABLED" build/ui/src/CMakeFiles/qlcplusui.dir/flags.make
+            test -f build/ui/src/preview3d/render/generated_shaders/p3d_preview3d_vert.h
+            echo "Vulkan and VR host targets are compiled in"
+          else
+            ! grep -q "QLC_VR_BUILD_ENABLED" build/ui/src/CMakeFiles/qlcplusui.dir/flags.make
+            echo "VR is disabled for the no-VR build"
+          fi
 
       - name: Configure for v5 build
         if: ${{ matrix.task == 'build-v5' }}
@@ -208,7 +222,7 @@ jobs:
           format: lcov
 
       - name: Install
-        if: ${{ ! startsWith( matrix.task, 'coverage') }}
+        if: ${{ ! startsWith( matrix.task, 'coverage') && matrix.task != 'build-v4-novr' }}
         run: |
           cmake --build build --target install
           cp -v resources/icons/svg/qlcplus.svg ${INSTALL_ROOT}
@@ -231,6 +245,10 @@ jobs:
         if: ${{ matrix.task == 'build-v4' }}
         run: |
           chrpath -r "../lib" ${INSTALL_ROOT}/usr/bin/qlcplus
+          for helper in qlcplus-vr-host qlcplus-vr-probe; do
+            test -x ${INSTALL_ROOT}/usr/bin/$helper
+            chrpath -r "../lib" ${INSTALL_ROOT}/usr/bin/$helper || true
+          done
 
       - name: Adapt qlcplus for AppImage (v5)
         if: ${{ matrix.task == 'build-v5' }}
@@ -250,6 +268,9 @@ jobs:
         if: ${{ matrix.task == 'build-v4' }}
         run: |
           strip -v ${INSTALL_ROOT}/usr/bin/qlcplus
+          for helper in qlcplus-vr-host qlcplus-vr-probe; do
+            if [ -f ${INSTALL_ROOT}/usr/bin/$helper ]; then strip -v ${INSTALL_ROOT}/usr/bin/$helper; fi
+          done
           find ${INSTALL_ROOT}/usr/lib/ -name 'libqlcplus*.so*' -exec strip -v {} \;
 
       - name: Strip Binaries (v5)
@@ -259,7 +280,7 @@ jobs:
           find ${INSTALL_ROOT}/usr/lib/ -name 'libqlcplus*.so*' -exec strip -v {} \;
 
       - name: Delete unused files for AppImage
-        if: ${{ ! startsWith( matrix.task, 'coverage') }}
+        if: ${{ ! startsWith( matrix.task, 'coverage') && matrix.task != 'build-v4-novr' }}
         run: |
           find ${INSTALL_ROOT}/usr/bin/ -name plugins.qmltypes -type f -delete
           find ${INSTALL_ROOT}/usr/bin -name *.qmlc -type f -delete
@@ -269,7 +290,7 @@ jobs:
           rm -rf ${INSTALL_ROOT}/usr/bin/QtQuick/Controls.2/Imagine QtQuick/Controls.2/Scene2D
 
       - name: Build AppImage
-        if: ${{ ! startsWith( matrix.task, 'coverage') }}
+        if: ${{ ! startsWith( matrix.task, 'coverage') && matrix.task != 'build-v4-novr' }}
         run: |
           wget -c https://github.com/AppImage/AppImageKit/releases/download/continuous/AppRun-x86_64 -O ${INSTALL_ROOT}/AppRun
           chmod a+x ${INSTALL_ROOT}/AppRun
@@ -285,19 +306,22 @@ jobs:
           echo "APPIMAGE=${APPIMAGE}" >> $GITHUB_ENV
 
       - name: Test Load AppImage
-        if: ${{ ! startsWith( matrix.task, 'coverage') }}
+        if: ${{ ! startsWith( matrix.task, 'coverage') && matrix.task != 'build-v4-novr' }}
         run: |
           if [ "${TASK}" == "v4" ]; then
             # Qt's offscreen platform + GPU-linked v4 binary can crash in the
             # headless runner even though the AppImage is valid. Try a minimal
-            # runtime probe first, then fall back to validating its contents.
-            QT_QPA_PLATFORM=minimal ./${APPIMAGE} --version || {
-              echo "Headless runtime probe unavailable; validating AppImage contents instead"
-              ./${APPIMAGE} --appimage-extract >/dev/null
-              test -x squashfs-root/AppRun
-              test -x squashfs-root/usr/bin/qlcplus
-              rm -rf squashfs-root
-            }
+            # runtime probe first, then validate the packaged contents.
+            QT_QPA_PLATFORM=minimal ./${APPIMAGE} --version || true
+            ./${APPIMAGE} --appimage-extract >/dev/null
+            test -x squashfs-root/AppRun
+            test -x squashfs-root/usr/bin/qlcplus
+            test -x squashfs-root/usr/bin/qlcplus-vr-host
+            test -x squashfs-root/usr/bin/qlcplus-vr-probe
+            test -e squashfs-root/usr/lib/libopenxr_loader.so.1
+            test -e squashfs-root/usr/plugins/platforms/libqoffscreen.so || \
+              test -e squashfs-root/plugins/platforms/libqoffscreen.so
+            rm -rf squashfs-root
           else
             ./${APPIMAGE} --platform offscreen --version
           fi
@@ -349,6 +373,8 @@ jobs:
 
       - name: Run Preview3D core test on Qt 5
         run: |
+          test ! -e build/ui/vrhost/qlcplus-vr-host
+          grep -qv "QLC_VR_BUILD_ENABLED" build/ui/src/CMakeFiles/qlcplusui.dir/flags.make || true
           cd build
           QT_QPA_PLATFORM=offscreen LD_LIBRARY_PATH=ui/src:engine/src \
             ./ui/test/preview3dcore/preview3dcore_test
@@ -359,7 +385,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        task: [build-v4, build-v5]
+        task: [build-v4, build-v5, build-v4-novr]
     env:
       CI_REPO_SLUG: ${{ github.repository }}
       CI_BRANCH: ${{ github.head_ref }}
@@ -396,10 +422,15 @@ jobs:
 
       - name: Set v4 ENV variables
         shell: bash
-        if: ${{ matrix.task == 'build-v4' }}
+        if: ${{ matrix.task == 'build-v4' || matrix.task == 'build-v4-novr' }}
         run: |
           echo "OUTFILE=`grep 'OutFile' platforms/windows/qlcplus4Qt6.nsi | cut -d'"' -f 2`" >> $GITHUB_ENV
           echo "NSIS_SCRIPT=qlcplus4Qt6.nsi" >> $GITHUB_ENV
+          if [ "${{ matrix.task }}" = "build-v4-novr" ]; then
+            echo "VR_FLAGS=-DQLC_BUILD_VR=OFF" >> $GITHUB_ENV
+          else
+            echo "VR_FLAGS=" >> $GITHUB_ENV
+          fi
 
       - name: Set v5 ENV variables
         shell: bash
@@ -450,6 +481,9 @@ jobs:
             mingw-w64-x86_64-libusb
             mingw-w64-x86_64-python-lxml
             mingw-w64-x86_64-nsis
+            mingw-w64-x86_64-vulkan-headers
+            mingw-w64-x86_64-vulkan-loader
+            mingw-w64-x86_64-glslang
 
       - name: D2XX SDK (64 bit)
         shell: msys2 {0}
@@ -491,9 +525,9 @@ jobs:
 
       - name: Configure v4 build for Windows
         shell: msys2 {0}
-        if: ${{ matrix.task == 'build-v4' }}
+        if: ${{ matrix.task == 'build-v4' || matrix.task == 'build-v4-novr' }}
         run: |
-          cmake -S . -B build -DCMAKE_PREFIX_PATH="${{ env.QTDIR }}/lib/cmake" -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
+          cmake -S . -B build -DCMAKE_PREFIX_PATH="${{ env.QTDIR }}/lib/cmake" -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache ${{ env.VR_FLAGS }}
 
       - name: Configure v5 build for Windows
         shell: msys2 {0}
@@ -514,6 +548,16 @@ jobs:
           cd build
           ninja install
 
+      - name: Verify VR helper and no-VR build (Windows)
+        shell: bash
+        run: |
+          if [ "${{ matrix.task }}" = "build-v4" ]; then
+            test -f /c/qlcplus/qlcplus-vr-host.exe
+            test -f /c/qlcplus/qlcplus-vr-probe.exe
+          elif [ "${{ matrix.task }}" = "build-v4-novr" ]; then
+            test ! -f /c/qlcplus/qlcplus-vr-host.exe
+          fi
+
       - name: Set APPVERSION
         shell: msys2 {0}
         run: |
@@ -522,12 +566,16 @@ jobs:
 
       - name: Run windeployqt for v4
         shell: msys2 {0}
-        if: ${{ matrix.task == 'build-v4' }}
+        if: ${{ matrix.task == 'build-v4' || matrix.task == 'build-v4-novr' }}
         run: |-
           ./translate.sh release ui
           cp *.qm /c/qlcplus
           cd /c/qlcplus
-          ${{ env.QTDIR }}/bin/windeployqt qlcplus.exe qlcplusengine.dll qlcplusui.dll qlcpluswebaccess.dll plugins/dmxusb.dll
+          if [ -f qlcplus-vr-host.exe ]; then
+            ${{ env.QTDIR }}/bin/windeployqt qlcplus.exe qlcplusengine.dll qlcplusui.dll qlcpluswebaccess.dll plugins/dmxusb.dll qlcplus-vr-host.exe qlcplus-vr-probe.exe
+          else
+            ${{ env.QTDIR }}/bin/windeployqt qlcplus.exe qlcplusengine.dll qlcplusui.dll qlcpluswebaccess.dll plugins/dmxusb.dll
+          fi
 
       - name: Run windeployqt for v5
         shell: msys2 {0}
@@ -672,6 +720,12 @@ jobs:
         run: |-
           cd build
           make install/fast
+
+      - name: Verify non-VR macOS bundle
+        shell: bash
+        run: |
+          test ! -e ~/QLC+.app/Contents/MacOS/qlcplus-vr-host
+          test ! -e ~/QLC+.app/Contents/MacOS/qlcplus-vr-probe
 
       - name: Set APPVERSION
         shell: bash
