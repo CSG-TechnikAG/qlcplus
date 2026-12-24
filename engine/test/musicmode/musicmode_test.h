@@ -76,6 +76,7 @@ private slots:
     void focusCurves();
     void gobosStaySharp();
     void focusTestLightsOneHead();
+    void headsTravelInTheDark();
     void sectionColours();
     void audienceBehindTheOrigin();
     void riserStrobe_data();

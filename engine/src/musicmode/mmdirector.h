@@ -403,7 +403,7 @@ private:
     double riserBeats(const MusicalState &s, int bars) const;
     /** Flash cap of the riser strobe. */
     double riserCap() const;
-    /** Strobe hits on the kicks of the riser. */
+    /** Strobe hits on the kicks and snares of a riser, if the song plays one. */
     void strobeOnKicks(const MusicalState &s);
     void planRiser(const MusicalState &s, double start, double hitBeat, double cap);
     void applyAnimations(const MusicalState &s, const Rig &rig);

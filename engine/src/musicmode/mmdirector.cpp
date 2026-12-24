@@ -2591,8 +2591,10 @@ double ShowDirector::finale(const MusicalState &s) const
     return clamp01((beats - s.beatsToNextHit) / qMax(1.0, beats - 1.0));
 }
 
-/** Lays down every flash between \a start and the drop: on the kicks of the
- *  riser, as fast as they get, and never faster than \a cap per second. */
+/** Lays down the flashes between \a start and the drop. Only a riser that is
+ *  really played gets them: kicks or snares without a hole, on every beat or
+ *  faster. Every flash sits exactly on one of these hits, and they are never
+ *  faster than \a cap per second. Without such a riser there is no strobe. */
 void ShowDirector::planRiser(const MusicalState &s, double start, double hitBeat, double cap)
 {
     m_riserFlashes.clear();
@@ -2602,131 +2604,63 @@ void ShowDirector::planRiser(const MusicalState &s, double start, double hitBeat
     const double end = hitBeat - 1.0;           // the last beat belongs to the darkness
 
     const TrackAnalysis &a = s.analysis;
-    auto inBeats = [&](const QVector<double> &times)
+    QVector<double> all;
+    for (double t : a.kicks + a.snares)
     {
-        QVector<double> beats;
-        for (double t : times)
-        {
-            const double b = s.beat + (a.grid.valid ? a.grid.beatAt(t) - a.grid.beatAt(s.positionSec)
-                                                    : (t - s.positionSec) / beatSec);
-            if (b > start - 0.1 && b < end - 0.1)
-                beats << b;
-        }
-        std::sort(beats.begin(), beats.end());
-        return beats;
-    };
-    auto near = [](const QVector<double> &beats, double b)
-    {
-        const QVector<double>::const_iterator it = std::lower_bound(beats.constBegin(), beats.constEnd(), b - 0.15);
-        return it != beats.constEnd() && *it <= b + 0.15;
-    };
-    // kicks on every beat; a break right before the drop is part of the song
-    auto steady = [&](const QVector<double> &beats)
-    {
-        int found = 0, all = 0;
-        for (double b = end - 1.0; b > start - 0.1; b -= 1.0, all++)
-        {
-            if (near(beats, b))
-                found++;
-            else if (found > 0)
-                return false;
-        }
-        return all > 0 && found >= 0.6 * all;
-    };
-    auto doubled = [&](const QVector<double> &beats)
-    {
-        int found = 0;
-        for (int k = 0; k < bpb; k++)
-            found += near(beats, end - 0.5 - k) ? 1 : 0;
-        return found >= 0.6 * bpb;
-    };
-
-    QVector<double> hits = inBeats(a.kicks);
-    if (steady(hits) == false)
-        hits = inBeats(a.kicks + a.snares);
-    const bool onGrid = steady(hits) == false;
-    if (onGrid)
-    {
-        // no steady kicks: the beat of the song leads
-        hits.clear();
-        for (double b = hitBeat - std::round(hitBeat - start); b < end - 0.1; b += 1.0)
+        const double b = s.beat + (a.grid.valid ? a.grid.beatAt(t) - a.grid.beatAt(s.positionSec)
+                                                : (t - s.positionSec) / beatSec);
+        if (b > start - 2.0 * bpb && b < hitBeat - 0.05)
+            all << b;
+    }
+    std::sort(all.begin(), all.end());
+    // kick and snare of one moment are one hit
+    QVector<double> hits;
+    for (double b : all)
+        if (hits.isEmpty() || b - hits.last() > 0.06)
             hits << b;
-    }
-    if (hits.isEmpty())
-        return;
-    // the kicks stay on the beat, but the rest of the drums doubles (or nothing is known)
-    if (doubled(hits) == false && (onGrid || doubled(inBeats(a.kicks + a.snares + a.hats + a.percs))))
-    {
-        for (int k = 0; k < bpb; k++)
-        {
-            const double b = end - 0.5 - k;
-            if (b > start && b < hits.last() + 0.6 && near(hits, b) == false)
-                hits << b;
-        }
-        std::sort(hits.begin(), hits.end());
-    }
 
-    // where the kicks get faster than the beat, up to the end
-    int first = hits.size() - 1;
-    while (first > 0 && hits.at(first) - hits.at(first - 1) < 0.8)
-        first--;
+    // the last run that leads into the drop. A clap on every other beat is no
+    // riser, and a single hit after the run does not hide it
+    QVector<double> run;
+    for (int to = hits.size() - 1; to >= 0 && run.isEmpty(); )
+    {
+        if (hits.at(to) < hitBeat - 1.5 * bpb)
+            return;     // the drums have stopped long before the drop
+        int first = to;
+        while (first > 0 && hits.at(first) - hits.at(first - 1) < 1.15)
+            first--;
+        const int count = to - first + 1;
+        const double span = hits.at(to) - hits.at(first);
+        if ((span >= 2.9 && count >= 4) || (span >= 1.2 && count >= 6))
+            run = hits.mid(first, count);
+        to = first - 1;
+    }
+    if (run.isEmpty())
+        return;
+    hits = run;
+
+    // hits faster than the limit: the regular ones among them
+    double sub = 1.0;
+    for (double candidate : { 0.5, 0.25 })
+        if (candidate >= gap)
+            sub = candidate;
     const double last = hits.last();
     const double longest = venue().maxContinuousStrobe / beatSec;
-    double fast = hits.at(first);
-    if (last - fast > longest)
-        fast = hitBeat - std::floor(longest + (hitBeat - last) + 1e-6);
-
-    bool even = m_settings.riserFlashLimit || cap < 10.0;
-    if (even)
+    int k = hits.size() - 1;
+    while (k > 0 && hits.at(k) - hits.at(k - 1) < 0.8)
+        k--;
+    // a fast strobe is only allowed for a while: before that it stays on the beat
+    const double fast = qMax(hits.at(k), last - longest);
+    for (int i = 0; i < hits.size(); i++)
     {
-        // with a limit: all of it, unless the kicks already fit
-        bool fits = last - fast >= 1.0;
-        for (int i = 1; i < hits.size(); i++)
-            if (hits.at(i - 1) >= fast - 0.1 && hits.at(i) - hits.at(i - 1) < gap)
-                fits = false;
-        even = fits == false;
-        if (even)
-            fast = hitBeat - qMin(std::floor(longest + 1.0 + 1e-6), std::round(hitBeat - start));
-    }
-
-    QVector<double> plan;
-    for (double b : hits)
-    {
-        const double beat = hitBeat - std::round(hitBeat - b);
-        const bool onBeat = qAbs(b - beat) < 0.15;
-        if (b < fast - 0.1)
-        {
-            // it begins slowly: with a limit only every other beat in the first bar of four
-            const int back = int(std::round(hitBeat - b));
-            if (onBeat && (m_settings.riserFlashLimit == false || back <= 3 * bpb || back % 2 == 0))
-                plan << b;
-        }
-        else if (even == false)
-            plan << b;
-    }
-    if (even)
-    {
-        double step = 1.0;
-        for (double candidate : { 0.5, 2.0 / 3.0, 0.75 })
-            if (candidate >= gap && candidate < step)
-                step = candidate;
-        const double most = std::floor(bpb / gap + 1e-6);
-        if (step > 0.5 && most > std::floor((bpb - gap) / step + 1e-6) + 1.0)
-            step = bpb / most;
-        // every bar starts again on its downbeat
-        for (int bar = int(std::ceil((hitBeat - fast) / bpb - 1e-6)); bar > 0; bar--)
-        {
-            const double down = hitBeat - bar * bpb;
-            // the rest of a bar that has already begun is divided without a hole
-            const double left = down + bpb - fast;
-            const double by = fast > down + 0.05 ? left / qMax(1.0, std::floor(left / gap + 1e-6)) : step;
-            for (double b = qMax(down, fast); b <= down + bpb - gap + 1e-6; b += by)
-                if (b < qMin(end - 0.1, last + 0.6))
-                    plan << b;
-        }
-    }
-    for (double b : plan)
-    {
+        const double b = hits.at(i), left = hitBeat - b;
+        if (b < start - 0.1 || b > end - 0.05)
+            continue;
+        const bool onBeat = qAbs(left - std::round(left)) < 0.12;
+        const bool alone = (i == 0 || b - hits.at(i - 1) >= gap) && (i + 1 == hits.size() || hits.at(i + 1) - b >= gap);
+        const bool regular = qAbs(left / sub - std::round(left / sub)) * sub < 0.09;
+        if (b < fast - 0.1 ? onBeat == false : (alone == false && regular == false))
+            continue;
         if (m_riserFlashes.isEmpty() || b - m_riserFlashes.last() >= gap - 1e-6)
             m_riserFlashes << b;
     }
@@ -2753,7 +2687,9 @@ void ShowDirector::strobeOnKicks(const MusicalState &s)
         planRiser(s, hitBeat - beats, hitBeat, cap);
     }
     bool now = false;
-    while (m_riserFlashes.isEmpty() == false && m_riserFlashes.first() <= s.beat)
+    // the frame that is nearest to the hit, not the first one after it
+    const double early = 0.016 / qMax(0.1, s.beatSec);
+    while (m_riserFlashes.isEmpty() == false && m_riserFlashes.first() <= s.beat + early)
         now = s.beat - m_riserFlashes.takeFirst() < 0.15;
     if (now == false || s.beatsToNextHit < 1.0)
         return;

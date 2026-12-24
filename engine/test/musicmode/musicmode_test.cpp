@@ -2223,6 +2223,11 @@ void MusicMode_Test::riserStrobe_data()
     QTest::newRow("roll, limit") << "roll" << true << true << int(VenueClub);
     QTest::newRow("no kicks, limit") << "none" << true << true << int(VenueClub);
     QTest::newRow("no kicks, no limit") << "none" << true << false << int(VenueClub);
+    QTest::newRow("claps, limit") << "claps" << true << true << int(VenueClub);
+    QTest::newRow("claps, no limit") << "claps" << true << false << int(VenueClub);
+    QTest::newRow("drums stop early") << "early" << true << false << int(VenueClub);
+    QTest::newRow("single hit after the riser") << "single" << true << false << int(VenueClub);
+    QTest::newRow("snare roll") << "snare" << true << false << int(VenueClub);
     QTest::newRow("break before the drop") << "break" << true << false << int(VenueClub);
     QTest::newRow("no limit, but not in a club") << "double" << true << false << int(VenueEvent);
     QTest::newRow("strobe switched off") << "double" << false << false << int(VenueClub);
@@ -2244,19 +2249,22 @@ void MusicMode_Test::riserStrobe()
     engine.setSettings(ds);
 
     // kicks of the riser: quarters, eighths in the last eight beats, with
-    // "roll" sixteenths in the last four
+    // "roll" sixteenths in the last four. "claps" are no riser: every other beat
     QJsonArray array;
     QVector<double> times;
-    const double stop = kicks == "break" ? kBuildEnd - 2.4 * kBeatSec : kBuildEnd - 0.01;
+    const double stop = kBuildEnd - (kicks == "break" ? 2.4 * kBeatSec : kicks == "single" ? 3.4 * kBeatSec
+                                                      : kicks == "early" ? 7.6 * kBeatSec : 0.01);
     for (double left = std::round((kBuildEnd - kIntroEnd) / kBeatSec); kicks != "none" && kBuildEnd - left * kBeatSec < stop;)
     {
         times << kBuildEnd - left * kBeatSec;
-        left -= left > 8.01 ? 1.0 : (kicks == "roll" && left < 4.01 ? 0.25 : 0.5);
+        left -= kicks == "claps" ? 2.0 : (left > 8.01 ? 1.0 : ((kicks == "roll" || kicks == "snare") && left < 4.01 ? 0.25 : 0.5));
     }
+    if (kicks == "single")
+        times << kBuildEnd - 0.5 * kBeatSec;
     for (double t : times)
         array << t;
     QJsonObject message = analysisMessage();
-    message.insert("onsets", QJsonObject{ { "kick", array } });
+    message.insert("onsets", QJsonObject{ { kicks == "snare" ? "snare" : "kick", array } });
 
     SourceRegistry reg;
     QString error;
@@ -2285,9 +2293,10 @@ void MusicMode_Test::riserStrobe()
     }
     QVERIFY(nMiddle > 0 && nBefore > 0 && animated > 0);
     QVERIFY2(dropPeak > 0.85, qPrintable(QString::number(dropPeak)));    // the drop gets its flash
-    if (strobe == false)
+    // no riser, no strobe
+    if (strobe == false || kicks == "none" || kicks == "claps" || kicks == "early")
     {
-        QVERIFY(hits.isEmpty());
+        QVERIFY2(hits.isEmpty(), qPrintable(QString::number(hits.size())));
         return;
     }
     // a light dip, not a black hole
@@ -2312,28 +2321,23 @@ void MusicMode_Test::riserStrobe()
     const QString text = QString("%1 flashes, at most %2 per second").arg(hits.size()).arg(most(0, 1e9));
     QVERIFY2(hits.size() >= 6, qPrintable(text));
     QVERIFY2(most(0, 1e9) <= (free ? 10 : 3), qPrintable(text));
-    // the last beat stays dark, and the strobe gets faster
-    const double early = (hits.at(hits.size() / 3) - hits.first()) / (hits.size() / 3);
-    const double late = (hits.last() - hits.at(hits.size() * 2 / 3)) / (hits.size() - 1 - hits.size() * 2 / 3);
-    QVERIFY2(late < early - 0.01, qPrintable(QString("%1 s, then %2 s").arg(early).arg(late)));
-    QVERIFY(hits.last() < kBuildEnd - kBeatSec);
-    if (free == false)
-    {
-        // all of the limit is used
-        QVERIFY2(late < 0.42, qPrintable(QString::number(late)));
-        return;
-    }
-    QVERIFY2(most(0, 1e9) >= (kicks == "roll" ? 7 : 4), qPrintable(text));
-    if (kicks == "none")
-        return;
-    // every flash has its kick, and in the last bars every kick has its flash
+    // every flash has its kick, whatever the limit is
     for (double hit : hits)
     {
         double nearest = 9;
         for (double t : times)
             nearest = qMin(nearest, qAbs(hit - t));
-        QVERIFY2(nearest <= frame + 0.02, qPrintable(QString("%1 s before the drop").arg(kBuildEnd - hit)));
+        QVERIFY2(nearest <= frame, qPrintable(QString("%1 s before the drop: %2 s off").arg(kBuildEnd - hit).arg(nearest)));
     }
+    // the last beat stays dark, and the strobe gets faster
+    const double early = (hits.at(hits.size() / 3) - hits.first()) / (hits.size() / 3);
+    const double late = (hits.last() - hits.at(hits.size() * 2 / 3)) / (hits.size() - 1 - hits.size() * 2 / 3);
+    QVERIFY(hits.last() < kBuildEnd - kBeatSec);
+    if (free == false)
+        return;     // three per second: a steady flash on the beat
+    QVERIFY2(late < early - 0.01, qPrintable(QString("%1 s, then %2 s").arg(early).arg(late)));
+    QVERIFY2(most(0, 1e9) >= (kicks == "roll" || kicks == "snare" ? 7 : 4), qPrintable(text));
+    // in the last bars every kick has its flash
     int expected = 0, found = 0;
     for (double t : times)
         expected += t > kBuildEnd - 3.0 && t < kBuildEnd - 1.15 * kBeatSec ? 1 : 0;
@@ -2983,7 +2987,7 @@ void MusicMode_Test::showReport()
     out << "sec,beat,section,band,energy,look,flashes,suppressed,lampAnim,pixelShow,palette,style,power,headAnim,path,zone,hook,bulb,bulbs,aim";
     for (int i = 0; i < lamps.size(); i++)
         out << ",f" << i << ",c" << i << ",w" << i;
-    out << ",leds,dj,gobo,goboUse,panel,segments,focus\n";
+    out << ",leds,dj,gobo,goboUse,panel,segments,focus,headLight,riser\n";
 
     SourceRegistry reg;
     reg.registerSource("qlc-playlist", "QLC+ Playlist", "player", 120, 0);
@@ -3035,6 +3039,9 @@ void MusicMode_Test::showReport()
         for (const RigFixture &rf : engine.rig().fixtures())
             if (rf.isMover && rf.focus.isEmpty() == false)
                 out << int(frame.value(qMakePair(rf.id, rf.focus.first()))) << ' ';
+        out << ',' << engine.renderer().headLight() << ',';
+        for (const Accent &a : p.accents)
+            out << (a.name == "RISER_KICK" ? "x" : "");
         out << "\n";
     }
     if (real)
@@ -3466,6 +3473,81 @@ void MusicMode_Test::focusTestLightsOneHead()
     engine.control("focus_test", false);
     step(engine, reg, m_doc, 30000, QString(), 0.0);
     QCOMPARE(engine.renderer().focusTestDistance(), -1.0);
+}
+
+void MusicMode_Test::headsTravelInTheDark()
+{
+    for (bool alone : { false, true })
+    {
+        m_doc->clearContents();
+        MusicModeEngine engine;
+        QList<RigFixtureConfig> configs;
+        QList<quint32> ids;
+        for (int i = 0; i < 4; i++)
+        {
+            RigFixtureConfig c;
+            c.config.fixtureId = addFixture("Varytec", "Hero Spot 90", "16 Channel", quint32(200 + i * 16))->id();
+            c.config.allChannels = true;
+            configs << c;
+            ids << c.config.fixtureId;
+        }
+        if (alone == false)
+            configs << eightLamps(this, &MusicMode_Test::addFixture);
+        engine.setFixtures(configs);
+        engine.setLayout(headLayout(ids, true), smallStage());
+        SourceRegistry reg;
+        step(engine, reg, m_doc, 0, QString(), 0.0);
+
+        Renderer renderer;
+        MusicalState s;
+        ShowPlan plan;
+        plan.look = LookGroove;
+        plan.energyBand = 4;
+        plan.beatCoupled = true;
+        plan.headSpeed = 133.0;
+        plan.roles[RoleAir].intensity = plan.roles[RoleWash].intensity = 1.0;
+        plan.roles[RoleBack].intensity = plan.roles[RoleBlinder].intensity = 1.0;
+        s.section = SecGroove;
+        s.hasClock = s.playing = true;
+        s.beatSec = 0.5;
+        double litTurn = 0.0, darkest = 1.0, back = -1.0, darkSec = 0.0;
+        QVector<QPair<double, double> > last(4, qMakePair(-1.0, -1.0));
+        const double change = 508.0;
+        for (int i = 0; i < 400; i++)
+        {
+            s.nowMs = 1000 + i * 25;
+            s.beat = 500.0 + i * 0.05;
+            const bool second = s.beat >= change - 1e-6;
+            plan.move.preset = second ? PosCrowdLeft : PosSky;
+            renderer.render(plan, s, engine.rig());
+            const double light = renderer.headLight();
+            darkest = qMin(darkest, light);
+            darkSec += light < 0.5 ? 0.025 : 0.0;
+            if (second == false)
+                QCOMPARE(light, 1.0);
+            if (second && darkest <= 0.0 && light > 0.0 && back < 0.0)
+                back = s.beat;
+            for (const FixtureOutput &fo : renderer.outputs())
+            {
+                const int k = ids.indexOf(fo.fixtureId);
+                if (k < 0)
+                    continue;
+                if (last.at(k).first >= 0.0 && second && fo.intensity > 0.3)
+                    litTurn = qMax(litTurn, qMax(qAbs(fo.pan - last.at(k).first), qAbs(fo.tilt - last.at(k).second)));
+                last[k] = qMakePair(fo.pan, fo.tilt);
+            }
+        }
+        if (alone)
+        {
+            QCOMPARE(darkest, 1.0);     // nobody else gives light
+            continue;
+        }
+        QCOMPARE(darkest, 0.0);
+        QVERIFY2(litTurn < 0.8, qPrintable(QString("%1 steps per frame while lit").arg(litTurn)));
+        QVERIFY2(darkSec > 0.2 && darkSec < 2.2, qPrintable(QString::number(darkSec)));
+        QVERIFY2(qAbs(back - std::round(back)) < 0.11, qPrintable(QString("back at beat %1").arg(back)));
+        QCOMPARE(renderer.headLight(), 1.0);
+    }
 }
 
 void MusicMode_Test::libraryMatching()
