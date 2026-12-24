@@ -2047,6 +2047,42 @@ void Preview3D_Test::vrUiEventsSyncSettingsAndDesignLivePreview()
 #endif
 }
 
+void Preview3D_Test::vrModeEventSwitchesDocMode()
+{
+#if defined(QLC_VR_FAKE_HOST)
+    if (!preview3d::vr::VrSupervisor::buildSupportsVr())
+        QSKIP("VR build gate is off on this target");
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    qputenv("QLC_VR_FAKE_MODE", "ui-mode");
+    qputenv("QLC_VR_FAKE_REPORT", dir.filePath("mode.json").toUtf8());
+    QSettings settings;
+    settings.remove("preview3d/vr");
+    settings.sync();
+    {
+        Doc doc(NULL);
+        QCOMPARE(doc.mode(), Doc::Design);
+        Preview3D page(NULL, &doc);
+        preview3d::vr::VrSettings enabled;
+        enabled.enabled = true;
+        page.applyVrSettings(enabled);
+        page.vrSupervisor()->setHostExecutable(QString::fromUtf8(QLC_VR_FAKE_HOST));
+        page.vrSupervisor()->setStartupTimeout(4000);
+        QMetaObject::invokeMethod(page.vrAction(), "trigger", Qt::DirectConnection);
+        QTRY_COMPARE_WITH_TIMEOUT(page.vrSupervisor()->state(),
+                                  preview3d::vr::VrState::Running, 5000);
+        QTRY_COMPARE_WITH_TIMEOUT(doc.mode(), Doc::Operate, 3000);
+        page.vrSupervisor()->stopAndWait(1500);
+    }
+    qunsetenv("QLC_VR_FAKE_MODE");
+    qunsetenv("QLC_VR_FAKE_REPORT");
+    settings.remove("preview3d/vr");
+    settings.sync();
+#else
+    QSKIP("fake host path is not available in this build");
+#endif
+}
+
 void Preview3D_Test::vrEditRequestAppliesOnceAndSchedulesSnapshot()
 {
 #if defined(QLC_VR_FAKE_HOST)

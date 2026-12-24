@@ -351,8 +351,8 @@ void HostRenderThread::runOpenXr()
         return true;
     });
     QImage wristImage, radialImage, propertyImage;
-    VrPanelTransform wristTransform, radialTransform, propertyTransform, bottomBarTransform;
-    QImage bottomBarImage;
+    VrPanelTransform wristTransform, radialTransform, propertyTransform, bottomBarTransform, modeSwitchTransform;
+    QImage bottomBarImage, modeSwitchImage;
     bool radialVisible = false;
     bool settingsVisible = false;
     bool panelsDirty = true;
@@ -751,15 +751,18 @@ void HostRenderThread::runOpenXr()
                 return t;
             };
             wristTransform = panelTransformFor(hostUi.wristPanel(), panelDist,
-                                               0.52, -0.40, 0.15, 0.82);
+                                               0.52, -0.40, 0.22, 0.82);
             propertyTransform = panelTransformFor(hostUi.propertyPanel(), panelDist,
-                                                  0.52, 0.40, 0.12, 0.82);
+                                                  0.52, 0.40, 0.16, 0.82);
             radialTransform = panelTransformFor(hostUi.radialPanel(),
                                                 qMax(0.45, panelDist - 0.04),
-                                                0.52, 0.0, 0.18, 0.86);
+                                                0.52, 0.0, 0.26, 0.86);
             bottomBarTransform = panelTransformFor(hostUi.bottomBar(),
                                                     qMax(0.75, panelDist * 0.8),
-                                                    0.95, 0.0, -0.46, 0.86);
+                                                    0.78, 0.0, -0.34, 0.86);
+            modeSwitchTransform = panelTransformFor(hostUi.modeSwitchPanel(),
+                                                     qMax(0.75, panelDist * 0.85),
+                                                     0.46, 0.52, 0.50, 0.82);
 
             // Raw controller UI interaction and aim rays.
             bool triggerPressed[2] = { false, false };
@@ -776,6 +779,7 @@ void HostRenderThread::runOpenXr()
             struct VisiblePanel { int index; VrPanel *panel; const VrPanelTransform *transform; };
             QList<VisiblePanel> visiblePanels;
             visiblePanels << VisiblePanel{ 3, &hostUi.bottomBar(), &bottomBarTransform };
+            visiblePanels << VisiblePanel{ 4, &hostUi.modeSwitchPanel(), &modeSwitchTransform };
             if (settingsVisible)
                 visiblePanels << VisiblePanel{ 0, &hostUi.wristPanel(), &wristTransform };
             if (interaction.preview().selected.isValid())
@@ -880,6 +884,10 @@ void HostRenderThread::runOpenXr()
                 case VrUiCommandType::SettingsToggled:
                     settingsVisible = !settingsVisible;
                     panelsDirty = true;
+                    break;
+                case VrUiCommandType::ModeSelected:
+                    emit uiEvent(QStringLiteral("mode"),
+                                 QVariantMap{{"operate", cmd.boolValue}});
                     break;
                 case VrUiCommandType::ToolSelected:
                 {
@@ -1118,6 +1126,7 @@ void HostRenderThread::runOpenXr()
                         if (activePanel[hand] == 1) pt = &radialTransform;
                         else if (activePanel[hand] == 2) pt = &propertyTransform;
                         else if (activePanel[hand] == 3) pt = &bottomBarTransform;
+                        else if (activePanel[hand] == 4) pt = &modeSwitchTransform;
                         if (intersectVrPanel(*pt, cf.aimOrigin, cf.aimDirection, u, v, dist))
                             panel->pointerMove(u, v);
                         if (triggerReleased[hand] || xi.controllers[hand].trigger <= 0.5f)
@@ -1254,6 +1263,7 @@ void HostRenderThread::runOpenXr()
                 radialImage = hostUi.radialPanel().render(0.75);
                 propertyImage = hostUi.propertyPanel().render(0.75);
                 bottomBarImage = hostUi.bottomBar().render(0.75);
+                modeSwitchImage = hostUi.modeSwitchPanel().render(0.75);
                 panelsRenderDirty = false;
             }
             const VrInteractionPreview preview = interaction.preview();
@@ -1324,6 +1334,7 @@ void HostRenderThread::runOpenXr()
                         overlay.panels << op;
                     };
                     addPanel(bottomBarImage, bottomBarTransform);
+                    addPanel(modeSwitchImage, modeSwitchTransform);
                     if (settingsVisible)
                         addPanel(wristImage, wristTransform);
                     if (preview.selected.isValid())

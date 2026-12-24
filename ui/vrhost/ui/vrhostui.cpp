@@ -40,18 +40,23 @@ VrHostUi::VrHostUi()
     , m_radial(VrPanel::tr("Tools"), 560)
     , m_property(VrPanel::tr("Properties"), 600)
     , m_bottomBar(QString(), 100)
+    , m_modeSwitch(QString(), 310)
 {
     m_bottomBar.setHorizontal(true);
+    m_bottomBar.setHorizontalLayout(132, 124, 14, 8);
+    m_modeSwitch.setHorizontal(true);
+    m_modeSwitch.setPillBackground(true);
+    m_modeSwitch.setHorizontalLayout(150, 54, 4, 2);
 }
 
 QList<VrPanel *> VrHostUi::panels()
 {
-    return QList<VrPanel *>{ &m_wrist, &m_radial, &m_property, &m_bottomBar };
+    return QList<VrPanel *>{ &m_wrist, &m_radial, &m_property, &m_bottomBar, &m_modeSwitch };
 }
 
 QList<const VrPanel *> VrHostUi::panels() const
 {
-    return QList<const VrPanel *>{ &m_wrist, &m_radial, &m_property, &m_bottomBar };
+    return QList<const VrPanel *>{ &m_wrist, &m_radial, &m_property, &m_bottomBar, &m_modeSwitch };
 }
 
 TrussPiece VrHostUi::currentTrussPrototype() const
@@ -293,6 +298,12 @@ void VrHostUi::update(const VrSettings &settings, bool operateMode, bool livePre
     m_bottomBar.addIconButton("toggle_settings", VrPanel::tr("Settings"), VrIconType::Cog,
                               true, settingsOpen);
 
+    m_modeSwitch.clear();
+    m_modeSwitch.addModeButton("mode_design", VrPanel::tr("Design"),
+                               VrIconType::Design, !operateMode);
+    m_modeSwitch.addModeButton("mode_operate", VrPanel::tr("Operate"),
+                               VrIconType::Operate, operateMode);
+
     VrInteractionPreview preview;
     preview.selected = selection;
     preview.operateMode = operateMode;
@@ -347,6 +358,11 @@ bool VrHostUi::processEvent(const VrUiEvent &event, VrUiCommand &command) const
     }
     else if (event.widgetId == "toggle_settings")
         command.type = VrUiCommandType::SettingsToggled;
+    else if (event.widgetId == "mode_design" || event.widgetId == "mode_operate")
+    {
+        command.type = VrUiCommandType::ModeSelected;
+        command.boolValue = (event.widgetId == "mode_operate");
+    }
     else if (event.widgetId == "truss_type")
     {
         command.type = VrUiCommandType::TrussParamsChanged;

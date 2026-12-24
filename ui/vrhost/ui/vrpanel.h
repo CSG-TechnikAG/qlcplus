@@ -32,7 +32,8 @@ enum class VrWidgetType
     Stepper,
     List,
     ColorSwatch,
-    IconButton
+    IconButton,
+    ModeButton
 };
 
 enum class VrIconType
@@ -43,7 +44,9 @@ enum class VrIconType
     Link,
     Fixture,
     Align,
-    Cog
+    Cog,
+    Design,
+    Operate
 };
 
 struct VrWidget
@@ -111,8 +114,12 @@ public:
     int addIconButton(const QString &id, const QString &label, VrIconType icon,
                       bool enabled = true, bool active = false,
                       const QString &disabledReason = QString());
+    int addModeButton(const QString &id, const QString &label, VrIconType icon,
+                      bool active);
 
     void setHorizontal(bool horizontal);
+    void setHorizontalLayout(int cellWidth, int cellHeight, int pad, int gap);
+    void setPillBackground(bool pill) { m_pillBackground = pill; }
     bool isHorizontal() const { return m_horizontal; }
     void clear();
     void setEnabled(const QString &id, bool enabled, const QString &reason = QString());
@@ -152,6 +159,11 @@ private:
     bool m_pressOriginalBool = false;
     int m_pressOriginalSelected = 0;
     bool m_horizontal = false;
+    bool m_pillBackground = false;
+    int m_cellWidth = 132;
+    int m_cellHeight = 124;
+    int m_horizontalPad = 14;
+    int m_horizontalGap = 8;
 };
 
 } // namespace vr

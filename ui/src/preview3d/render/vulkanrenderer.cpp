@@ -1871,10 +1871,15 @@ void Preview3DVulkanRenderer::Impl::buildFixtureGeometry(
         const bool live = fi.live;
         const double inten = live ? fi.liveIntensity : 1.0;
         const QColor baseColor = fixtureColor(fi);
-        const float lensAlpha = (inten > 0.02 || !live) ? 0.2f : 1.0f;
-        const QVector4D lens = inten > 0.02 || !live
-                ? srgbToLinear(baseColor, lensAlpha)
-                : srgbToLinear(QColor(12, 12, 14));
+        // Emissive lenses only when actually emitting: live output in operate
+        // or Design live preview, or the explicit static beam preview.
+        const bool lensLit = live
+                ? (fi.model == FixtureModel::Smoke
+                   ? fi.lightIntensity > 0.02 : inten > 0.02)
+                : frame.beamPreview;
+        const QVector4D lens = lensLit
+                ? srgbToLinear(baseColor, 0.2f)
+                : srgbToLinear(QColor(10, 10, 12));
         const double yHalf = size.y() * 0.5;
 
         switch (fi.model)
@@ -1918,7 +1923,8 @@ void Preview3DVulkanRenderer::Impl::buildFixtureGeometry(
                         if (idx < fi.liveHeadIntensity.size())
                             headInten = fi.liveHeadIntensity.at(idx);
                     }
-                    const QVector4D lc = headInten > 0.02 || !live
+                    const bool headLit = live ? (headInten > 0.02) : frame.beamPreview;
+                    const QVector4D lc = headLit
                             ? srgbToLinear(pc, 0.2f) : srgbToLinear(QColor(10, 10, 12));
                     appendBox(out, pos + rot.rotatedVector(local), rot,
                               QVector3D(qMax(0.012f, float(qMin(dx, dz) * 0.7)),
@@ -1985,7 +1991,8 @@ void Preview3DVulkanRenderer::Impl::buildFixtureGeometry(
             if (fi.hasLight)
             {
                 const double li = live ? fi.lightIntensity : 1.0;
-                const QVector4D lc = li > 0.02
+                const bool lightLit = live ? (li > 0.02) : frame.beamPreview;
+                const QVector4D lc = lightLit
                         ? srgbToLinear(live ? fi.lightColor : fi.color, 0.2f)
                         : srgbToLinear(QColor(10, 10, 12));
                 appendCylinder(out, pos + rot.rotatedVector(

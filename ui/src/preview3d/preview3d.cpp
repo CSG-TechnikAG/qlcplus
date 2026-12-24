@@ -44,6 +44,7 @@
 #include <QMessageBox>
 #include "stagegeometry.h"
 #include "doc.h"
+#include "mastertimer.h"
 #include "app.h"
 #include "preview3denvironmentdialog.h"
 #include "environment/environmentimportjob.h"
@@ -245,6 +246,8 @@ Preview3D::Preview3D(QWidget *parent, Doc *doc)
             this, &Preview3D::updateVrUi);
     connect(m_vrSupervisor, &preview3d::vr::VrSupervisor::hostStateChanged, this,
             [this](const QString &) { updateRenderStatus(); });
+    connect(m_vrSupervisor, &preview3d::vr::VrSupervisor::hostReady, this,
+            [this]() { slotVrLiveChanged(); });
     connect(m_vrSupervisor, &preview3d::vr::VrSupervisor::uiEventReceived, this,
             [this](const preview3d::vr::UiEventMessage &event) {
         if (event.name == QStringLiteral("livePreview"))
@@ -263,6 +266,18 @@ Preview3D::Preview3D(QWidget *parent, Doc *doc)
             preview3d::vr::VrSettings updated = m_vrSettings;
             updated.passthroughBlend = qBound(0.0, event.data.value("value").toDouble(), 1.0);
             applyVrSettings(updated);
+        }
+        else if (event.name == QStringLiteral("mode"))
+        {
+            const bool operate = event.data.value("operate").toBool();
+            if (m_doc != NULL && !m_doc->isKiosk() &&
+                ((m_doc->mode() == Doc::Operate) != operate))
+            {
+                if (!operate && m_doc->masterTimer() != NULL &&
+                    m_doc->masterTimer()->runningFunctions() > 0)
+                    m_doc->masterTimer()->stopAllFunctions();
+                m_doc->setMode(operate ? Doc::Operate : Doc::Design);
+            }
         }
         else if (event.name == QStringLiteral("settings"))
         {
@@ -1441,8 +1456,6 @@ void Preview3D::slotVrLiveChanged()
         state != preview3d::vr::VrState::Running)
         return;
     const preview3d::SceneLiveState live = m_fixtureScene->liveState();
-    if (live.source == preview3d::LiveSource::None && live.fixtures.isEmpty())
-        return;
     const QByteArray bytes = preview3d::SceneSnapshotCodec::encodeLiveState(live);
     m_vrSupervisor->sendLiveState(live.sequence, int(live.source), bytes);
 }

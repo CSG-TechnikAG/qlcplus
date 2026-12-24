@@ -59,9 +59,9 @@ void VrPanel::clear()
     m_pressed = -1;
     if (m_horizontal)
     {
-        m_width = 2 * 14;
-        m_height = 2 * 14;
-        m_cursorY = 14;
+        m_width = 2 * m_horizontalPad;
+        m_height = 2 * m_horizontalPad;
+        m_cursorY = m_horizontalPad;
         return;
     }
     m_cursorY = m_title.isEmpty() ? kMargin : 62;
@@ -72,6 +72,16 @@ void VrPanel::setHorizontal(bool horizontal)
 {
     m_horizontal = horizontal;
     clear();
+}
+
+void VrPanel::setHorizontalLayout(int cellWidth, int cellHeight, int pad, int gap)
+{
+    m_cellWidth = qMax(32, cellWidth);
+    m_cellHeight = qMax(24, cellHeight);
+    m_horizontalPad = qMax(0, pad);
+    m_horizontalGap = qMax(0, gap);
+    if (m_horizontal)
+        clear();
 }
 
 int VrPanel::addIconButton(const QString &id, const QString &label, VrIconType icon,
@@ -93,13 +103,35 @@ int VrPanel::addIconButton(const QString &id, const QString &label, VrIconType i
         m_height = m_cursorY + kMargin;
         return m_widgets.size() - 1;
     }
-    const int pad = 14, cellW = 132, cellH = 124, gap = 8;
     const int idx = m_widgets.size();
-    w.rect = QRectF(pad + idx * (cellW + gap), pad, cellW, cellH);
+    w.rect = QRectF(m_horizontalPad + idx * (m_cellWidth + m_horizontalGap),
+                    m_horizontalPad, m_cellWidth, m_cellHeight);
     m_widgets << w;
-    m_width = pad * 2 + m_widgets.size() * cellW +
-            qMax(0, m_widgets.size() - 1) * gap;
-    m_height = pad * 2 + cellH;
+    m_width = m_horizontalPad * 2 + m_widgets.size() * m_cellWidth +
+            qMax(0, m_widgets.size() - 1) * m_horizontalGap;
+    m_height = m_horizontalPad * 2 + m_cellHeight;
+    return idx;
+}
+
+int VrPanel::addModeButton(const QString &id, const QString &label, VrIconType icon,
+                           bool active)
+{
+    VrWidget w;
+    w.type = VrWidgetType::ModeButton;
+    w.id = id;
+    w.label = label;
+    w.icon = icon;
+    w.enabled = true;
+    w.boolValue = active;
+    if (!m_horizontal)
+        return addIconButton(id, label, icon, true, active);
+    const int idx = m_widgets.size();
+    w.rect = QRectF(m_horizontalPad + idx * (m_cellWidth + m_horizontalGap),
+                    m_horizontalPad, m_cellWidth, m_cellHeight);
+    m_widgets << w;
+    m_width = m_horizontalPad * 2 + m_widgets.size() * m_cellWidth +
+            qMax(0, m_widgets.size() - 1) * m_horizontalGap;
+    m_height = m_horizontalPad * 2 + m_cellHeight;
     return idx;
 }
 
@@ -423,6 +455,7 @@ bool VrPanel::pointerRelease(double u, double v, VrUiEvent &event)
     {
     case VrWidgetType::Button:
     case VrWidgetType::IconButton:
+    case VrWidgetType::ModeButton:
         if (inside)
         {
             event.changed = true;
@@ -487,6 +520,7 @@ bool VrPanel::activate(const QString &id, VrUiEvent &event, double delta)
     {
     case VrWidgetType::Button:
     case VrWidgetType::IconButton:
+    case VrWidgetType::ModeButton:
         event.changed = true;
         event.boolValue = true;
         break;
@@ -552,16 +586,19 @@ QString vrIconName(VrIconType icon)
     case VrIconType::Fixture: return QStringLiteral("fixtures");
     case VrIconType::Align:   return QStringLiteral("vr-align");
     case VrIconType::Cog:     return QStringLiteral("settings-2");
+    case VrIconType::Design:  return QStringLiteral("pencil-ruler");
+    case VrIconType::Operate: return QStringLiteral("play");
     default: return QString();
     }
 }
 
-QPixmap renderVrIcon(VrIconType icon, bool enabled, bool active)
+QPixmap renderVrIcon(VrIconType icon, bool enabled, bool active, bool darkActive = false)
 {
     const QString name = vrIconName(icon);
     if (name.isEmpty())
         return QPixmap();
-    const QString key = QStringLiteral("%1:%2:%3").arg(name).arg(enabled ? 1 : 0).arg(active ? 1 : 0);
+    const QString key = QStringLiteral("%1:%2:%3:%4")
+            .arg(name).arg(enabled ? 1 : 0).arg(active ? 1 : 0).arg(darkActive ? 1 : 0);
     static QHash<QString, QPixmap> cache;
     if (cache.contains(key))
         return cache.value(key);
@@ -575,7 +612,9 @@ QPixmap renderVrIcon(VrIconType icon, bool enabled, bool active)
     file.close();
 
     const QColor primary = !enabled ? QColor(104, 112, 122)
-                                    : (active ? QColor(245, 250, 255) : QColor(202, 224, 246));
+                                    : (active ? (darkActive ? QColor(10, 10, 12)
+                                                            : QColor(245, 250, 255))
+                                              : QColor(202, 224, 246));
     const QColor secondary = !enabled ? QColor(92, 100, 110)
                                       : (active ? QColor(214, 238, 255) : QColor(146, 176, 202));
     const QColor accent = !enabled ? QColor(88, 96, 106)
@@ -620,7 +659,8 @@ QImage VrPanel::render(double scale) const
     p.scale(scale, scale);
 
     QPainterPath bg;
-    bg.addRoundedRect(QRectF(1, 1, m_width - 2, m_height - 2), 18, 18);
+    const double bgRadius = m_pillBackground ? (m_height - 2) * 0.5 : 18.0;
+    bg.addRoundedRect(QRectF(1, 1, m_width - 2, m_height - 2), bgRadius, bgRadius);
     p.fillPath(bg, QColor(18, 24, 34, 232));
     p.setPen(QPen(QColor(88, 120, 156, 230), 2));
     p.drawPath(bg);
@@ -760,6 +800,47 @@ QImage VrPanel::render(double scale) const
             p.setPen(QPen(QColor(210, 220, 230), 1.5));
             p.setBrush(QColor::fromRgba(quint32(w.value)));
             p.drawRoundedRect(QRectF(r.right() - 64, r.top() + 8, 64, r.height() - 16), 8, 8);
+            break;
+        }
+        case VrWidgetType::ModeButton:
+        {
+            const QColor pillColor = (w.icon == VrIconType::Design)
+                    ? QColor(45, 140, 255) : QColor(61, 214, 140);
+            if (w.boolValue)
+            {
+                p.setPen(Qt::NoPen);
+                p.setBrush(pillColor);
+                p.drawRoundedRect(r.adjusted(1, 1, -1, -1),
+                                  (r.height() - 2) * 0.5, (r.height() - 2) * 0.5);
+            }
+            else if (w.hovered)
+            {
+                p.setPen(Qt::NoPen);
+                p.setBrush(QColor(255, 255, 255, 26));
+                p.drawRoundedRect(r.adjusted(1, 1, -1, -1),
+                                  (r.height() - 2) * 0.5, (r.height() - 2) * 0.5);
+            }
+            const bool darkActive = w.boolValue && w.icon == VrIconType::Operate;
+            const QPixmap iconPixmap = renderVrIcon(w.icon, true, w.boolValue, darkActive);
+            QFont modeFont;
+            modeFont.setPixelSize(21);
+            modeFont.setWeight(QFont::Medium);
+            p.setFont(modeFont);
+            const QFontMetrics fm(modeFont);
+            const int textWidth = fm.horizontalAdvance(w.label);
+            const int iconWidth = iconPixmap.isNull() ? 0 : 34;
+            const int gap = iconPixmap.isNull() ? 0 : 8;
+            const int total = textWidth + iconWidth + gap;
+            const int startX = int(r.center().x() - total * 0.5);
+            const QColor textColor = w.boolValue
+                    ? (darkActive ? QColor(10, 10, 12) : QColor(255, 255, 255))
+                    : QColor(190, 202, 216);
+            if (!iconPixmap.isNull())
+                p.drawPixmap(QRect(startX, int(r.center().y() - 17), 34, 34), iconPixmap);
+            p.setPen(textColor);
+            p.drawText(QRect(startX + iconWidth + gap, r.top(),
+                             textWidth + 4, r.height()),
+                       Qt::AlignVCenter | Qt::AlignLeft, w.label);
             break;
         }
         case VrWidgetType::IconButton:

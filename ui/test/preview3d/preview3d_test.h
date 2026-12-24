@@ -44,6 +44,7 @@ private slots:
     void vulkanPassthroughAlphaAndEnvironmentFade();
     void vrSettingsDialogAndDisabledDefault();
     void vrUiEventsSyncSettingsAndDesignLivePreview();
+    void vrModeEventSwitchesDocMode();
     void vrEditRequestAppliesOnceAndSchedulesSnapshot();
 };
 

@@ -182,6 +182,15 @@ int main(int argc, char **argv)
                 heartbeat.start();
             if (mode == "crash-after-ready")
                 QTimer::singleShot(80, [&]() { finish(4); });
+            if (mode == "ui-mode")
+            {
+                QTimer::singleShot(40, [&]() {
+                    UiEventMessage modeEvent;
+                    modeEvent.name = "mode";
+                    modeEvent.data = QVariantMap{{"operate", true}};
+                    ipc.send(MessageType::UiEvent, encodeUiEvent(modeEvent));
+                });
+            }
             if (mode == "ui-events")
             {
                 QTimer::singleShot(40, [&]() {

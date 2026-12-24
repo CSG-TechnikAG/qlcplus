@@ -56,6 +56,8 @@ if(QLC_BUILD_VR)
             ui/icons/lucide/crosshair.svg
             ui/icons/lucide/frame.svg
             ui/icons/lucide/settings-2.svg
+            ui/icons/lucide/pencil-ruler.svg
+            ui/icons/lucide/play.svg
             ui/icons/custom/fixtures.svg
             ui/icons/custom/vr-link.svg
             ui/icons/custom/vr-align.svg)

@@ -62,7 +62,8 @@ enum class VrUiCommandType
     EnvironmentYawChanged,
     EnvironmentRecenter,
     EnvironmentAlignTool,
-    SettingsToggled
+    SettingsToggled,
+    ModeSelected
 };
 
 struct VrUiCommand
@@ -84,10 +85,12 @@ public:
     VrPanel &radialPanel() { return m_radial; }
     VrPanel &propertyPanel() { return m_property; }
     VrPanel &bottomBar() { return m_bottomBar; }
+    VrPanel &modeSwitchPanel() { return m_modeSwitch; }
     const VrPanel &wristPanel() const { return m_wrist; }
     const VrPanel &radialPanel() const { return m_radial; }
     const VrPanel &propertyPanel() const { return m_property; }
     const VrPanel &bottomBar() const { return m_bottomBar; }
+    const VrPanel &modeSwitchPanel() const { return m_modeSwitch; }
     QList<VrPanel *> panels();
     QList<const VrPanel *> panels() const;
 
@@ -114,6 +117,7 @@ private:
     VrPanel m_radial;
     VrPanel m_property;
     VrPanel m_bottomBar;
+    VrPanel m_modeSwitch;
     VrSettings m_settings;
     VrSelection m_selection;
     Preview3DScene m_scene;
