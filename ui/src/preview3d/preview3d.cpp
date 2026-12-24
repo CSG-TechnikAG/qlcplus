@@ -245,6 +245,43 @@ Preview3D::Preview3D(QWidget *parent, Doc *doc)
             this, &Preview3D::updateVrUi);
     connect(m_vrSupervisor, &preview3d::vr::VrSupervisor::hostStateChanged, this,
             [this](const QString &) { updateRenderStatus(); });
+    connect(m_vrSupervisor, &preview3d::vr::VrSupervisor::uiEventReceived, this,
+            [this](const preview3d::vr::UiEventMessage &event) {
+        if (event.name == QStringLiteral("livePreview"))
+        {
+            setLivePreviewEnabled(event.data.value("enabled").toBool());
+        }
+        else if (event.name == QStringLiteral("ambient"))
+        {
+            const bool ok = event.data.contains("value");
+            const double value = qBound(0.0, event.data.value("value").toDouble(), 1.0);
+            if (ok && m_editCommands != NULL)
+                m_editCommands->setAmbientLevel(value);
+        }
+        else if (event.name == QStringLiteral("passthrough"))
+        {
+            preview3d::vr::VrSettings updated = m_vrSettings;
+            updated.passthroughBlend = qBound(0.0, event.data.value("value").toDouble(), 1.0);
+            applyVrSettings(updated);
+        }
+        else if (event.name == QStringLiteral("settings"))
+        {
+            preview3d::vr::VrSettings updated = m_vrSettings;
+            if (event.data.contains("leftHanded"))
+                updated.leftHanded = event.data.value("leftHanded").toBool();
+            if (event.data.contains("comfortVignette"))
+                updated.comfortVignette = event.data.value("comfortVignette").toBool();
+            if (event.data.contains("seatedMode"))
+                updated.seatedMode = event.data.value("seatedMode").toBool();
+            if (event.data.contains("haptics"))
+                updated.haptics = event.data.value("haptics").toBool();
+            if (event.data.contains("gridSnap"))
+                updated.gridSnap = event.data.value("gridSnap").toDouble();
+            if (event.data.contains("angleSnap"))
+                updated.angleSnap = event.data.value("angleSnap").toInt();
+            applyVrSettings(updated);
+        }
+    });
     connect(m_vrSupervisor, &preview3d::vr::VrSupervisor::editRequestReceived,
             this, &Preview3D::slotVrEditRequest);
     connect(m_vrSupervisor, &preview3d::vr::VrSupervisor::probeFinished, this,
@@ -1415,7 +1452,18 @@ void Preview3D::slotVrEditRequest(const preview3d::vr::EditRequestMessage &reque
     }
     preview3d::EditCommand command;
     preview3d::EditResult result;
-    if (!preview3d::commandTypeFromName(request.commandType, command.type))
+    if (request.commandType == QStringLiteral("Undo") ||
+        request.commandType == QStringLiteral("Redo"))
+    {
+        const bool ok = request.commandType == QStringLiteral("Undo")
+                ? m_editCommands->undo() : m_editCommands->redo();
+        result.accepted = ok;
+        result.code = ok ? preview3d::EditResult::Ok : preview3d::EditResult::NotFound;
+        result.reason = ok ? QString() : (request.commandType == QStringLiteral("Undo")
+                                          ? tr("nothing to undo") : tr("nothing to redo"));
+        result.revision = m_editCommands->controller()->scene().revision;
+    }
+    else if (!preview3d::commandTypeFromName(request.commandType, command.type))
     {
         result.code = preview3d::EditResult::InvalidCommand;
         result.reason = tr("Unknown VR edit command: %1").arg(request.commandType);

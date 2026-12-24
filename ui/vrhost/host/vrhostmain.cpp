@@ -212,6 +212,7 @@ void HostMain::handleWelcome(const QByteArray &payload)
     m_welcomeReceived = true;
     m_sceneRevision = welcome.revision;
     m_hostSettings = welcome.settings;
+    m_sessionMode = welcome.mode;
     m_animationEpochNs = welcome.animationEpochNs;
     if (m_cacheDir.isEmpty())
         m_cacheDir = welcome.cacheDir;
@@ -318,8 +319,30 @@ void HostMain::startRenderThread()
         if (m_ipc != nullptr)
             m_ipc->send(MessageType::UiEvent, encodeUiEvent(event));
     });
+    connect(m_renderThread, &HostRenderThread::uiEvent, this,
+            [this](const QString &name, const QVariantMap &data) {
+        UiEventMessage event;
+        event.name = name;
+        event.data = data;
+        if (m_ipc != nullptr)
+            m_ipc->send(MessageType::UiEvent, encodeUiEvent(event));
+    });
+    connect(m_renderThread, &HostRenderThread::editRequested, this,
+            [this](const EditRequestMessage &request) {
+        if (m_ipc != nullptr)
+            m_ipc->send(MessageType::EditRequest, encodeEditRequest(request));
+    });
+    connect(m_renderThread, &HostRenderThread::selectionChanged, this,
+            [this](int objectType, int id, int subPart) {
+        SelectionMessage sel;
+        sel.objectType = objectType;
+        sel.id = id;
+        sel.subPart = subPart;
+        if (m_ipc != nullptr)
+            m_ipc->send(MessageType::Selection, encodeSelection(sel));
+    });
     VrSettings settings = VrSettings::fromVariantMap(m_hostSettings);
-    m_renderThread->setSettings(settings, m_hostSettings.value("mode", 0).toInt());
+    m_renderThread->setSettings(settings, m_sessionMode);
     if (!m_sceneSnapshot.isEmpty())
         m_renderThread->setSnapshot(m_sceneSnapshot);
     m_renderThread->start();
@@ -464,8 +487,10 @@ void HostMain::handleSettings(const QByteArray &payload)
         return;
     }
     m_hostSettings = msg.values;
+    if (msg.mode >= 0)
+        m_sessionMode = msg.mode;
     if (m_renderThread != nullptr)
-        m_renderThread->setSettings(VrSettings::fromVariantMap(msg.values), msg.mode);
+        m_renderThread->setSettings(VrSettings::fromVariantMap(msg.values), m_sessionMode);
     if (msg.recenter)
     {
         UiEventMessage event;
@@ -522,6 +547,16 @@ void HostMain::slotFrameReceived(const Frame &frame)
     case MessageType::Pong:
         handlePong(frame.payload);
         break;
+    case MessageType::EditResult:
+    {
+        EditResultMessage result;
+        if (decodeEditResult(frame.payload, result, &error))
+        {
+            if (m_renderThread != nullptr)
+                m_renderThread->deliverEditResult(result);
+        }
+        break;
+    }
     case MessageType::Fatal:
     {
         FatalMessage fatal;

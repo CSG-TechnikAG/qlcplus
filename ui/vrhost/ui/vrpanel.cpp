@@ -1,0 +1,657 @@
+/*
+  Q Light Controller Plus
+  vrpanel.cpp
+*/
+
+#include <QCoreApplication>
+#include <QFontMetrics>
+#include <QPainter>
+#include <QPainterPath>
+#include <QtMath>
+
+#include "vrpanel.h"
+
+namespace preview3d
+{
+namespace vr
+{
+
+namespace
+{
+const int kMargin = 24;
+const int kSpacing = 10;
+const int kRowHeight = 56;
+const int kLabelHeight = 34;
+const int kSliderHeight = 68;
+const int kListHeight = 156;
+
+QRectF stepperMinusRect(const QRectF &r)
+{
+    return QRectF(r.right() - 132, r.top() + 8, 50, r.height() - 16);
+}
+
+QRectF stepperPlusRect(const QRectF &r)
+{
+    return QRectF(r.right() - 56, r.top() + 8, 50, r.height() - 16);
+}
+}
+
+QString VrPanel::tr(const char *text)
+{
+    return QCoreApplication::translate("VrPanel", text);
+}
+
+VrPanel::VrPanel(const QString &title, int width)
+    : m_title(title)
+    , m_width(qMax(240, width))
+{
+    m_cursorY = m_title.isEmpty() ? kMargin : 62;
+}
+
+void VrPanel::clear()
+{
+    m_widgets.clear();
+    m_hover = -1;
+    m_pressed = -1;
+    m_cursorY = m_title.isEmpty() ? kMargin : 62;
+    m_height = m_cursorY + kMargin;
+}
+
+QRectF VrPanel::layoutRect()
+{
+    return QRectF(kMargin, m_cursorY, m_width - 2 * kMargin, kRowHeight);
+}
+
+QSize VrPanel::size() const
+{
+    return QSize(m_width, m_height);
+}
+
+int VrPanel::addWidget(const VrWidget &widget)
+{
+    VrWidget w = widget;
+    w.rect = QRectF(kMargin, m_cursorY, m_width - 2 * kMargin, kRowHeight);
+    m_widgets << w;
+    m_cursorY += int(w.rect.height()) + kSpacing;
+    m_height = m_cursorY + kMargin;
+    return m_widgets.size() - 1;
+}
+
+int VrPanel::addLabel(const QString &text)
+{
+    VrWidget w;
+    w.type = VrWidgetType::Label;
+    w.label = text;
+    int index = addWidget(w);
+    m_widgets[index].rect.setHeight(kLabelHeight);
+    m_cursorY += kLabelHeight - kRowHeight;
+    m_height = m_cursorY + kMargin;
+    return index;
+}
+
+int VrPanel::addButton(const QString &id, const QString &label, bool enabled,
+                       const QString &disabledReason)
+{
+    VrWidget w;
+    w.type = VrWidgetType::Button;
+    w.id = id;
+    w.label = label;
+    w.enabled = enabled;
+    w.disabledReason = disabledReason;
+    return addWidget(w);
+}
+
+int VrPanel::addToggle(const QString &id, const QString &label, bool value,
+                       bool enabled, const QString &disabledReason)
+{
+    VrWidget w;
+    w.type = VrWidgetType::Toggle;
+    w.id = id;
+    w.label = label;
+    w.boolValue = value;
+    w.enabled = enabled;
+    w.disabledReason = disabledReason;
+    return addWidget(w);
+}
+
+int VrPanel::addSlider(const QString &id, const QString &label, double value,
+                       double minimum, double maximum, double step,
+                       bool enabled, const QString &disabledReason)
+{
+    VrWidget w;
+    w.type = VrWidgetType::Slider;
+    w.id = id;
+    w.label = label;
+    w.value = value;
+    w.minimum = minimum;
+    w.maximum = maximum;
+    w.step = step;
+    w.enabled = enabled;
+    w.disabledReason = disabledReason;
+    int index = addWidget(w);
+    m_widgets[index].rect.setHeight(kSliderHeight);
+    m_cursorY += kSliderHeight - kRowHeight;
+    m_height = m_cursorY + kMargin;
+    return index;
+}
+
+int VrPanel::addStepper(const QString &id, const QString &label, double value,
+                        double minimum, double maximum, double step,
+                        bool enabled, const QString &disabledReason)
+{
+    VrWidget w;
+    w.type = VrWidgetType::Stepper;
+    w.id = id;
+    w.label = label;
+    w.value = value;
+    w.minimum = minimum;
+    w.maximum = maximum;
+    w.step = step;
+    w.enabled = enabled;
+    w.disabledReason = disabledReason;
+    return addWidget(w);
+}
+
+int VrPanel::addList(const QString &id, const QString &label, const QStringList &items,
+                     int selected, bool enabled, const QString &disabledReason)
+{
+    VrWidget w;
+    w.type = VrWidgetType::List;
+    w.id = id;
+    w.label = label;
+    w.items = items;
+    w.selected = selected;
+    w.enabled = enabled;
+    w.disabledReason = disabledReason;
+    int index = addWidget(w);
+    m_widgets[index].rect.setHeight(qMax<int>(72, 28 + items.size() * 28));
+    m_cursorY += int(m_widgets[index].rect.height()) - kRowHeight;
+    m_height = m_cursorY + kMargin;
+    return index;
+}
+
+int VrPanel::addSwatch(const QString &id, const QString &label, const QColor &color,
+                       bool enabled)
+{
+    VrWidget w;
+    w.type = VrWidgetType::ColorSwatch;
+    w.id = id;
+    w.label = label;
+    w.value = color.rgba();
+    w.enabled = enabled;
+    return addWidget(w);
+}
+
+const VrWidget *VrPanel::widget(const QString &id) const
+{
+    for (const VrWidget &w : m_widgets)
+        if (!id.isEmpty() && w.id == id)
+            return &w;
+    return nullptr;
+}
+
+VrWidget *VrPanel::widget(const QString &id)
+{
+    for (VrWidget &w : m_widgets)
+        if (!id.isEmpty() && w.id == id)
+            return &w;
+    return nullptr;
+}
+
+QRectF VrPanel::widgetRect(const QString &id) const
+{
+    const VrWidget *w = widget(id);
+    return w != nullptr ? w->rect : QRectF();
+}
+
+void VrPanel::setEnabled(const QString &id, bool enabled, const QString &reason)
+{
+    if (VrWidget *w = widget(id))
+    {
+        w->enabled = enabled;
+        w->disabledReason = reason;
+    }
+}
+
+void VrPanel::setValue(const QString &id, double value)
+{
+    if (VrWidget *w = widget(id))
+    {
+        if (w->type == VrWidgetType::Slider || w->type == VrWidgetType::Stepper)
+            w->value = qBound(w->minimum, value, w->maximum);
+        else if (w->type == VrWidgetType::ColorSwatch)
+            w->value = value;
+    }
+}
+
+void VrPanel::setBool(const QString &id, bool value)
+{
+    if (VrWidget *w = widget(id))
+        w->boolValue = value;
+}
+
+void VrPanel::setItems(const QString &id, const QStringList &items, int selected)
+{
+    if (VrWidget *w = widget(id))
+    {
+        w->items = items;
+        w->selected = qBound(0, selected, qMax(0, items.size() - 1));
+    }
+}
+
+void VrPanel::setLabel(const QString &id, const QString &label)
+{
+    if (VrWidget *w = widget(id))
+        w->label = label;
+}
+
+void VrPanel::setSwatch(const QString &id, const QColor &color)
+{
+    if (VrWidget *w = widget(id))
+        w->value = color.rgba();
+}
+
+int VrPanel::hitTestPixels(double x, double y) const
+{
+    for (int i = m_widgets.size() - 1; i >= 0; --i)
+    {
+        const VrWidget &w = m_widgets.at(i);
+        if (w.type != VrWidgetType::Label && w.rect.contains(QPointF(x, y)))
+            return i;
+    }
+    return -1;
+}
+
+int VrPanel::hitTest(double u, double v) const
+{
+    if (u < 0.0 || u > 1.0 || v < 0.0 || v > 1.0 || m_width <= 0 || m_height <= 0)
+        return -1;
+    return hitTestPixels(u * m_width, v * m_height);
+}
+
+void VrPanel::pointerMove(double u, double v)
+{
+    const int index = hitTest(u, v);
+    m_hover = index;
+    for (int i = 0; i < m_widgets.size(); ++i)
+        m_widgets[i].hovered = (i == index);
+    if (m_pressed >= 0 && m_pressed < m_widgets.size())
+    {
+        VrWidget &w = m_widgets[m_pressed];
+        if (w.type == VrWidgetType::Slider && w.enabled)
+        {
+            const double px = qBound(u, 0.0, 1.0) * m_width;
+            const QRectF track(w.rect.left(), w.rect.top() + 42, w.rect.width() - 70, 12);
+            const double frac = qBound(0.0, (px - track.left()) / qMax(1.0, track.width()), 1.0);
+            double value = w.minimum + frac * (w.maximum - w.minimum);
+            if (w.step > 0.0)
+                value = w.minimum + qRound((value - w.minimum) / w.step) * w.step;
+            value = qBound(w.minimum, value, w.maximum);
+            if (!qFuzzyCompare(value + 1.0, w.value + 1.0))
+            {
+                w.value = value;
+                m_pressChanged = true;
+            }
+        }
+    }
+}
+
+bool VrPanel::pointerPress(double u, double v)
+{
+    const int index = hitTest(u, v);
+    m_hover = index;
+    for (int i = 0; i < m_widgets.size(); ++i)
+        m_widgets[i].hovered = (i == index);
+    if (index < 0)
+    {
+        m_pressed = -1;
+        return false;
+    }
+    VrWidget &w = m_widgets[index];
+    if (!w.enabled)
+    {
+        m_pressed = -1;
+        return false;
+    }
+    m_pressed = index;
+    for (int i = 0; i < m_widgets.size(); ++i)
+        m_widgets[i].pressed = (i == index);
+    m_pressOriginalValue = w.value;
+    m_pressOriginalBool = w.boolValue;
+    m_pressOriginalSelected = w.selected;
+    m_pressChanged = false;
+    const double px = qBound(u, 0.0, 1.0) * m_width;
+    const double py = qBound(v, 0.0, 1.0) * m_height;
+    switch (w.type)
+    {
+    case VrWidgetType::Slider:
+        pointerMove(u, v);
+        break;
+    case VrWidgetType::Stepper:
+    {
+        double delta = 0.0;
+        if (stepperMinusRect(w.rect).contains(px, py))
+            delta = -w.step;
+        else if (stepperPlusRect(w.rect).contains(px, py))
+            delta = w.step;
+        if (delta != 0.0)
+        {
+            w.value = qBound(w.minimum, w.value + delta, w.maximum);
+            m_pressChanged = true;
+        }
+        break;
+    }
+    case VrWidgetType::List:
+    {
+        const double rowY = py - (w.rect.top() + 26);
+        if (rowY >= 0.0 && !w.items.isEmpty())
+        {
+            const int row = qBound(0, int(rowY / 28.0), w.items.size() - 1);
+            if (row != w.selected)
+            {
+                w.selected = row;
+                m_pressChanged = true;
+            }
+        }
+        break;
+    }
+    default:
+        break;
+    }
+    return true;
+}
+
+bool VrPanel::pointerRelease(double u, double v, VrUiEvent &event)
+{
+    event = VrUiEvent();
+    if (m_pressed < 0 || m_pressed >= m_widgets.size())
+    {
+        pointerCancel();
+        return false;
+    }
+    const int index = m_pressed;
+    VrWidget &w = m_widgets[index];
+    const int hover = hitTest(u, v);
+    const bool inside = (hover == index);
+    switch (w.type)
+    {
+    case VrWidgetType::Button:
+        if (inside)
+        {
+            event.changed = true;
+            event.widgetId = w.id;
+            event.type = w.type;
+            event.boolValue = true;
+        }
+        break;
+    case VrWidgetType::Toggle:
+        if (inside)
+        {
+            w.boolValue = !w.boolValue;
+            event.changed = (w.boolValue != m_pressOriginalBool);
+            event.widgetId = w.id;
+            event.type = w.type;
+            event.boolValue = w.boolValue;
+        }
+        break;
+    case VrWidgetType::Slider:
+    case VrWidgetType::Stepper:
+        if (m_pressChanged || !qFuzzyCompare(w.value + 1.0, m_pressOriginalValue + 1.0))
+        {
+            event.changed = true;
+            event.widgetId = w.id;
+            event.type = w.type;
+            event.value = w.value;
+        }
+        break;
+    case VrWidgetType::List:
+        if (w.selected != m_pressOriginalSelected)
+        {
+            event.changed = true;
+            event.widgetId = w.id;
+            event.type = w.type;
+            event.selected = w.selected;
+            event.value = w.selected;
+        }
+        break;
+    default:
+        break;
+    }
+    pointerCancel();
+    return event.changed;
+}
+
+bool VrPanel::pointerCancel()
+{
+    for (VrWidget &w : m_widgets)
+        w.pressed = false;
+    m_pressed = -1;
+    m_pressChanged = false;
+    return true;
+}
+
+bool VrPanel::activate(const QString &id, VrUiEvent &event, double delta)
+{
+    event = VrUiEvent();
+    VrWidget *w = widget(id);
+    if (w == nullptr || !w->enabled)
+        return false;
+    switch (w->type)
+    {
+    case VrWidgetType::Button:
+        event.changed = true;
+        event.boolValue = true;
+        break;
+    case VrWidgetType::Toggle:
+        w->boolValue = !w->boolValue;
+        event.changed = true;
+        event.boolValue = w->boolValue;
+        break;
+    case VrWidgetType::Slider:
+    case VrWidgetType::Stepper:
+    {
+        const double d = (delta != 0.0) ? delta : w->step;
+        const double old = w->value;
+        w->value = qBound(w->minimum, w->value + d, w->maximum);
+        event.changed = !qFuzzyCompare(w->value + 1.0, old + 1.0);
+        event.value = w->value;
+        break;
+    }
+    case VrWidgetType::List:
+    {
+        if (w->items.isEmpty())
+            return false;
+        const int old = w->selected;
+        const int next = (delta > 0.0) ? 1 : (delta < 0.0 ? -1 : 0);
+        if (next != 0)
+            w->selected = (w->selected + next + w->items.size()) % w->items.size();
+        event.changed = (w->selected != old);
+        event.selected = w->selected;
+        event.value = w->selected;
+        break;
+    }
+    default:
+        return false;
+    }
+    event.widgetId = w->id;
+    event.type = w->type;
+    return event.changed;
+}
+
+QString VrPanel::hoveredId() const
+{
+    if (m_hover < 0 || m_hover >= m_widgets.size())
+        return QString();
+    return m_widgets.at(m_hover).id;
+}
+
+QString VrPanel::pressedId() const
+{
+    if (m_pressed < 0 || m_pressed >= m_widgets.size())
+        return QString();
+    return m_widgets.at(m_pressed).id;
+}
+
+QImage VrPanel::render(double scale) const
+{
+    scale = qBound(0.5, scale, 4.0);
+    const int pxWidth = qMax(1, int(qRound(m_width * scale)));
+    const int pxHeight = qMax(1, int(qRound(m_height * scale)));
+    QImage image(pxWidth, pxHeight, QImage::Format_ARGB32_Premultiplied);
+    image.fill(Qt::transparent);
+    QPainter p(&image);
+    p.setRenderHint(QPainter::Antialiasing, true);
+    p.setRenderHint(QPainter::TextAntialiasing, true);
+    p.scale(scale, scale);
+
+    QPainterPath bg;
+    bg.addRoundedRect(QRectF(1, 1, m_width - 2, m_height - 2), 18, 18);
+    p.fillPath(bg, QColor(18, 24, 34, 232));
+    p.setPen(QPen(QColor(88, 120, 156, 230), 2));
+    p.drawPath(bg);
+
+    QFont titleFont;
+    titleFont.setPixelSize(26);
+    titleFont.setBold(true);
+    p.setFont(titleFont);
+    p.setPen(QColor(234, 242, 250));
+    if (!m_title.isEmpty())
+        p.drawText(QRectF(kMargin, 14, m_width - 2 * kMargin, 38),
+                   Qt::AlignVCenter | Qt::AlignLeft,
+                   QFontMetrics(titleFont).elidedText(m_title, Qt::ElideRight, m_width - 2 * kMargin));
+
+    QFont labelFont;
+    labelFont.setPixelSize(18);
+    for (const VrWidget &w : m_widgets)
+    {
+        const QColor textColor = w.enabled ? QColor(226, 234, 243) : QColor(120, 128, 138);
+        const QColor accent = w.enabled ? QColor(74, 154, 230) : QColor(80, 86, 96);
+        p.setFont(labelFont);
+        p.setPen(textColor);
+        const QRectF r = w.rect;
+        switch (w.type)
+        {
+        case VrWidgetType::Label:
+            p.drawText(r, Qt::AlignVCenter | Qt::AlignLeft,
+                       QFontMetrics(labelFont).elidedText(w.label, Qt::ElideRight, int(r.width())));
+            break;
+        case VrWidgetType::Button:
+        {
+            const QColor fill = !w.enabled ? QColor(48, 54, 62)
+                    : (w.pressed ? QColor(42, 96, 150)
+                                 : (w.hovered ? QColor(66, 136, 205) : QColor(50, 104, 164)));
+            p.setPen(QPen(accent, 1.5));
+            p.setBrush(fill);
+            p.drawRoundedRect(r.adjusted(0, 4, 0, -4), 10, 10);
+            p.setPen(textColor);
+            p.drawText(r, Qt::AlignCenter,
+                       QFontMetrics(labelFont).elidedText(w.label, Qt::ElideRight, int(r.width() - 24)));
+            break;
+        }
+        case VrWidgetType::Toggle:
+        {
+            p.drawText(QRectF(r.left(), r.top(), r.width() - 86, r.height()),
+                       Qt::AlignVCenter | Qt::AlignLeft,
+                       QFontMetrics(labelFont).elidedText(w.label, Qt::ElideRight, int(r.width() - 90)));
+            const QRectF track(r.right() - 72, r.top() + 12, 72, 32);
+            p.setPen(QPen(QColor(110, 126, 144), 1.5));
+            p.setBrush(w.boolValue && w.enabled ? QColor(52, 158, 112)
+                                                 : QColor(54, 62, 72));
+            p.drawRoundedRect(track, 16, 16);
+            p.setBrush(QColor(240, 246, 252));
+            const double knobX = w.boolValue ? track.right() - 17 : track.left() + 17;
+            p.setPen(Qt::NoPen);
+            p.drawEllipse(QPointF(knobX, track.center().y()), 13, 13);
+            if (w.hovered && w.enabled)
+            {
+                p.setPen(QPen(QColor(150, 220, 255), 2));
+                p.setBrush(Qt::NoBrush);
+                p.drawRoundedRect(r.adjusted(0, 2, 0, -2), 10, 10);
+            }
+            break;
+        }
+        case VrWidgetType::Slider:
+        {
+            p.drawText(QRectF(r.left(), r.top(), r.width() * 0.55, 28),
+                       Qt::AlignVCenter | Qt::AlignLeft,
+                       QFontMetrics(labelFont).elidedText(w.label, Qt::ElideRight, int(r.width() * 0.55)));
+            const double range = qMax(1e-9, w.maximum - w.minimum);
+            const double frac = qBound(0.0, (w.value - w.minimum) / range, 1.0);
+            const QRectF track(r.left(), r.top() + 42, r.width() - 84, 12);
+            p.setPen(Qt::NoPen);
+            p.setBrush(QColor(54, 64, 76));
+            p.drawRoundedRect(track, 6, 6);
+            p.setBrush(w.enabled ? QColor(70, 156, 235) : QColor(90, 96, 104));
+            p.drawRoundedRect(QRectF(track.left(), track.top(), track.width() * frac, track.height()),
+                              6, 6);
+            p.setBrush(QColor(240, 246, 252));
+            p.setPen(QPen(QColor(20, 30, 40), 1));
+            p.drawEllipse(QPointF(track.left() + track.width() * frac, track.center().y()), 12, 12);
+            p.setFont(labelFont);
+            p.setPen(textColor);
+            p.drawText(QRectF(r.right() - 74, r.top() + 34, 74, 28),
+                       Qt::AlignVCenter | Qt::AlignRight,
+                       QString::number(w.value, 'f', 2));
+            break;
+        }
+        case VrWidgetType::Stepper:
+        {
+            p.drawText(QRectF(r.left(), r.top(), r.width() - 150, r.height()),
+                       Qt::AlignVCenter | Qt::AlignLeft,
+                       QFontMetrics(labelFont).elidedText(w.label, Qt::ElideRight, int(r.width() - 154)));
+            const QRectF minus = stepperMinusRect(r);
+            const QRectF plus = stepperPlusRect(r);
+            p.setBrush(w.enabled ? QColor(48, 80, 112) : QColor(48, 54, 62));
+            p.setPen(QPen(accent, 1.2));
+            p.drawRoundedRect(minus, 8, 8);
+            p.drawRoundedRect(plus, 8, 8);
+            p.setPen(textColor);
+            p.drawText(minus, Qt::AlignCenter, QStringLiteral("-"));
+            p.drawText(plus, Qt::AlignCenter, QStringLiteral("+"));
+            p.drawText(QRectF(r.right() - 80, r.top(), 70, r.height()), Qt::AlignCenter,
+                       QString::number(w.value, 'f', 2));
+            break;
+        }
+        case VrWidgetType::List:
+        {
+            p.drawText(QRectF(r.left(), r.top(), r.width(), 24), Qt::AlignVCenter | Qt::AlignLeft,
+                       QFontMetrics(labelFont).elidedText(w.label, Qt::ElideRight, int(r.width())));
+            p.setPen(QPen(accent, 1.2));
+            p.setBrush(QColor(28, 36, 48));
+            p.drawRoundedRect(QRectF(r.left(), r.top() + 26, r.width(), r.height() - 26), 8, 8);
+            for (int i = 0; i < w.items.size(); ++i)
+            {
+                const QRectF row(r.left() + 8, r.top() + 32 + i * 28, r.width() - 16, 26);
+                if (row.bottom() > r.bottom())
+                    break;
+                if (i == w.selected)
+                {
+                    p.setPen(Qt::NoPen);
+                    p.setBrush(w.enabled ? QColor(58, 118, 180) : QColor(70, 76, 84));
+                    p.drawRoundedRect(row, 5, 5);
+                }
+                p.setPen(textColor);
+                p.drawText(row.adjusted(8, 0, -8, 0), Qt::AlignVCenter | Qt::AlignLeft,
+                           QFontMetrics(labelFont).elidedText(w.items.at(i), Qt::ElideRight,
+                                                              int(row.width() - 16)));
+            }
+            break;
+        }
+        case VrWidgetType::ColorSwatch:
+        {
+            p.drawText(QRectF(r.left(), r.top(), r.width() - 80, r.height()),
+                       Qt::AlignVCenter | Qt::AlignLeft,
+                       QFontMetrics(labelFont).elidedText(w.label, Qt::ElideRight, int(r.width() - 84)));
+            p.setPen(QPen(QColor(210, 220, 230), 1.5));
+            p.setBrush(QColor::fromRgba(quint32(w.value)));
+            p.drawRoundedRect(QRectF(r.right() - 64, r.top() + 8, 64, r.height() - 16), 8, 8);
+            break;
+        }
+        }
+    }
+    p.end();
+    return image;
+}
+
+} // namespace vr
+} // namespace preview3d

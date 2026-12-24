@@ -19,6 +19,28 @@ if(QLC_BUILD_VR)
         BUNDLE DESTINATION ${INSTALLROOT}/${BINDIR}
     )
 
+    add_library(qlcplusvrhostlib STATIC
+        ui/vrpanel.cpp ui/vrpanel.h
+        ui/vrhostui.cpp ui/vrhostui.h
+        ui/vroverlay.cpp ui/vroverlay.h
+        interaction/vrorigin.cpp interaction/vrorigin.h
+        interaction/vrinteraction.cpp interaction/vrinteraction.h
+    )
+    set_target_properties(qlcplusvrhostlib PROPERTIES POSITION_INDEPENDENT_CODE ON AUTOMOC ON)
+    target_compile_features(qlcplusvrhostlib PUBLIC cxx_std_17)
+    target_include_directories(qlcplusvrhostlib PUBLIC
+        ${CMAKE_CURRENT_SOURCE_DIR}
+        ${CMAKE_CURRENT_SOURCE_DIR}/../src/preview3d/vr
+        ${CMAKE_CURRENT_SOURCE_DIR}/../src/preview3d/core
+        ${CMAKE_CURRENT_SOURCE_DIR}/../src/preview3d
+    )
+    target_link_libraries(qlcplusvrhostlib PUBLIC
+        Qt${QT_MAJOR_VERSION}::Core
+        Qt${QT_MAJOR_VERSION}::Gui
+        qlcplusvripc
+        qlcpluspreview3dcore
+    )
+
     add_executable(qlcplus-vr-host
         main.cpp
         host/vrhostmain.cpp host/vrhostmain.h
@@ -42,6 +64,7 @@ if(QLC_BUILD_VR)
         Qt${QT_MAJOR_VERSION}::Network
         qlcplusvripc
         qlcpluspreview3dcore
+        qlcplusvrhostlib
     )
     if(TARGET qlcpluspreview3drender)
         target_link_libraries(qlcplus-vr-host PRIVATE qlcpluspreview3drender)

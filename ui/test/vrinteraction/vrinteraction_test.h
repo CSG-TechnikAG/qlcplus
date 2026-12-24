@@ -1,0 +1,27 @@
+/*
+  Q Light Controller Plus
+  vrinteraction_test.h
+*/
+
+#ifndef VRINTERACTION_TEST_H
+#define VRINTERACTION_TEST_H
+
+#include <QObject>
+
+class VrInteraction_Test final : public QObject
+{
+    Q_OBJECT
+
+private slots:
+    void panelInputAndRendering();
+    void panelRayIntersection();
+    void hostUiCommandsAndDisabledStates();
+    void originRigMovementTurnAndStageStep();
+    void interactionSelectionGrabRollbackAndTimeout();
+    void interactionGizmoSnappingAndTrackingLoss();
+    void interactionTrussTools();
+    void interactionFixtureToolsAndModeLock();
+    void overlayPaintsPanelsControllersAndGhost();
+};
+
+#endif

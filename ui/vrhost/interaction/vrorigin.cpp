@@ -1,0 +1,215 @@
+/*
+  Q Light Controller Plus
+  vrorigin.cpp
+*/
+
+#include <QtMath>
+
+#include "vrorigin.h"
+
+namespace preview3d
+{
+namespace vr
+{
+
+VrRigConfig VrRigConfig::fromSettings(const VrSettings &settings)
+{
+    VrRigConfig c;
+    c.snapTurnDegrees = settings.snapTurnDegrees;
+    c.smoothTurn = settings.smoothTurn;
+    c.smoothTurnSpeed = settings.smoothTurnSpeed;
+    c.movementSpeed = settings.movementSpeed;
+    c.comfortVignette = settings.comfortVignette;
+    c.seatedMode = settings.seatedMode;
+    c.seatedOffset = settings.seatedOffset;
+    c.leftHanded = settings.leftHanded;
+    c.originX = settings.originX;
+    c.originY = settings.originY;
+    c.originZ = settings.originZ;
+    c.originYaw = settings.originYaw;
+    return c;
+}
+
+VrOriginRig::VrOriginRig()
+{
+    reset();
+}
+
+void VrOriginRig::setRoom(const RoomBounds &room)
+{
+    m_room = room;
+    if (m_state.originPos.isNull())
+        reset();
+    else
+        m_floorTarget = floorHeightAt(m_state.originPos.x(), m_state.originPos.y());
+}
+
+void VrOriginRig::setConfig(const VrRigConfig &config)
+{
+    m_config = config;
+}
+
+double VrOriginRig::floorHeightAt(double x, double y) const
+{
+    if (m_room.stageX > 0.0 && m_room.stageY > 0.0 &&
+        x >= 0.0 && x <= m_room.stageX && y >= 0.0 && y <= m_room.stageY)
+        return 0.0; // stage deck top
+    return m_room.minZ;
+}
+
+void VrOriginRig::reset()
+{
+    const double floorZ = floorHeightAt(m_room.centerX() + m_config.originX,
+                                        m_room.centerY() + m_config.originY);
+    m_floorTarget = floorZ;
+    m_state.originPos = QVector3D(
+                float(m_room.centerX() + m_config.originX),
+                float(m_room.centerY() + m_config.originY),
+                float(floorZ + m_config.originZ + (m_config.seatedMode ? m_config.seatedOffset : 0.0)));
+    m_state.yawDeg = m_config.originYaw;
+    m_state.floorHeight = floorZ;
+    m_state.vignette = 0.0;
+    m_state.moving = false;
+    m_state.turning = false;
+    m_state.tracking = true;
+    m_snapLatched = false;
+}
+
+void VrOriginRig::recenter()
+{
+    const double frontY = m_room.minY + m_room.depth() * 0.15;
+    const double x = m_room.centerX();
+    const double floorZ = floorHeightAt(x, frontY);
+    m_floorTarget = floorZ;
+    m_state.originPos = QVector3D(float(x), float(frontY),
+                                  float(floorZ + (m_config.seatedMode ? m_config.seatedOffset : 0.0)));
+    m_state.yawDeg = 0.0;
+    m_state.floorHeight = floorZ;
+    m_state.moving = false;
+    m_state.turning = false;
+    m_state.vignette = 0.0;
+    m_snapLatched = false;
+}
+
+void VrOriginRig::rotateYaw(double deltaDegrees, const QVector3D &headPhysicalPos)
+{
+    if (qAbs(deltaDegrees) < 1e-6)
+        return;
+    const QVector3D headWorld = physicalToWorld(headPhysicalPos);
+    const QQuaternion oldRot = QQuaternion::fromAxisAndAngle(QVector3D(0, 0, 1),
+                                                              float(m_state.yawDeg));
+    m_state.yawDeg += deltaDegrees;
+    while (m_state.yawDeg > 180.0) m_state.yawDeg -= 360.0;
+    while (m_state.yawDeg <= -180.0) m_state.yawDeg += 360.0;
+    const QQuaternion newRot = QQuaternion::fromAxisAndAngle(QVector3D(0, 0, 1),
+                                                              float(m_state.yawDeg));
+    const QVector3D originOffset = oldRot.conjugated().rotatedVector(headWorld - m_state.originPos);
+    m_state.originPos = headWorld - newRot.rotatedVector(originOffset);
+}
+
+void VrOriginRig::update(const QVector2D &leftStick, const QVector2D &rightStick,
+                         double dtSeconds, bool snapTurnEdge,
+                         const QVector3D &headPhysicalPos, bool trackingValid)
+{
+    dtSeconds = qBound(0.0, dtSeconds, 0.1);
+    m_state.tracking = trackingValid;
+    if (!trackingValid)
+    {
+        m_state.moving = false;
+        m_state.turning = false;
+        m_state.vignette = 0.0;
+        if (!m_config.seatedMode)
+            m_state.originPos.setZ(m_state.originPos.z() +
+                                   float((m_floorTarget - m_state.originPos.z()) * 0.0));
+        return;
+    }
+    QVector2D moveStick = leftStick;
+    QVector2D turnStick = rightStick;
+    if (m_config.leftHanded)
+        qSwap(moveStick, turnStick);
+    const double dz = 0.15;
+    const QVector2D move(qAbs(moveStick.x()) > dz ? moveStick.x() : 0.0f,
+                         qAbs(moveStick.y()) > dz ? moveStick.y() : 0.0f);
+    const bool movingInput = move.lengthSquared() > 0.0001f;
+
+    double turnDelta = 0.0;
+    bool turning = false;
+    if (m_config.smoothTurn)
+    {
+        const double tx = qAbs(turnStick.x()) > dz ? double(turnStick.x()) : 0.0;
+        if (qAbs(tx) > 0.0)
+        {
+            turnDelta = tx * m_config.smoothTurnSpeed * dtSeconds;
+            turning = true;
+        }
+    }
+    else if (m_config.snapTurnDegrees > 0)
+    {
+        const double tx = double(turnStick.x());
+        const bool want = snapTurnEdge || (qAbs(tx) > 0.7 && !m_snapLatched);
+        if (want && (m_state.vignette < 0.5 || snapTurnEdge))
+        {
+            turnDelta = (tx < -0.15 ? 1.0 : (tx > 0.15 ? -1.0 : 0.0)) * m_config.snapTurnDegrees;
+            if (snapTurnEdge && qAbs(tx) <= 0.15)
+                turnDelta = m_config.snapTurnDegrees;
+            turning = qAbs(turnDelta) > 0.01;
+            m_snapLatched = true;
+        }
+        if (qAbs(tx) < 0.3)
+            m_snapLatched = false;
+    }
+
+    const QQuaternion yawRot = QQuaternion::fromAxisAndAngle(QVector3D(0, 0, 1),
+                                                              float(m_state.yawDeg));
+    const QVector3D forward = yawRot.rotatedVector(QVector3D(0, 1, 0));
+    const QVector3D right = yawRot.rotatedVector(QVector3D(1, 0, 0));
+    QVector3D delta = (right * move.x() + forward * move.y()) * float(m_config.movementSpeed * dtSeconds);
+    const bool moved = movingInput && delta.lengthSquared() > 1e-10f;
+    if (moved)
+    {
+        // D7: no virtual wall collision; movement is unrestricted horizontally.
+        m_state.originPos += delta;
+        m_floorTarget = floorHeightAt(m_state.originPos.x(), m_state.originPos.y());
+    }
+    if (qAbs(turnDelta) > 0.0001)
+        rotateYaw(turnDelta, headPhysicalPos);
+
+    const double targetZ = m_floorTarget +
+            (m_config.seatedMode ? m_config.seatedOffset : 0.0);
+    if (qAbs(m_state.originPos.z() - float(targetZ)) > 0.0005f)
+    {
+        const double step = qBound(0.0, 1.5 * dtSeconds, qAbs(m_state.originPos.z() - float(targetZ)));
+        m_state.originPos.setZ(m_state.originPos.z() +
+                               float(targetZ > m_state.originPos.z() ? step : -step));
+    }
+    m_state.floorHeight = m_state.originPos.z() -
+            (m_config.seatedMode ? m_config.seatedOffset : 0.0);
+    m_state.moving = moved;
+    m_state.turning = turning;
+    const double targetVignette = (moved || turning) && m_config.comfortVignette ? 1.0 : 0.0;
+    m_state.vignette += (targetVignette - m_state.vignette) * qBound(0.0, dtSeconds * 8.0, 1.0);
+}
+
+QVector3D VrOriginRig::physicalToWorld(const QVector3D &physicalPos) const
+{
+    const QQuaternion rot = QQuaternion::fromAxisAndAngle(QVector3D(0, 0, 1),
+                                                           float(m_state.yawDeg));
+    return m_state.originPos + rot.rotatedVector(physicalPos);
+}
+
+QVector3D VrOriginRig::worldToPhysical(const QVector3D &worldPos) const
+{
+    const QQuaternion rot = QQuaternion::fromAxisAndAngle(QVector3D(0, 0, 1),
+                                                           float(m_state.yawDeg));
+    return rot.conjugated().rotatedVector(worldPos - m_state.originPos);
+}
+
+QQuaternion VrOriginRig::physicalToWorld(const QQuaternion &physicalRot) const
+{
+    const QQuaternion rot = QQuaternion::fromAxisAndAngle(QVector3D(0, 0, 1),
+                                                           float(m_state.yawDeg));
+    return (rot * physicalRot).normalized();
+}
+
+} // namespace vr
+} // namespace preview3d

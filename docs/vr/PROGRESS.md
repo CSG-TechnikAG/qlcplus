@@ -16,7 +16,7 @@ tested, deferred, and decided during implementation.
 | M3 — hybrid RT/tiers | done | BLAS/TLAS ray-query shadows/AO/reflections, RT-HW/Raster selection and manual override, offscreen benchmark tool. |
 | M4 — environment import | done | GLB/glTF/OBJ import + normalization/LOD/collision, embedded/linked persistence + cache, desktop Environment dialog/undo, Vulkan textured untextured-PBR/alpha + BLAS/TLAS, OpenGL simplified mesh, software cuboid notice. |
 | M5 — OpenXR host/IPC/stereo | done (headset validation pending) | Protocol v1 + framing/fuzz, main-app supervisor/settings/UI, mock host + lifecycle/soak tests, isolated Qt host with IPC/render threads, scene solver/collision sync, OpenXR session/spaces/actions/stereo swapchains + passthrough probe. |
-| M6 — VR editing UX | pending | |
+| M6 — VR editing UX | done (hardware/usability pending) | Host VR panels (buttons/toggles/sliders/steppers/lists/swatches, textured rendering, hit testing, wrist/radial/property panels), origin rig locomotion/comfort/stage step-up, selection/manipulation/gizmos/snapping, truss create/link/unlink/delete/properties, fixture place/properties/remove, optimistic requests/rollback/conflicts, operate lock, D2 live preview in VR, undo/redo; hardware usability study pending. |
 | M7 — passthrough/alignment | pending | |
 | M8 — hardening/packaging/CI/docs | pending | |
 
@@ -67,6 +67,12 @@ test in the build), **pending** (deferred hardware validation).
 | M5.3/M5.4 host + OpenXR code | verified local (mock/structured failure) | `qlcplus-vr-host`: IPC/main + render QThread, asset manifest hash verification via cache, scene solver/collision/environment translation, per-eye stereo rendering, OpenXR session state handling/local-floor fallback, action sets/bindings/poses/haptics, Vulkan enable2 presenter and stereo swapchain submission, passthrough path A/B probing; local non-mock host reports structured runtimeUnavailable (no active OpenXR runtime) |
 | M5.5 sync/soak | verified local (mock) | coalesced scene snapshots after edits, ≤60 Hz latest-wins live stream with source flag, mode/recenter settings, duplicate transaction id result cache in main app, 30 start/stop cycles, host crash/hang cleanup; hardware 1-hour/DMX timing pending |
 | M5 deferred | pending | Quest 3/WiVRn physical session, stereo swapchain display, controller tracking/action hardware verification, multiview/depth optimization, 1-hour soak, DMX timing with VR running, Windows/Meta Link |
+| M6.1 VR UI framework | verified local + CI | `vrinteraction_test panelInputAndRendering`, `panelRayIntersection`, `hostUiCommandsAndDisabledStates`, `overlayPaintsPanelsControllersAndGhost`; QPainter panel textures, recorded pointer input, wrist/radial/property panels, disabled states/reasons, long-text elision, panel ray hit testing, controller rays/selection outline/ghost overlay; host translation loader hook and panel scale/distance settings |
+| M6.2 navigation/comfort | verified local + CI | `vrinteraction_test originRigMovementTurnAndStageStep`; physical+stick origin, snap/smooth turn hysteresis, left-handed swap, seated offset, comfort vignette, recenter, tracking-loss pause, no virtual wall collision, room-floor/stage step-up/down (D7) |
+| M6.3 selection/manipulation | verified local + CI | `vrinteraction_test interactionSelectionGrabRollbackAndTimeout`, `interactionGizmoSnappingAndTrackingLoss`; ray pick, outline bounds, direct grip, axis/plane/rotate gizmos, grid/angle snapping, cancel/tracking-loss restore, optimistic ghost, accepted/rejected/timeout rollback, test against slow/rejecting main |
+| M6.4/M6.5 truss + fixture tools | verified local + CI | `vrinteraction_test interactionTrussTools`, `interactionFixtureToolsAndModeLock`; truss palette/ghost/floor/port-linked one-command AddTruss, link/unlink/delete/place-on-floor/property parity; patched-unplaced fixture list, surface/truss placement with upright/hanging orientation, property edits, remove (patch kept), monitor snapshot descriptors |
+| M6.6 mode/undo/conflicts | verified local + CI | `vrinteraction_test interactionFixtureToolsAndModeLock`, `vrlifecycle_test editRequestRoundTrip`, `preview3d_test vrEditRequestAppliesOnceAndSchedulesSnapshot`; Operate read-only notice and disabled tools, Undo/Redo pseudo commands on main stack, duplicate transaction result cache, stale-result rejection notices/haptics |
+| M6.7 usability study | pending | ≥5 representative users on headset (hardware lab); session tasks and checklists prepared in delivery plan, results not available locally |
 
 M1.3 beam collision differences vs legacy capsules: truss chords/braces use
 triangle prisms (slightly smaller radius than the old 30/18 mm capsules), so
@@ -92,6 +98,11 @@ M4 environment notes:
   Linked files reimport asynchronously after cache miss and must reproduce the
   saved normalized SHA-256 hash; mismatch/missing uses the cuboid and keeps
   descriptor settings.
+
+M6 host interaction notes:
+- `VrInteraction` never mutates scene data: releases emit versioned `EditRequest` messages, stay in a local preview/ghost state until `EditResult`, and roll back cleanly on rejection/timeout/tracking loss. Main-app `Preview3D` handles direct commands plus `Undo`/`Redo` pseudo commands with transaction-id result caching.
+- VR panels are host-painted `QImage` textures (`VrPanel`) placed in world space around the player; dominant and secondary aim rays hit-test them before scene selection. When a panel consumes a press, no object behind it is selected.
+- Property parity is covered by the panel/property tests and request mapping; truss end-handle dragging is represented through the length stepper rather than a separate VR end-handle gizmo (tracked as a polish item).
 
 ## Build and test notes
 

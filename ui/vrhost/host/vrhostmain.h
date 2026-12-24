@@ -90,6 +90,7 @@ private:
     qint64 m_lastPongMs = 0;
     bool m_pongSeen = false;
     int m_exitCode = 0;
+    int m_sessionMode = 0;
 };
 
 } // namespace vr

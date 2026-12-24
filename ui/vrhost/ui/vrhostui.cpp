@@ -1,0 +1,337 @@
+/*
+  Q Light Controller Plus
+  vrhostui.cpp
+*/
+
+#include <QtMath>
+
+#include "vrhostui.h"
+#include "scene/trussgeometry.h"
+
+namespace preview3d
+{
+namespace vr
+{
+
+bool intersectVrPanel(const VrPanelTransform &transform,
+                      const QVector3D &rayOrigin, const QVector3D &rayDirection,
+                      double &u, double &v, double &distance)
+{
+    const QVector3D normal = transform.rotation.rotatedVector(QVector3D(0, 0, 1)).normalized();
+    const double denom = QVector3D::dotProduct(rayDirection, normal);
+    if (qAbs(denom) < 1e-6f)
+        return false;
+    const double t = QVector3D::dotProduct(transform.center - rayOrigin, normal) / denom;
+    if (t <= 0.01)
+        return false;
+    const QVector3D hit = rayOrigin + rayDirection.normalized() * float(t);
+    const QVector3D local = transform.rotation.conjugated().rotatedVector(hit - transform.center);
+    if (qAbs(double(local.x())) > transform.widthMeters * 0.5 ||
+        qAbs(double(local.y())) > transform.heightMeters * 0.5)
+        return false;
+    u = double(local.x()) / transform.widthMeters + 0.5;
+    v = 0.5 - double(local.y()) / transform.heightMeters;
+    distance = t;
+    return u >= 0.0 && u <= 1.0 && v >= 0.0 && v <= 1.0;
+}
+
+VrHostUi::VrHostUi()
+    : m_wrist(VrPanel::tr("QLC+ VR"), 620)
+    , m_radial(VrPanel::tr("Tools"), 560)
+    , m_property(VrPanel::tr("Properties"), 600)
+{
+}
+
+QList<VrPanel *> VrHostUi::panels()
+{
+    return QList<VrPanel *>{ &m_wrist, &m_radial, &m_property };
+}
+
+QList<const VrPanel *> VrHostUi::panels() const
+{
+    return QList<const VrPanel *>{ &m_wrist, &m_radial, &m_property };
+}
+
+TrussPiece VrHostUi::currentTrussPrototype() const
+{
+    TrussPiece p;
+    p.id = 0;
+    p.type = m_trussType;
+    p.profile = m_trussProfile;
+    p.length = m_trussLength;
+    p.width = 0.3;
+    p.height = 0.3;
+    p.bayLength = 0.5;
+    p.pos = QVector3D(0, 0, 3.5);
+    p.rot = QQuaternion();
+    p.visible = true;
+    p.color = QColor::fromHsv((int(m_trussType) * 37 + 200) % 360, 80, 200);
+    return p;
+}
+
+void VrHostUi::buildPropertyPanel(const VrInteractionPreview &preview,
+                                  const Preview3DScene &scene, bool operateMode)
+{
+    m_property.clear();
+    const VrSelection &sel = preview.selected;
+    if (!sel.isValid())
+    {
+        m_property.addLabel(VrPanel::tr("Select a truss or fixture to edit its properties."));
+        return;
+    }
+    const bool isTruss = (sel.type == VrObjectType::Truss ||
+                          sel.type == VrObjectType::TrussPort);
+    const QString disabledReason = VrPanel::tr("Editing is disabled in Operate mode");
+    if (isTruss)
+    {
+        const TrussPiece *t = nullptr;
+        for (const TrussPiece &candidate : scene.trusses)
+            if (candidate.id == sel.id) { t = &candidate; break; }
+        if (t == nullptr)
+        {
+            m_property.addLabel(VrPanel::tr("Truss no longer exists."));
+            return;
+        }
+        m_property.addLabel(VrPanel::tr("Truss %1 - %2 / %3")
+                            .arg(t->id)
+                            .arg(trussTypeName(t->type), trussTypeName(t->profile)));
+        const QVector3D fwd = t->rot.rotatedVector(QVector3D(0, 1, 0));
+        const double yaw = qRadiansToDegrees(qAtan2(-double(fwd.x()), double(fwd.y())));
+        m_property.addStepper("prop_x", VrPanel::tr("X"), t->pos.x(), -50, 50, 0.25, !operateMode, disabledReason);
+        m_property.addStepper("prop_y", VrPanel::tr("Y"), t->pos.y(), -50, 50, 0.25, !operateMode, disabledReason);
+        m_property.addStepper("prop_z", VrPanel::tr("Z"), t->pos.z(), -5, 30, 0.25, !operateMode, disabledReason);
+        m_property.addStepper("prop_yaw", VrPanel::tr("Yaw"), yaw, -180, 180, 15, !operateMode, disabledReason);
+        m_property.addStepper("prop_length", VrPanel::tr("Length"), t->length, 0.5, 20, 0.5, !operateMode, disabledReason);
+        m_property.addStepper("prop_width", VrPanel::tr("Width"), t->width, 0.1, 2.0, 0.05, !operateMode, disabledReason);
+        m_property.addStepper("prop_height", VrPanel::tr("Height"), t->height, 0.1, 2.0, 0.05, !operateMode, disabledReason);
+        m_property.addStepper("prop_bay_length", VrPanel::tr("Bay length"), t->bayLength, 0.1, 2.0, 0.05, !operateMode, disabledReason);
+        m_property.addToggle("prop_visible", VrPanel::tr("Visible"), t->visible, !operateMode, disabledReason);
+        m_property.addSwatch("prop_color", VrPanel::tr("Color"), t->color, !operateMode);
+        m_property.addButton("prop_place_floor", VrPanel::tr("Place on floor"), !operateMode, disabledReason);
+        if (sel.type == VrObjectType::TrussPort)
+            m_property.addButton("prop_unlink", VrPanel::tr("Unlink port"), !operateMode, disabledReason);
+        m_property.addButton("prop_delete", VrPanel::tr("Delete truss"), !operateMode, disabledReason);
+        return;
+    }
+    if (sel.type == VrObjectType::Fixture)
+    {
+        const FixturePlacement *p = nullptr;
+        const int linked = (sel.subPart >> 16) & 0xffff;
+        const int head = sel.subPart & 0xffff;
+        for (const FixturePlacement &candidate : scene.placements)
+            if (candidate.key.fixtureId == quint32(sel.id) &&
+                candidate.key.headIndex == head && candidate.key.linkedIndex == linked)
+            { p = &candidate; break; }
+        if (p == nullptr)
+        {
+            for (const FixturePlacement &candidate : scene.placements)
+                if (candidate.key.fixtureId == quint32(sel.id)) { p = &candidate; break; }
+        }
+        if (p == nullptr)
+        {
+            m_property.addLabel(VrPanel::tr("Fixture no longer exists."));
+            return;
+        }
+        m_property.addLabel(VrPanel::tr("Fixture: %1").arg(p->name.isEmpty()
+                                                            ? QString::number(p->key.fixtureId)
+                                                            : p->name));
+        m_property.addLabel(VrPanel::tr("Type: %1   Model: %2   Patch: fixture #%3 (read-only)")
+                            .arg(p->typeName, p->modelName).arg(p->key.fixtureId));
+        m_property.addStepper("prop_x", VrPanel::tr("X"), p->pos.x(), -50, 50, 0.1, !operateMode, disabledReason);
+        m_property.addStepper("prop_y", VrPanel::tr("Y"), p->pos.y(), -50, 50, 0.1, !operateMode, disabledReason);
+        m_property.addStepper("prop_z", VrPanel::tr("Z"), p->pos.z(), -5, 30, 0.1, !operateMode, disabledReason);
+        m_property.addStepper("prop_yaw", VrPanel::tr("Yaw"), p->yaw, -180, 180, 15, !operateMode, disabledReason);
+        m_property.addStepper("prop_pitch", VrPanel::tr("Pitch"), p->pitch, -90, 90, 5, !operateMode, disabledReason);
+        m_property.addToggle("prop_visible", VrPanel::tr("Visible"), p->visible, !operateMode, disabledReason);
+        m_property.addButton("prop_delete", VrPanel::tr("Remove from 3D/Monitor (patch is kept)"),
+                             !operateMode, disabledReason);
+        return;
+    }
+    m_property.addLabel(VrPanel::tr("Unsupported selection."));
+}
+
+void VrHostUi::setTrussParam(const QString &param, int index, double value)
+{
+    if (param == "type")
+    {
+        const QList<TrussType> types = trussTypes();
+        if (index >= 0 && index < types.size())
+            m_trussType = types.at(index);
+    }
+    else if (param == "profile")
+    {
+        if (index == 1) m_trussProfile = TrussType::Triangle;
+        else if (index == 2) m_trussProfile = TrussType::Ladder;
+        else m_trussProfile = TrussType::Box;
+    }
+    else if (param == "length")
+    {
+        m_trussLength = qBound(0.5, value, 12.0);
+    }
+}
+
+void VrHostUi::update(const VrSettings &settings, bool operateMode, bool livePreview,
+                      double ambient, const VrSelection &selection,
+                      const Preview3DScene &scene,
+                      const QList<quint32> &unplacedFixtureIds,
+                      const QStringList &unplacedFixtureNames,
+                      bool passthroughAvailable, const QString &passthroughExplanation)
+{
+    m_settings = settings;
+    m_unplacedFixtureIds = unplacedFixtureIds;
+    m_scene = scene;
+    m_operate = operateMode;
+    m_selection = selection;
+    m_modeBadge = operateMode ? VrPanel::tr("OPERATE - view only")
+                              : (livePreview ? VrPanel::tr("DESIGN - Live preview")
+                                             : VrPanel::tr("DESIGN"));
+    m_wrist.clear();
+    m_wrist.addLabel(VrPanel::tr("Mode: %1").arg(m_modeBadge));
+    if (operateMode)
+        m_wrist.addLabel(VrPanel::tr("Operate mode - editing disabled; switch to Design on desktop."));
+    m_wrist.addToggle("live_preview", VrPanel::tr("Live preview (Design)"), livePreview, true);
+    m_wrist.addSlider("ambient", VrPanel::tr("Ambient light"), ambient * 100.0,
+                      0.0, 100.0, 5.0, true);
+    m_wrist.addSlider("passthrough", VrPanel::tr("Passthrough blend"),
+                      settings.passthroughBlend * 100.0, 0.0, 100.0, 5.0,
+                      passthroughAvailable, passthroughExplanation);
+    if (!passthroughAvailable)
+        m_wrist.addLabel(passthroughExplanation);
+    m_wrist.addButton("undo", VrPanel::tr("Undo"), !operateMode,
+                      VrPanel::tr("Editing is disabled in Operate mode"));
+    m_wrist.addButton("redo", VrPanel::tr("Redo"), !operateMode,
+                      VrPanel::tr("Editing is disabled in Operate mode"));
+    m_wrist.addButton("recenter", VrPanel::tr("Recenter VR"));
+    m_wrist.addButton("delete", VrPanel::tr("Delete selected"), !operateMode,
+                      VrPanel::tr("Editing is disabled in Operate mode"));
+    m_wrist.addToggle("left_handed", VrPanel::tr("Left-handed controls"), settings.leftHanded);
+    m_wrist.addToggle("vignette", VrPanel::tr("Comfort vignette"), settings.comfortVignette);
+    m_wrist.addToggle("seated", VrPanel::tr("Seated mode"), settings.seatedMode);
+    m_wrist.addToggle("haptics", VrPanel::tr("Controller haptics"), settings.haptics);
+    QStringList gridItems{ VrPanel::tr("0.1 m"), VrPanel::tr("0.25 m"), VrPanel::tr("0.5 m") };
+    int gridSel = settings.gridSnap < 0.2 ? 0 : (settings.gridSnap < 0.4 ? 1 : 2);
+    m_wrist.addList("snap_grid", VrPanel::tr("Grid snap"), gridItems, gridSel);
+    QStringList angleItems{ VrPanel::tr("5 degrees"), VrPanel::tr("15 degrees"), VrPanel::tr("45 degrees") };
+    int angleSel = settings.angleSnap <= 5 ? 0 : (settings.angleSnap <= 15 ? 1 : 2);
+    m_wrist.addList("snap_angle", VrPanel::tr("Angle snap"), angleItems, angleSel);
+    m_wrist.addButton("tool_select", VrPanel::tr("Select tool"));
+    m_wrist.addButton("tool_truss", VrPanel::tr("Create truss tool"), !operateMode,
+                      VrPanel::tr("Editing is disabled in Operate mode"));
+    m_wrist.addButton("tool_link", VrPanel::tr("Link tool"), !operateMode,
+                      VrPanel::tr("Editing is disabled in Operate mode"));
+    m_wrist.addButton("tool_fixture", VrPanel::tr("Place fixture tool"), !operateMode,
+                      VrPanel::tr("Editing is disabled in Operate mode"));
+
+    m_radial.clear();
+    m_radial.addLabel(VrPanel::tr("Mode: %1").arg(m_modeBadge));
+    QStringList typeItems;
+    for (TrussType type : trussTypes())
+        typeItems << trussTypeName(type);
+    m_radial.addList("truss_type", VrPanel::tr("Truss type"), typeItems, int(m_trussType));
+    m_radial.addList("truss_profile", VrPanel::tr("Truss profile"),
+                     QStringList{ trussTypeName(TrussType::Box),
+                                  trussTypeName(TrussType::Triangle),
+                                  trussTypeName(TrussType::Ladder) },
+                     m_trussProfile == TrussType::Triangle ? 1 :
+                     (m_trussProfile == TrussType::Ladder ? 2 : 0));
+    m_radial.addStepper("truss_length", VrPanel::tr("Length"), m_trussLength,
+                        0.5, 12.0, 0.5, !operateMode,
+                        VrPanel::tr("Editing is disabled in Operate mode"));
+    m_radial.addButton("tool_truss", VrPanel::tr("Create truss"), !operateMode,
+                       VrPanel::tr("Editing is disabled in Operate mode"));
+    m_radial.addList("fixture_list", VrPanel::tr("Patched, unplaced fixtures"),
+                     unplacedFixtureNames, 0, !operateMode && !unplacedFixtureNames.isEmpty(),
+                     operateMode ? VrPanel::tr("Editing is disabled in Operate mode")
+                                 : VrPanel::tr("No patched-but-unplaced fixtures"));
+    m_radial.addButton("tool_fixture", VrPanel::tr("Place selected fixture"),
+                       !operateMode && !unplacedFixtureNames.isEmpty() && !unplacedFixtureIds.isEmpty(),
+                       VrPanel::tr("Select a patched, unplaced fixture first"));
+    m_radial.addButton("undo", VrPanel::tr("Undo"), !operateMode);
+    m_radial.addButton("redo", VrPanel::tr("Redo"), !operateMode);
+    m_radial.addButton("recenter", VrPanel::tr("Recenter VR"));
+
+    VrInteractionPreview preview;
+    preview.selected = selection;
+    preview.operateMode = operateMode;
+    buildPropertyPanel(preview, m_scene, operateMode);
+}
+
+bool VrHostUi::processEvent(const VrUiEvent &event, VrUiCommand &command) const
+{
+    command = VrUiCommand();
+    command.widgetId = event.widgetId;
+    command.boolValue = event.boolValue;
+    command.value = event.value;
+    command.intValue = event.selected;
+    if (event.widgetId == "live_preview")
+        command.type = VrUiCommandType::LivePreviewToggled;
+    else if (event.widgetId == "ambient")
+        command.type = VrUiCommandType::AmbientChanged;
+    else if (event.widgetId == "passthrough")
+        command.type = VrUiCommandType::PassthroughChanged;
+    else if (event.widgetId == "undo")
+        command.type = VrUiCommandType::Undo;
+    else if (event.widgetId == "redo")
+        command.type = VrUiCommandType::Redo;
+    else if (event.widgetId == "recenter")
+        command.type = VrUiCommandType::Recenter;
+    else if (event.widgetId == "delete" || event.widgetId == "prop_delete")
+        command.type = VrUiCommandType::DeleteSelection;
+    else if (event.widgetId == "tool_select")
+    {
+        command.type = VrUiCommandType::ToolSelected;
+        command.intValue = int(VrTool::Select);
+    }
+    else if (event.widgetId == "tool_truss")
+    {
+        command.type = VrUiCommandType::ToolSelected;
+        command.intValue = int(VrTool::CreateTruss);
+    }
+    else if (event.widgetId == "tool_link")
+    {
+        command.type = VrUiCommandType::ToolSelected;
+        command.intValue = int(VrTool::Link);
+    }
+    else if (event.widgetId == "tool_fixture")
+    {
+        command.type = VrUiCommandType::ToolSelected;
+        command.intValue = int(VrTool::PlaceFixture);
+    }
+    else if (event.widgetId == "truss_type")
+    {
+        command.type = VrUiCommandType::TrussParamsChanged;
+        command.stringValue = "type";
+    }
+    else if (event.widgetId == "truss_profile")
+    {
+        command.type = VrUiCommandType::TrussParamsChanged;
+        command.stringValue = "profile";
+    }
+    else if (event.widgetId == "truss_length")
+    {
+        command.type = VrUiCommandType::TrussParamsChanged;
+        command.stringValue = "length";
+    }
+    else if (event.widgetId == "fixture_list")
+        command.type = VrUiCommandType::FixtureSelected;
+    else if (event.widgetId == "prop_place_floor")
+        command.type = VrUiCommandType::TrussPlaceOnFloor;
+    else if (event.widgetId == "prop_unlink")
+        command.type = VrUiCommandType::TrussUnlink;
+    else if (event.widgetId.startsWith("prop_"))
+        command.type = (m_selection.type == VrObjectType::Fixture)
+                ? VrUiCommandType::FixturePropertyChanged
+                : VrUiCommandType::TrussPropertyChanged;
+    else if (event.widgetId == "left_handed")
+        command.type = VrUiCommandType::LeftHandedToggled;
+    else if (event.widgetId == "vignette" || event.widgetId == "seated" || event.widgetId == "haptics")
+        command.type = VrUiCommandType::ComfortToggled;
+    else if (event.widgetId == "snap_grid" || event.widgetId == "snap_angle")
+        command.type = VrUiCommandType::SnapChanged;
+    else
+        return false;
+    return true;
+}
+
+} // namespace vr
+} // namespace preview3d

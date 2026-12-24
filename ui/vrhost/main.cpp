@@ -10,6 +10,9 @@
 #include <QCoreApplication>
 #include <QGuiApplication>
 #include <QTextStream>
+#include <QLocale>
+#include <QTranslator>
+#include <QFileInfo>
 
 #include "host/vrhostmain.h"
 
@@ -58,6 +61,13 @@ int main(int argc, char **argv)
         QTextStream(stderr) << "qlcplus-vr-host: --endpoint and --token are required\n";
         return 2;
     }
+
+    QTranslator translator;
+    QString trDir = qEnvironmentVariable("QLC_VR_TRANSLATIONS_PATH");
+    if (trDir.isEmpty())
+        trDir = QCoreApplication::applicationDirPath() + QStringLiteral("/translations");
+    if (translator.load(QLocale(), QStringLiteral("qlcplus"), QStringLiteral("_"), trDir))
+        app.installTranslator(&translator);
 
     preview3d::vr::HostMain host(endpoint, token, parser.value(cacheOption),
                                  parser.isSet(mockOption),
