@@ -134,9 +134,10 @@ Post-M8 real-hardware fixes:
 - RT shadow rays exclude fixture geometry so emitters no longer self-shadow;
   surface lighting and specular reflections now dim and follow fixture colour
   in RT tiers instead of staying at constant ambient brightness.
-- Multi-head fixtures (LED bars/matrices, multi-segment strobes) aggregate all
-  live heads for surface lighting instead of using only head 0; VR cuboid
-  background clear colour is black.
+- Multi-head fixtures (LED bars/matrices, multi-segment strobes) emit one
+  surface light per head instead of using only head 0; VR cuboid background
+  clear colour is black; VR settings add a Show beams toggle (off = surface
+  lights only, on = beams too; persisted in VrSettings and desktop VR dialog).
 
 M8 release checklist status:
 - Default-off and rollback: VR settings default `enabled=false`; disabling VR stops the host; deleting the helper leaves normal QLC+ 4 and projects working.

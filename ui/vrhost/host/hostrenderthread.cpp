@@ -1084,6 +1084,7 @@ void HostRenderThread::runOpenXr()
                 case VrUiCommandType::ComfortToggled:
                 case VrUiCommandType::SnapChanged:
                 case VrUiCommandType::HapticsToggled:
+                case VrUiCommandType::BeamsToggled:
                 case VrUiCommandType::FreeLookToggled:
                 {
                     VrSettings updated = settings;
@@ -1112,6 +1113,11 @@ void HostRenderThread::runOpenXr()
                     {
                         updated.haptics = cmd.boolValue;
                         data["haptics"] = updated.haptics;
+                    }
+                    else if (cmd.widgetId == "show_beams")
+                    {
+                        updated.showBeams = cmd.boolValue;
+                        data["showBeams"] = updated.showBeams;
                     }
                     else if (cmd.widgetId == "snap_grid")
                     {

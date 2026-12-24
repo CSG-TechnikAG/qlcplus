@@ -85,6 +85,7 @@ void VrLifecycle_Test::settingsDefaultsAndRoundTrip()
     QCOMPARE(s.passthroughBlend, 0.0);
     QCOMPARE(s.snapTurnDegrees, 30);
     QCOMPARE(s.comfortVignette, true);
+    QCOMPARE(s.showBeams, true);
     QCOMPARE(s.renderScale, 1.0);
     QCOMPARE(s.qualityTier, QString("auto"));
     QVERIFY(s.panelDistance >= 1.0);
@@ -102,6 +103,7 @@ void VrLifecycle_Test::settingsDefaultsAndRoundTrip()
     s.originX = 1.5;
     s.originY = -0.5;
     s.originYaw = 45.0;
+    s.showBeams = false;
     s.save();
     const VrSettings loaded = VrSettings::load();
     QCOMPARE(loaded, s);

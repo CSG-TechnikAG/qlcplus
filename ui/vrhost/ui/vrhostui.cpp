@@ -206,6 +206,7 @@ void VrHostUi::update(const VrSettings &settings, bool operateMode, bool livePre
     m_wrist.addToggle("seated", VrPanel::tr("Seated mode"), settings.seatedMode);
     m_wrist.addToggle("haptics", VrPanel::tr("Controller haptics"), settings.haptics);
     m_wrist.addToggle("free_look", VrPanel::tr("Free look (yaw + pitch)"), settings.freeLook);
+    m_wrist.addToggle("show_beams", VrPanel::tr("Show beams"), settings.showBeams);
     m_wrist.setColumn(1);
     m_wrist.addSlider("ambient", VrPanel::tr("Ambient light"), ambient * 100.0,
                       0.0, 100.0, 5.0, true);
@@ -391,6 +392,8 @@ bool VrHostUi::processEvent(const VrUiEvent &event, VrUiCommand &command) const
         command.type = VrUiCommandType::LeftHandedToggled;
     else if (event.widgetId == "vignette" || event.widgetId == "seated" || event.widgetId == "haptics")
         command.type = VrUiCommandType::ComfortToggled;
+    else if (event.widgetId == "show_beams")
+        command.type = VrUiCommandType::BeamsToggled;
     else if (event.widgetId == "snap_grid" || event.widgetId == "snap_angle")
         command.type = VrUiCommandType::SnapChanged;
     else if (event.widgetId == "quality_tier")

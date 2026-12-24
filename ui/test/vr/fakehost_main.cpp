@@ -36,6 +36,7 @@ struct Report
     double lastPassthroughBlend = -1.0;
     bool lastLeftHanded = false;
     bool lastComfortVignette = true;
+    bool lastShowBeams = true;
     QString lastQualityTier;
     QJsonArray modeHistory;
 };
@@ -58,6 +59,7 @@ void writeReport(const QString &path, const Report &report, int exitCode)
     obj["lastPassthroughBlend"] = report.lastPassthroughBlend;
     obj["lastLeftHanded"] = report.lastLeftHanded;
     obj["lastComfortVignette"] = report.lastComfortVignette;
+    obj["lastShowBeams"] = report.lastShowBeams;
     obj["lastQualityTier"] = report.lastQualityTier;
     obj["modeHistory"] = report.modeHistory;
     obj["exitCode"] = exitCode;
@@ -219,6 +221,7 @@ int main(int argc, char **argv)
                     settingsEvent.name = "settings";
                     settingsEvent.data = QVariantMap{{"leftHanded", true},
                                                      {"comfortVignette", false},
+                                                     {"showBeams", false},
                                                      {"qualityTier", "raster"},
                                                      {"gridSnap", 0.5}};
                     ipc.send(MessageType::UiEvent, encodeUiEvent(settingsEvent));
@@ -289,6 +292,7 @@ int main(int argc, char **argv)
                     report.lastPassthroughBlend = msg.values.value("passthroughBlend", -1.0).toDouble();
                     report.lastLeftHanded = msg.values.value("leftHanded", false).toBool();
                     report.lastComfortVignette = msg.values.value("comfortVignette", true).toBool();
+                    report.lastShowBeams = msg.values.value("showBeams", true).toBool();
                     report.lastQualityTier = msg.values.value("qualityTier").toString();
                     if (msg.mode >= 0)
                         report.modeHistory.append(msg.mode);

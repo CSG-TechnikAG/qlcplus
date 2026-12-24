@@ -436,7 +436,8 @@ Preview3DSceneFrame HostSceneTranslator::buildFrame(
         ++m_stats.fixtures;
     }
 
-    if (m_live.source != LiveSource::None || m_scene.beamPreview)
+    if (settings.showBeams &&
+        (m_live.source != LiveSource::None || m_scene.beamPreview))
     {
         for (const FixtureInstance &fi : frame.fixtures)
         {

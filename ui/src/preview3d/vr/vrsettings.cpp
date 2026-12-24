@@ -30,6 +30,7 @@ const QString kSeated = VR_KEY_PREFIX + QStringLiteral("seatedMode");
 const QString kSeatedOffset = VR_KEY_PREFIX + QStringLiteral("seatedOffset");
 const QString kLeftHanded = VR_KEY_PREFIX + QStringLiteral("leftHanded");
 const QString kHaptics = VR_KEY_PREFIX + QStringLiteral("haptics");
+const QString kShowBeams = VR_KEY_PREFIX + QStringLiteral("showBeams");
 const QString kPanelScale = VR_KEY_PREFIX + QStringLiteral("panelScale");
 const QString kPanelDistance = VR_KEY_PREFIX + QStringLiteral("panelDistance");
 const QString kGridSnap = VR_KEY_PREFIX + QStringLiteral("gridSnap");
@@ -54,6 +55,7 @@ bool VrSettings::operator==(const VrSettings &o) const
            comfortVignette == o.comfortVignette && seatedMode == o.seatedMode &&
            qFuzzyCompare(seatedOffset + 1.0, o.seatedOffset + 1.0) &&
            leftHanded == o.leftHanded && haptics == o.haptics &&
+           showBeams == o.showBeams &&
            qFuzzyCompare(panelScale + 1.0, o.panelScale + 1.0) &&
            qFuzzyCompare(panelDistance + 1.0, o.panelDistance + 1.0) &&
            qFuzzyCompare(gridSnap + 1.0, o.gridSnap + 1.0) &&
@@ -111,6 +113,7 @@ QVariantMap VrSettings::toVariantMap() const
     map["seatedOffset"] = seatedOffset;
     map["leftHanded"] = leftHanded;
     map["haptics"] = haptics;
+    map["showBeams"] = showBeams;
     map["panelScale"] = panelScale;
     map["panelDistance"] = panelDistance;
     map["gridSnap"] = gridSnap;
@@ -141,6 +144,7 @@ VrSettings VrSettings::fromVariantMap(const QVariantMap &map)
     s.seatedOffset = map.value("seatedOffset", s.seatedOffset).toDouble();
     s.leftHanded = map.value("leftHanded", s.leftHanded).toBool();
     s.haptics = map.value("haptics", s.haptics).toBool();
+    s.showBeams = map.value("showBeams", s.showBeams).toBool();
     s.panelScale = map.value("panelScale", s.panelScale).toDouble();
     s.panelDistance = map.value("panelDistance", s.panelDistance).toDouble();
     s.gridSnap = map.value("gridSnap", s.gridSnap).toDouble();
@@ -173,6 +177,7 @@ VrSettings VrSettings::load()
     s.seatedOffset = settings.value(kSeatedOffset, s.seatedOffset).toDouble();
     s.leftHanded = settings.value(kLeftHanded, false).toBool();
     s.haptics = settings.value(kHaptics, true).toBool();
+    s.showBeams = settings.value(kShowBeams, true).toBool();
     s.panelScale = settings.value(kPanelScale, s.panelScale).toDouble();
     s.panelDistance = settings.value(kPanelDistance, s.panelDistance).toDouble();
     if (qAbs(s.panelDistance - 0.65) < 0.002)
@@ -208,6 +213,7 @@ void VrSettings::save() const
     settings.setValue(kSeatedOffset, normalized.seatedOffset);
     settings.setValue(kLeftHanded, normalized.leftHanded);
     settings.setValue(kHaptics, normalized.haptics);
+    settings.setValue(kShowBeams, normalized.showBeams);
     settings.setValue(kPanelScale, normalized.panelScale);
     settings.setValue(kPanelDistance, normalized.panelDistance);
     settings.setValue(kGridSnap, normalized.gridSnap);

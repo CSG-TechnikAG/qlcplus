@@ -176,6 +176,16 @@ void VrInteraction_Test::hostUiCommandsAndDisabledStates()
     const VrPanel &wrist = ui.wristPanel();
     QVERIFY(wrist.widget("live_preview") != nullptr);
     QVERIFY(wrist.widget("live_preview")->enabled);
+    QVERIFY(wrist.widget("show_beams") != nullptr);
+    QVERIFY(wrist.widget("show_beams")->enabled);
+    QCOMPARE(wrist.widget("show_beams")->boolValue, true);
+    VrUiEvent beamsEvent;
+    VrUiCommand beamsCmd;
+    beamsEvent.widgetId = "show_beams";
+    beamsEvent.boolValue = false;
+    QVERIFY(ui.processEvent(beamsEvent, beamsCmd));
+    QCOMPARE(beamsCmd.type, VrUiCommandType::BeamsToggled);
+    QCOMPARE(beamsCmd.boolValue, false);
     QVERIFY(ui.radialPanel().widget("undo")->enabled);
     QVERIFY(!wrist.widget("passthrough")->enabled);
     QVERIFY(!wrist.widget("passthrough")->disabledReason.isEmpty());

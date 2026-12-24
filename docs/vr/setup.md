@@ -53,8 +53,10 @@ Operate mode is view-only and hides the tool bar.
 - **Bottom bar (Design)**: tool modes (Select, Truss, Link, Fixture, Align)
   with icons and labels; the rightmost cog toggles the Settings panel (live
   preview, ambient/passthrough sliders, comfort/handedness/snap/free-look
-  toggles and snap/quality selectors). In Operate mode the tool bar hides and
-  all edit tools are deselected; Settings stays reachable from the Menu panel.
+  toggles, Show beams toggle and snap/quality selectors; Show beams off keeps
+  surface lighting/reflections and hides volumetric beam cones). In Operate
+  mode the tool bar hides and all edit tools are deselected; Settings stays
+  reachable from the Menu panel.
 - **Top-right switch**: Design/Operate segmented control mirroring the desktop
   mode toggle.
 

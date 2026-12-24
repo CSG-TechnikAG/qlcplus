@@ -74,6 +74,7 @@ namespace
 {
 
 const int P3D_MAX_ENV_TEXTURES = 8;
+const int P3D_MAX_LIGHTS = 128;
 
 struct P3DVertex
 {
@@ -1190,7 +1191,7 @@ bool Preview3DVulkanRenderer::Impl::createSceneResources(QString *error)
     if (!createBuffer(sizeof(P3DUniforms), VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT,
                       VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
                       uboBuffer, uboMemory) ||
-        !createBuffer(64 * sizeof(P3DLight), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+        !createBuffer(P3D_MAX_LIGHTS * sizeof(P3DLight), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
                       VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
                       lightsBuffer, lightsMemory))
     {
@@ -1198,7 +1199,7 @@ bool Preview3DVulkanRenderer::Impl::createSceneResources(QString *error)
         return false;
     }
     vkMapMemory(device, uboMemory, 0, sizeof(P3DUniforms), 0, &uboMapped);
-    vkMapMemory(device, lightsMemory, 0, 64 * sizeof(P3DLight), 0, &lightsMapped);
+    vkMapMemory(device, lightsMemory, 0, P3D_MAX_LIGHTS * sizeof(P3DLight), 0, &lightsMapped);
 
     VkDescriptorPoolSize poolSizes[4]{};
     poolSizes[0].type = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
@@ -1248,7 +1249,7 @@ bool Preview3DVulkanRenderer::Impl::createSceneResources(QString *error)
         return false;
 
     VkDescriptorBufferInfo uboInfo{ uboBuffer, 0, sizeof(P3DUniforms) };
-    VkDescriptorBufferInfo lightInfo{ lightsBuffer, 0, 64 * sizeof(P3DLight) };
+    VkDescriptorBufferInfo lightInfo{ lightsBuffer, 0, P3D_MAX_LIGHTS * sizeof(P3DLight) };
     VkWriteDescriptorSet writes[4]{};
     writes[0].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
     writes[0].dstSet = sceneSet;
@@ -2019,75 +2020,23 @@ void Preview3DVulkanRenderer::Impl::buildLights(
         const Preview3DSceneFrame &frame, std::vector<P3DLight> &out) const
 {
     out.clear();
-    for (const FixtureInstance &fi : frame.fixtures)
-    {
-        if (!fi.visible || out.size() >= 64)
-            continue;
-        if (fi.model == FixtureModel::Smoke && !fi.hasLight)
-            continue;
-        double intensity = 0.0;
-        QVector3D linearColor(0.0f, 0.0f, 0.0f);
-        if (fi.live)
-        {
-            if (fi.model == FixtureModel::Smoke)
-            {
-                intensity = fi.lightIntensity;
-                linearColor = srgbToLinear(fi.lightColor).toVector3D();
-            }
-            else if (!fi.liveHeads.isEmpty())
-            {
-                // Multi-head fixtures (LED bars/matrices, multi-segment
-                // strobes) must reflect all heads, not just head 0 which may
-                // be permanently white or off.
-                const int count = fi.liveHeads.size();
-                QVector3D weighted(0.0f, 0.0f, 0.0f);
-                double total = 0.0;
-                for (int i = 0; i < count; ++i)
-                {
-                    const double headIntensity = (i < fi.liveHeadIntensity.size())
-                            ? qBound(0.0, fi.liveHeadIntensity.at(i), 1.0)
-                            : qBound(0.0, fi.liveIntensity, 1.0);
-                    if (headIntensity <= 0.0)
-                        continue;
-                    const QVector4D headLinear = srgbToLinear(fi.liveHeads.at(i));
-                    weighted += headLinear.toVector3D() * float(headIntensity);
-                    total += headIntensity;
-                }
-                if (total > 0.0)
-                {
-                    linearColor = weighted / float(total);
-                    intensity = total / double(count);
-                }
-            }
-            else
-            {
-                intensity = fi.liveIntensity;
-                linearColor = srgbToLinear(fi.liveColor).toVector3D();
-            }
-        }
-        else if (frame.beamPreview)
-        {
-            intensity = 1.0;
-            linearColor = srgbToLinear(fi.color).toVector3D();
-        }
-        if (intensity <= 0.005 || linearColor.lengthSquared() <= 1e-12f)
-            continue;
-
-        const QQuaternion rot = fixtureRot(fi);
-        QVector3D forward = rot.rotatedVector(QVector3D(0, 1, 0)).normalized();
-        if (fi.live && fi.liveDirValid)
-            forward = fi.liveDir.normalized();
-        const QVector3D origin = fi.pos + forward * (qMax(0.05f, fi.size.y()) * 0.5f + 0.02f);
-        const float halfAngle = qDegreesToRadians(qBound(2.0, fi.beamDeg, 170.0) * 0.5f);
-
+    const double diag = qMax(8.0, 2.0 * qMax(frame.roomX1 - frame.roomX0,
+                                             frame.roomY1 - frame.roomY0));
+    const double range = qBound(6.0, diag, 80.0);
+    const bool castShadows = (activeTier != Tier::Raster);
+    auto appendLight = [&](const QVector3D &origin, const QVector3D &forward,
+                           const QVector3D &linearColor, double intensity,
+                           double beamDeg) {
+        if (intensity <= 0.005 || linearColor.lengthSquared() <= 1e-12f ||
+            out.size() >= P3D_MAX_LIGHTS)
+            return;
+        const float halfAngle = qDegreesToRadians(qBound(2.0, beamDeg, 170.0) * 0.5f);
         P3DLight light{};
         light.origin[0] = origin.x(); light.origin[1] = origin.y();
         light.origin[2] = origin.z(); light.origin[3] = 0.0f; // spot
         light.direction[0] = forward.x(); light.direction[1] = forward.y();
         light.direction[2] = forward.z();
-        const double diag = qMax(8.0, 2.0 * qMax(frame.roomX1 - frame.roomX0,
-                                                 frame.roomY1 - frame.roomY0));
-        light.direction[3] = float(qBound(6.0, diag, 80.0));
+        light.direction[3] = float(range);
         light.colorIntensity[0] = linearColor.x();
         light.colorIntensity[1] = linearColor.y();
         light.colorIntensity[2] = linearColor.z();
@@ -2095,8 +2044,89 @@ void Preview3DVulkanRenderer::Impl::buildLights(
         light.params[0] = qCos(halfAngle * 1.05f);
         light.params[1] = qCos(halfAngle * 0.75f);
         light.params[2] = 0.05f;
-        light.params[3] = (activeTier == Tier::Raster) ? 0.0f : 1.0f;
+        light.params[3] = castShadows ? 1.0f : 0.0f;
         out.push_back(light);
+    };
+
+    for (const FixtureInstance &fi : frame.fixtures)
+    {
+        if (out.size() >= P3D_MAX_LIGHTS)
+            break;
+        if (!fi.visible)
+            continue;
+        if (fi.model == FixtureModel::Smoke && !fi.hasLight)
+            continue;
+
+        const QQuaternion rot = fixtureRot(fi);
+        QVector3D forward = rot.rotatedVector(QVector3D(0, 1, 0)).normalized();
+        if (fi.live && fi.liveDirValid)
+            forward = fi.liveDir.normalized();
+        const double forwardOffset = qMax(0.05f, fi.size.y()) * 0.5 + 0.02;
+
+        if (fi.live)
+        {
+            if (fi.model == FixtureModel::Smoke)
+            {
+                appendLight(fi.pos + forward * float(forwardOffset), forward,
+                            srgbToLinear(fi.lightColor).toVector3D(),
+                            fi.lightIntensity, fi.beamDeg);
+            }
+            else if (!fi.liveHeads.isEmpty())
+            {
+                // Emit one surface light per head so LED bars/matrices and
+                // multi-segment strobes light the scene head by head.
+                const int count = fi.liveHeads.size();
+                int cols = qMax(1, fi.ledCols);
+                int rows = qMax(1, fi.ledRows);
+                if (cols * rows != count)
+                {
+                    if (cols > 1 && rows > 1)
+                        rows = qMax(1, (count + cols - 1) / cols);
+                    else if (cols > 1)
+                        cols = count;
+                    else if (rows > 1)
+                        rows = count;
+                    else
+                    {
+                        cols = count;
+                        rows = 1;
+                    }
+                }
+                for (int i = 0; i < count && out.size() < P3D_MAX_LIGHTS; ++i)
+                {
+                    const double headIntensity = (i < fi.liveHeadIntensity.size())
+                            ? qBound(0.0, fi.liveHeadIntensity.at(i), 1.0)
+                            : qBound(0.0, fi.liveIntensity, 1.0);
+                    if (headIntensity <= 0.005)
+                        continue;
+                    const QVector3D linear = srgbToLinear(fi.liveHeads.at(i)).toVector3D();
+                    if (linear.lengthSquared() <= 1e-12f)
+                        continue;
+                    const int col = i % cols;
+                    const int row = qMin(rows - 1, i / cols);
+                    const float lx = (cols > 1)
+                            ? float(-fi.size.x() * 0.5 + fi.size.x() * (col + 0.5) / cols)
+                            : 0.0f;
+                    const float lz = (rows > 1)
+                            ? float(-fi.size.z() * 0.5 + fi.size.z() * (row + 0.5) / rows)
+                            : 0.0f;
+                    const QVector3D origin = fi.pos + rot.rotatedVector(QVector3D(lx, 0.0f, lz))
+                            + forward * float(forwardOffset);
+                    appendLight(origin, forward, linear, headIntensity, fi.beamDeg);
+                }
+            }
+            else
+            {
+                appendLight(fi.pos + forward * float(forwardOffset), forward,
+                            srgbToLinear(fi.liveColor).toVector3D(),
+                            fi.liveIntensity, fi.beamDeg);
+            }
+        }
+        else if (frame.beamPreview)
+        {
+            appendLight(fi.pos + forward * float(forwardOffset), forward,
+                        srgbToLinear(fi.color).toVector3D(), 1.0, fi.beamDeg);
+        }
     }
 }
 

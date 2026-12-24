@@ -110,7 +110,7 @@ vec3 shade(vec3 pos, vec3 normal, vec3 albedo, vec3 viewDir, vec2 fragCoord,
     result += albedo * hemi * ambientLevel * ao * envOpacity;
 
     uint count = uint(params.y);
-    for (uint i = 0u; i < count && i < 64u; ++i)
+    for (uint i = 0u; i < count && i < 128u; ++i)
     {
         Light light = lights[i];
         vec3 toLight = light.origin.xyz - pos;

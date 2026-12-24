@@ -272,6 +272,9 @@ Preview3DSettingsDialog::Preview3DSettingsDialog(const Preview3DRenderSettings &
     m_hapticsCheck = new QCheckBox(tr("Controller haptics"), vrBox);
     m_hapticsCheck->setChecked(vrSettings.haptics);
     vrForm->addRow(QString(), m_hapticsCheck);
+    m_showBeamsCheck = new QCheckBox(tr("Show volumetric beams"), vrBox);
+    m_showBeamsCheck->setChecked(vrSettings.showBeams);
+    vrForm->addRow(QString(), m_showBeamsCheck);
 
     m_setupCheckButton = new QPushButton(tr("Check my VR setup..."), vrBox);
     m_setupCheckButton->setIcon(AppIcons::icon("vr-headset", 16));
@@ -330,6 +333,7 @@ preview3d::vr::VrSettings Preview3DSettingsDialog::vrSettings() const
     out.seatedMode = m_seatedCheck->isChecked();
     out.seatedOffset = m_seatedOffsetSpin->value();
     out.haptics = m_hapticsCheck->isChecked();
+    out.showBeams = m_showBeamsCheck->isChecked();
     out.normalize();
     return out;
 }

@@ -1636,6 +1636,36 @@ void Preview3D_Test::vulkanFixtureLightDimmingAndColor()
     averageFrame(QStringLiteral("raster"), multi, multiDimBlue);
     QVERIFY(multiDimBlue.z() > multiDimBlue.x() * 2.0f);
     QVERIFY(multiDimBlue.x() + multiDimBlue.y() + multiDimBlue.z() < multiRedSum * 0.6f);
+
+    // Two heads with different colours must produce separate surface lights.
+    Preview3DSceneFrame spots = frame;
+    FixtureInstance &bar2 = spots.fixtures[0];
+    bar2.model = FixtureModel::Bar;
+    bar2.size = QVector3D(2.0f, 0.12f, 0.12f);
+    bar2.beamDeg = 15.0;
+    bar2.ledCols = 2;
+    bar2.ledRows = 1;
+    bar2.liveColor = QColor(255, 255, 255);
+    bar2.liveIntensity = 1.0;
+    bar2.liveHeads << QColor(255, 40, 40) << QColor(40, 40, 255);
+    bar2.liveHeadIntensity << 1.0 << 1.0;
+    backend.setQualityTier(QStringLiteral("raster"));
+    QImage spotsImage;
+    QVERIFY2(backend.renderFrame(spots, spotsImage, &error), qPrintable(error));
+    int redPixels = 0, bluePixels = 0;
+    for (int y = 0; y < spotsImage.height(); ++y)
+    {
+        for (int x = 0; x < spotsImage.width(); ++x)
+        {
+            const QColor c = spotsImage.pixelColor(x, y);
+            if (c.red() > 30 && c.red() > c.blue() + 20)
+                ++redPixels;
+            if (c.blue() > 30 && c.blue() > c.red() + 20)
+                ++bluePixels;
+        }
+    }
+    QVERIFY2(redPixels > 5, qPrintable(QString("redPixels=%1").arg(redPixels)));
+    QVERIFY2(bluePixels > 5, qPrintable(QString("bluePixels=%1").arg(bluePixels)));
     backend.shutdown();
 }
 
@@ -2160,6 +2190,7 @@ void Preview3D_Test::vrUiEventsSyncSettingsAndDesignLivePreview()
         // back to the host; live preview stays a Design view flag (D2).
         QTRY_VERIFY_WITH_TIMEOUT(page.vrSettings().leftHanded &&
                                  !page.vrSettings().comfortVignette &&
+                                 !page.vrSettings().showBeams &&
                                  page.vrSettings().qualityTier == QString("raster") &&
                                  qAbs(page.vrSettings().passthroughBlend - 0.35) < 1e-6 &&
                                  qAbs(page.vrSettings().gridSnap - 0.5) < 1e-6, 3000);
@@ -2178,6 +2209,7 @@ void Preview3D_Test::vrUiEventsSyncSettingsAndDesignLivePreview()
     QVERIFY(qAbs(report.value("lastPassthroughBlend").toDouble() - 0.35) < 1e-6);
     QCOMPARE(report.value("lastLeftHanded").toBool(), true);
     QCOMPARE(report.value("lastComfortVignette").toBool(), false);
+    QCOMPARE(report.value("lastShowBeams").toBool(), false);
     QCOMPARE(report.value("lastQualityTier").toString(), QString("raster"));
     qunsetenv("QLC_VR_FAKE_MODE");
     qunsetenv("QLC_VR_FAKE_REPORT");

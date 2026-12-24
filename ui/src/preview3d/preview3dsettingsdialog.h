@@ -73,6 +73,7 @@ private:
     QCheckBox *m_seatedCheck = NULL;
     QDoubleSpinBox *m_seatedOffsetSpin = NULL;
     QCheckBox *m_hapticsCheck = NULL;
+    QCheckBox *m_showBeamsCheck = NULL;
     QPushButton *m_setupCheckButton = NULL;
 };
 

@@ -290,6 +290,8 @@ Preview3D::Preview3D(QWidget *parent, Doc *doc)
                 updated.seatedMode = event.data.value("seatedMode").toBool();
             if (event.data.contains("haptics"))
                 updated.haptics = event.data.value("haptics").toBool();
+            if (event.data.contains("showBeams"))
+                updated.showBeams = event.data.value("showBeams").toBool();
             if (event.data.contains("gridSnap"))
                 updated.gridSnap = event.data.value("gridSnap").toDouble();
             if (event.data.contains("angleSnap"))
