@@ -14,7 +14,7 @@ tested, deferred, and decided during implementation.
 | M1 — core/solver/collision/commands/schema | done | WP 1.1–1.6 done; Gate 1 core tests pass. |
 | M2 — Vulkan engine v2 | done | Offscreen Vulkan PBR/instancing/cached geometry/volumetric beams/smoke/HDR+ACES, Auto Vulkan->OpenGL->Software, ambient setting, crash guard, settings compatibility. |
 | M3 — hybrid RT/tiers | done | BLAS/TLAS ray-query shadows/AO/reflections, RT-HW/Raster selection and manual override, offscreen benchmark tool. |
-| M4 — environment import | pending | |
+| M4 — environment import | done | GLB/glTF/OBJ import + normalization/LOD/collision, embedded/linked persistence + cache, desktop Environment dialog/undo, Vulkan textured untextured-PBR/alpha + BLAS/TLAS, OpenGL simplified mesh, software cuboid notice. |
 | M5 — OpenXR host/IPC/stereo | pending | |
 | M6 — VR editing UX | pending | |
 | M7 — passthrough/alignment | pending | |
@@ -56,12 +56,37 @@ test in the build), **pending** (deferred hardware validation).
 | M3 RT tiers/benchmark | verified local | `vulkanSceneFrameAndTiers` (RT-HW active via ray query, raster fallback), `preview3d_bench` S/M/L CSV + compare; floor GPU/lavapipe CI pending |
 | M2/M3 deferred | pending | mainstream floor GPU budgets (GTX 1660/RX 580), Lavapipe CI job, hardware encoder/headset budget repeated in M5 |
 | M0.1 OpenXR probe/build gates | verified local | `qlcplus-vr-probe` builds with bundled pinned OpenXR loader; emits JSON runtime report/structured error when no runtime is active |
+| M4.1/M4.2 import + normalization | verified local + CI | `preview3denvironment_test` (16 tests: GLB/glTF/OBJ, axes/anchor/scaling, normals, LOD + collision, materials/textures/limits, Draco/KTX2 + external-ref rejection, corpus + mutation fuzz, 2M-triangle hard limit, worker job/cancel, asset store) |
+| M4.3 persistence/asset delivery | verified local + CI | `preview3denvironment_test schemaEmbeddedEnvironmentRoundTrip`, `linkedPersistenceAndHash`, `preview3dcore_test`; embedded base64-zlib writer chunks, SHA-256 hash + linked raw hash verification, session cache 0700/0600 with stale cleanup, missing/changed/corrupt fallback keeps settings |
+| M4.4 desktop Environment UI | verified local | `preview3d_test environmentImportDialogPersistenceFallback`; dialog preview-before-replace, dimensions/aspect lock/offset/yaw/collision, fit-to-room/reset/remove, stats/warnings, every edit via `SetEnvironment`, undo/redo restores cached asset; settings dialog Environment button |
+| M4.5 Vulkan/OpenGL/software rendering | verified local | `vulkanEnvironmentTexturesAndBlending` (textured floor, mipmapped sampling, blend pipeline, LOD re-upload, RT/Raster with environment BLAS), `openglSimplifiedEnvironmentFrame` (untextured mesh + cached upload), `softwareEnvironmentCuboidNoticeAndCollision` (cuboid + notice + environment BVH/collision toggle) |
+| M4.5 performance/VRAM | verified local (RTX 4090) | `preview3d_bench` @1832x1920: S+250k env GPU p50 3.37 ms RT-HW / 3.44 ms Raster; L+250k env GPU p50 27.19 ms RT-HW (L already has 10k truss segments); S+2M env first-frame CPU upload 593 ms, GPU p50 21.1 ms; 6,000,756 static verts ≈ 384 MB vertex buffer |
+| M4.5 deferred | pending | exact VRAM/budget instrumentation on floor GPUs (GTX 1660 / RX 580), Windows Vulkan validation; textured PBR env on hardware lab matrix |
 
 M1.3 beam collision differences vs legacy capsules: truss chords/braces use
 triangle prisms (slightly smaller radius than the old 30/18 mm capsules), so
 grazing rays can pass; the stage is a solid box from floor to deck top instead
 of a thin deck slab; room walls/floor unchanged. Fixture bodies are in the
 shared collision world and excluded per emitter with `ignoreFixtureId`.
+
+M4 environment notes:
+- Limits: 2,000,000 triangles, 512 MB source file, 4096 px texture edge, 10k
+  nodes, 1024 materials, 512 textures; external buffers/textures/materials must
+  stay inside the model folder (symlinks are canonicalized/rejected). Draco,
+  meshopt and KTX2/Basis compression are rejected with export guidance.
+- Material mapping: opaque/masked triangles occlude in CPU BVH and Vulkan
+  static BLAS/TLAS; alpha-blended triangles are rendered in a separate blend
+  pass and excluded from collision. Vulkan supports baseColor textures with
+  CPU-generated mip chains (8 texture slots; extras fall back to base color),
+  and uses metallic/roughness for PBR specular. OpenGL per D6 shows an
+  untextured base-color simplified mesh; software shows the cuboid with a
+  persistent notice and uses cuboid-only beam bounds.
+- Environment dimensions are stored as the source of truth: imported geometry
+  is normalized to bottom-center anchor and runtime-scaled to the descriptor
+  W x D x H (uniform or free), offset, and yaw around the room center/floor.
+  Linked files reimport asynchronously after cache miss and must reproduce the
+  saved normalized SHA-256 hash; mismatch/missing uses the cuboid and keeps
+  descriptor settings.
 
 ## Build and test notes
 

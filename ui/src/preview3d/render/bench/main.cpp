@@ -15,11 +15,12 @@
 
 #include "vulkanrenderer.h"
 #include "preview3dsceneframe.h"
+#include "environment/importedmodel.h"
 
 namespace
 {
 
-Preview3DSceneFrame makeScene(const QString &name)
+Preview3DSceneFrame makeScene(const QString &name, int envTriangles)
 {
     Preview3DSceneFrame f;
     const bool m = (name == "M");
@@ -120,6 +121,57 @@ Preview3DSceneFrame makeScene(const QString &name)
         s.haze = false;
         f.smoke << s;
     }
+    if (envTriangles > 0)
+    {
+        preview3d::ImportedModel model;
+        preview3d::ImportedMaterial mat;
+        mat.name = "Benchmark";
+        mat.baseColor = QColor(120, 132, 148);
+        mat.roughness = 0.85;
+        model.materials << mat;
+        preview3d::ImportedMeshPart part;
+        part.name = "EnvironmentGrid";
+        part.materialIndex = 0;
+        int cells = qMax(1, int(qSqrt(envTriangles / 2.0)));
+        while (2 * cells * cells > envTriangles && cells > 1)
+            --cells;
+        for (int y = 0; y <= cells; ++y)
+            for (int x = 0; x <= cells; ++x)
+            {
+                part.positions << QVector3D(float(-5.0 + 10.0 * x / cells),
+                                             float(-4.0 + 8.0 * y / cells), 0.0f);
+                part.normals << QVector3D(0, 0, 1);
+                part.texCoords << QVector2D(float(x) / cells, float(y) / cells);
+            }
+        for (int y = 0; y < cells; ++y)
+            for (int x = 0; x < cells; ++x)
+            {
+                const quint32 a = quint32(y * (cells + 1) + x);
+                const quint32 b = a + 1;
+                const quint32 c = a + quint32(cells + 1);
+                const quint32 d = c + 1;
+                part.indices << a << c << b << b << c << d;
+            }
+        model.parts << part;
+        model.normalizedBoundsMin = QVector3D(-5, -4, 0);
+        model.normalizedBoundsMax = QVector3D(5, 4, 0.01f);
+        model.sourceBoundsMin = model.normalizedBoundsMin;
+        model.sourceBoundsMax = model.normalizedBoundsMax;
+        model.sourceTriangles = model.triangleCount();
+        const QByteArray bytes = model.encode();
+        QSharedPointer<preview3d::EnvironmentAsset> asset(new preview3d::EnvironmentAsset);
+        asset->model = model;
+        asset->bytes = bytes;
+        asset->hash = preview3d::environmentHash(bytes);
+        asset->model.assetHash = asset->hash;
+        f.environment.mode = preview3d::EnvironmentMode::Imported;
+        f.environment.name = "benchmark-grid";
+        f.environment.sourceHash = asset->hash;
+        f.environment.embedded = true;
+        f.environment.collision = true;
+        f.environment.dimensions = QVector3D(10, 8, 4.0f);
+        f.environmentAsset = asset;
+    }
     return f;
 }
 
@@ -156,7 +208,7 @@ bool runCompare(const QString &baselinePath, const QString &newPath, QString *er
             const QStringList cols = line.split(',');
             if (cols.size() < 7)
                 continue;
-            const QString key = cols.mid(0, 4).join('|');
+            const QString key = cols.mid(0, 3).join('|');
             out[key] << cols.at(5).toDouble();
         }
         return true;
@@ -189,6 +241,7 @@ int main(int argc, char **argv)
     QString tier = "auto";
     double scale = 1.0;
     int frames = 30;
+    int envTriangles = 0;
     QString csvPath;
     QString compareBase;
     const QStringList args = app.arguments();
@@ -202,6 +255,8 @@ int main(int argc, char **argv)
             scale = args.at(++i).toDouble();
         else if (args.at(i) == "--frames" && i + 1 < args.size())
             frames = qMax(1, args.at(++i).toInt());
+        else if (args.at(i) == "--env-tris" && i + 1 < args.size())
+            envTriangles = qMax(0, args.at(++i).toInt());
         else if (args.at(i) == "--csv" && i + 1 < args.size())
             csvPath = args.at(++i);
         else if (args.at(i) == "--compare" && i + 1 < args.size())
@@ -234,7 +289,7 @@ int main(int argc, char **argv)
         out << "error: " << error << "\n";
         return 2;
     }
-    Preview3DSceneFrame frame = makeScene(sceneName);
+    Preview3DSceneFrame frame = makeScene(sceneName, envTriangles);
     frame.resolutionScale = scale;
 
     QFile csvFile;

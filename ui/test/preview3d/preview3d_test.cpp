@@ -37,9 +37,190 @@
 #include "vulkanrenderer.h"
 #endif
 #include "persistence/preview3dschema.h"
+#include "environment/environmentimporter.h"
+#include "environment/environmentasset.h"
+#include "environment/assetstore.h"
+#include "preview3denvironmentdialog.h"
 #include <QXmlStreamWriter>
 #include <QXmlStreamReader>
+#include <QBuffer>
+#include <QFile>
+#include <QImage>
+#include <QTemporaryDir>
+#include <QDataStream>
+#include <QDoubleSpinBox>
+#include <QCheckBox>
+#include <QSignalSpy>
+#include <cstring>
 #include "../../../engine/test/common/resource_paths.h"
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+
+namespace
+{
+
+QByteArray testEnvPng()
+{
+    QImage img(2, 2, QImage::Format_RGBA8888);
+    img.setPixelColor(0, 0, QColor(255, 40, 40));
+    img.setPixelColor(1, 0, QColor(255, 230, 230));
+    img.setPixelColor(0, 1, QColor(40, 40, 255));
+    img.setPixelColor(1, 1, QColor(255, 40, 40));
+    QByteArray bytes;
+    QBuffer buffer(&bytes);
+    buffer.open(QIODevice::WriteOnly);
+    img.save(&buffer, "PNG");
+    return bytes;
+}
+
+QSharedPointer<const preview3d::EnvironmentAsset> makeTestEnvironmentAsset(bool withBlend = false)
+{
+    preview3d::ImportedModel model;
+    preview3d::ImportedMaterial textured;
+    textured.name = "Checkered";
+    textured.baseColor = QColor(255, 255, 255);
+    textured.metallic = 0.0;
+    textured.roughness = 0.8;
+    textured.textureData = testEnvPng();
+    textured.textureName = "grid";
+    preview3d::ImportedMaterial blended;
+    blended.name = "Glass";
+    blended.baseColor = QColor(40, 120, 255, 120);
+    blended.alphaMode = preview3d::ImportedMaterial::AlphaMode::Blend;
+    blended.roughness = 0.2;
+    model.materials << textured << blended;
+
+    const int n = 6;
+    preview3d::ImportedMeshPart floor;
+    floor.name = "Floor";
+    floor.materialIndex = 0;
+    for (int y = 0; y <= n; ++y)
+    {
+        for (int x = 0; x <= n; ++x)
+        {
+            floor.positions << QVector3D(-1.5f + 3.0f * x / n, -1.5f + 3.0f * y / n, 0.0f);
+            floor.normals << QVector3D(0, 0, 1);
+            floor.texCoords << QVector2D(float(x) / n, float(y) / n);
+        }
+    }
+    for (int y = 0; y < n; ++y)
+    {
+        for (int x = 0; x < n; ++x)
+        {
+            const quint32 a = quint32(y * (n + 1) + x);
+            const quint32 b = a + 1;
+            const quint32 c = a + quint32(n + 1);
+            const quint32 d = c + 1;
+            floor.indices << a << c << b << b << c << d;
+        }
+    }
+    floor.lod1Indices = floor.indices.mid(0, floor.indices.size() > 12
+                                          ? (floor.indices.size() / 2) : floor.indices.size());
+    floor.lod2Indices = floor.indices.mid(0, floor.indices.size() > 12
+                                          ? (floor.indices.size() / 4) : floor.indices.size());
+    model.parts << floor;
+
+    if (withBlend)
+    {
+        preview3d::ImportedMeshPart pane;
+        pane.name = "Pane";
+        pane.materialIndex = 1;
+        pane.positions = { QVector3D(-0.8f, -0.4f, 0.4f), QVector3D(0.8f, -0.4f, 0.4f),
+                           QVector3D(0.8f, 0.6f, 1.4f), QVector3D(-0.8f, 0.6f, 1.4f) };
+        pane.normals = { QVector3D(0, -1, 0), QVector3D(0, -1, 0),
+                         QVector3D(0, -1, 0), QVector3D(0, -1, 0) };
+        pane.texCoords = { QVector2D(0, 0), QVector2D(1, 0),
+                           QVector2D(1, 1), QVector2D(0, 1) };
+        pane.indices = { 0, 1, 2, 0, 2, 3 };
+        model.parts << pane;
+    }
+    model.normalizedBoundsMin = QVector3D(-1.5f, -1.5f, 0.0f);
+    model.normalizedBoundsMax = QVector3D(1.5f, 1.5f, withBlend ? 1.4f : 0.01f);
+    model.sourceBoundsMin = model.normalizedBoundsMin;
+    model.sourceBoundsMax = model.normalizedBoundsMax;
+    model.sourceTriangles = model.triangleCount();
+    const QByteArray bytes = model.encode();
+    QString error;
+    return preview3d::EnvironmentAsset::fromBytes(bytes, preview3d::environmentHash(bytes), &error);
+}
+
+preview3d::EnvironmentDesc testEnvironmentDesc(const QSharedPointer<const preview3d::EnvironmentAsset> &asset)
+{
+    preview3d::EnvironmentDesc env;
+    env.mode = preview3d::EnvironmentMode::Imported;
+    env.name = "test.glb";
+    env.sourceHash = asset->hash;
+    env.embedded = true;
+    env.collision = true;
+    env.dimensions = asset->model.normalizedBoundsMax - asset->model.normalizedBoundsMin;
+    return env;
+}
+
+void writeTestGlb(const QString &path, const QVector<QVector3D> &verts,
+                  const QVector<quint16> &indices)
+{
+    QByteArray bin;
+    for (const QVector3D &v : verts)
+    {
+        const float f[3] = { v.x(), v.y(), v.z() };
+        for (int i = 0; i < 3; ++i)
+        {
+            quint32 bits = 0;
+            memcpy(&bits, &f[i], 4);
+            bin.append(reinterpret_cast<const char *>(&bits), 4);
+        }
+    }
+    const int posLen = bin.size();
+    for (quint16 idx : indices)
+        bin.append(reinterpret_cast<const char *>(&idx), 2);
+    const int idxLen = bin.size() - posLen;
+    QJsonObject root{
+        {"asset", QJsonObject{{"version", "2.0"}}},
+        {"scene", 0},
+        {"scenes", QJsonArray{QJsonObject{{"nodes", QJsonArray{0}}}}},
+        {"nodes", QJsonArray{QJsonObject{{"mesh", 0}}}},
+        {"meshes", QJsonArray{QJsonObject{{"name", "Room"},
+            {"primitives", QJsonArray{QJsonObject{
+                {"attributes", QJsonObject{{"POSITION", 0}}},
+                {"indices", 1}, {"material", 0}}}}}}},
+        {"materials", QJsonArray{QJsonObject{{"name", "Wall"},
+            {"pbrMetallicRoughness", QJsonObject{
+                {"baseColorFactor", QJsonArray{0.7, 0.8, 0.9, 1.0}},
+                {"metallicFactor", 0.0}, {"roughnessFactor", 0.9}}}}}},
+        {"accessors", QJsonArray{
+            QJsonObject{{"bufferView", 0}, {"componentType", 5126}, {"count", verts.size()},
+                        {"type", "VEC3"},
+                        {"min", QJsonArray{0, 0, 0}}, {"max", QJsonArray{3, 2, 2}}},
+            QJsonObject{{"bufferView", 1}, {"componentType", 5123}, {"count", indices.size()},
+                        {"type", "SCALAR"}}}},
+        {"bufferViews", QJsonArray{
+            QJsonObject{{"buffer", 0}, {"byteOffset", 0}, {"byteLength", posLen}},
+            QJsonObject{{"buffer", 0}, {"byteOffset", posLen}, {"byteLength", idxLen}}}},
+        {"buffers", QJsonArray{QJsonObject{{"byteLength", bin.size()}}}}
+    };
+    QByteArray json = QJsonDocument(root).toJson(QJsonDocument::Compact);
+    while (json.size() % 4)
+        json.append(' ');
+    while (bin.size() % 4)
+        bin.append('\0');
+    const quint32 total = 12 + 8 + quint32(json.size()) + 8 + quint32(bin.size());
+    QByteArray out;
+    QDataStream s(&out, QIODevice::WriteOnly);
+    s.setByteOrder(QDataStream::LittleEndian);
+    s.writeRawData("glTF", 4);
+    s << quint32(2) << total;
+    s << quint32(json.size()) << quint32(0x4E4F534A);
+    s.writeRawData(json.constData(), json.size());
+    s << quint32(bin.size()) << quint32(0x004E4942);
+    s.writeRawData(bin.constData(), bin.size());
+    QFile file(path);
+    QVERIFY(file.open(QIODevice::WriteOnly));
+    file.write(out);
+    file.close();
+}
+
+} // namespace
 
 void Preview3D_Test::backendNamesRoundTrip()
 {
@@ -1304,6 +1485,307 @@ void Preview3D_Test::vulkanSceneFrameAndTiers()
     if (backend.tierName() == "RT-HW")
         QVERIFY(rt != raster);
     backend.shutdown();
+}
+
+
+void Preview3D_Test::vulkanEnvironmentTexturesAndBlending()
+{
+    if (!Preview3DRenderBackendFactory::vulkanBackendAvailable())
+        QSKIP("Vulkan renderer is not available on this host");
+    VulkanPreview3DRenderBackend backend;
+    QString error;
+    if (!backend.initialize(&error))
+        QSKIP(qPrintable(QString("Vulkan backend unavailable: %1").arg(error)));
+
+    QSharedPointer<const preview3d::EnvironmentAsset> asset = makeTestEnvironmentAsset(true);
+    QVERIFY(asset != NULL && asset->isValid());
+    Preview3DSceneFrame frame;
+    frame.viewport = QSize(192, 144);
+    frame.eye = QVector3D(2.5f, -3.2f, 2.0f);
+    frame.target = QVector3D(0.0f, 0.0f, 0.5f);
+    frame.up = QVector3D(0, 0, 1);
+    frame.fovY = qDegreesToRadians(42.0);
+    frame.nearPlane = 0.05;
+    frame.roomX0 = -3; frame.roomX1 = 3;
+    frame.roomY0 = -3; frame.roomY1 = 3;
+    frame.zFloor = -0.5; frame.zTop = 4.0;
+    frame.stageX = 0.0; frame.stageY = 0.0;
+    frame.showGrid = false;
+    frame.ambient = 0.7;
+    frame.hazeColor = QColor(0, 0, 0);
+    frame.environment = testEnvironmentDesc(asset);
+    frame.environmentAsset = asset;
+
+    QImage image;
+    QVERIFY2(backend.renderFrame(frame, image, &error), qPrintable(error));
+    QVERIFY(!image.isNull());
+    QVERIFY2(backend.diagnostics().contains("env tris"), qPrintable(backend.diagnostics()));
+    QVERIFY2(backend.diagnostics().contains("tex 1"), qPrintable(backend.diagnostics()));
+    bool warmPixel = false;
+    for (int y = 0; y < image.height() && !warmPixel; ++y)
+        for (int x = 0; x < image.width(); ++x)
+        {
+            const QColor px = image.pixelColor(x, y);
+            if (px.red() > 110 && px.red() > px.blue() + 35)
+            {
+                warmPixel = true;
+                break;
+            }
+        }
+    QVERIFY(warmPixel);
+    const int uploads = backend.staticUploadCount();
+    QImage again;
+    QVERIFY2(backend.renderFrame(frame, again, &error), qPrintable(error));
+    QCOMPARE(backend.staticUploadCount(), uploads);
+
+    frame.environmentLod = 1;
+    QVERIFY2(backend.renderFrame(frame, again, &error), qPrintable(error));
+    QVERIFY(backend.staticUploadCount() > uploads);
+
+    // Blend pipeline and RT tier with the environment BLAS included.
+    backend.setQualityTier("raster");
+    QImage raster;
+    QVERIFY2(backend.renderFrame(frame, raster, &error), qPrintable(error));
+    backend.setQualityTier("rt-hw");
+    QImage rt;
+    QVERIFY2(backend.renderFrame(frame, rt, &error), qPrintable(error));
+    if (backend.diagnostics().contains("ray query"))
+        QVERIFY(rt != raster);
+    backend.shutdown();
+}
+
+void Preview3D_Test::openglSimplifiedEnvironmentFrame()
+{
+    if (!Preview3DRenderBackendFactory::gpuBackendAvailable())
+        QSKIP("OpenGL backend is not available on this host");
+    GpuPreview3DRenderBackend backend;
+    QString error;
+    if (!backend.initialize(&error))
+        QSKIP(qPrintable(QString("OpenGL backend unavailable: %1").arg(error)));
+
+    QSharedPointer<const preview3d::EnvironmentAsset> asset = makeTestEnvironmentAsset(false);
+    Preview3DSceneFrame frame;
+    frame.viewport = QSize(160, 120);
+    frame.eye = QVector3D(2.5f, -3.2f, 2.0f);
+    frame.target = QVector3D(0.0f, 0.0f, 0.5f);
+    frame.up = QVector3D(0, 0, 1);
+    frame.fovY = qDegreesToRadians(42.0);
+    frame.nearPlane = 0.05;
+    frame.roomX0 = -3; frame.roomX1 = 3;
+    frame.roomY0 = -3; frame.roomY1 = 3;
+    frame.zFloor = -0.5; frame.zTop = 4.0;
+    frame.stageX = 0.0; frame.stageY = 0.0;
+    frame.showGrid = false;
+    frame.ambient = 0.6;
+    frame.hazeColor = QColor(0, 0, 0);
+
+    QImage cuboid;
+    QVERIFY2(backend.renderFrame(frame, cuboid, &error), qPrintable(error));
+    frame.environment = testEnvironmentDesc(asset);
+    frame.environmentAsset = asset;
+    QImage envImage;
+    QVERIFY2(backend.renderFrame(frame, envImage, &error), qPrintable(error));
+    QVERIFY(envImage != cuboid);
+    const int uploads = backend.staticUploadCount();
+    QImage cached;
+    QVERIFY2(backend.renderFrame(frame, cached, &error), qPrintable(error));
+    QCOMPARE(backend.staticUploadCount(), uploads);
+
+    // Materials are drawn untextured; the floor material base color is white.
+    bool brightPixel = false;
+    for (int y = 0; y < envImage.height() && !brightPixel; ++y)
+        for (int x = 0; x < envImage.width(); ++x)
+            if (envImage.pixelColor(x, y).red() > 100)
+            {
+                brightPixel = true;
+                break;
+            }
+    QVERIFY(brightPixel);
+    backend.shutdown();
+}
+
+void Preview3D_Test::softwareEnvironmentCuboidNoticeAndCollision()
+{
+    QSharedPointer<const preview3d::EnvironmentAsset> asset = makeTestEnvironmentAsset(false);
+    Preview3DView view;
+    view.resize(320, 240);
+    view.setScene(-3, 3, -3, 3, -0.5, 4.0, 4.0, 3.0);
+    view.setGridVisible(false);
+    view.setAmbientLevel(0.3);
+    preview3d::EnvironmentDesc env = testEnvironmentDesc(asset);
+    env.offset = QVector3D(0.0f, 0.0f, 0.5f);
+    view.setEnvironment(env, asset, QString());
+    QVERIFY(view.environmentNotice().isEmpty());
+
+    const double hitOn = view.beamRay(QVector3D(-1.0f, -1.0f, 2.0f), QVector3D(0, 0, -1));
+    QVERIFY2(qAbs(hitOn - 2.0) < 0.05, qPrintable(QString("hit=%1").arg(hitOn)));
+    env.collision = false;
+    view.setEnvironment(env, asset, QString());
+    const double hitOff = view.beamRay(QVector3D(-1.0f, -1.0f, 2.0f), QVector3D(0, 0, -1));
+    QVERIFY(hitOff > 100.0);
+
+    env.collision = true;
+    view.setEnvironment(env, asset, QString());
+    view.show();
+    QImage rendered = view.grab().toImage();
+    QVERIFY(!rendered.isNull());
+    // The software notice is drawn over the top-left corner regardless of hints.
+    const QColor noticePixel = rendered.pixelColor(12, 12);
+    QVERIFY2(noticePixel.red() > noticePixel.blue() + 5,
+             qPrintable(QString("notice pixel %1").arg(noticePixel.name())));
+
+    view.setEnvironment(env, QSharedPointer<const preview3d::EnvironmentAsset>(), "Broken asset");
+    QVERIFY(view.environmentNotice().contains("Broken asset"));
+}
+
+void Preview3D_Test::environmentImportDialogPersistenceFallback()
+{
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString modelPath = dir.filePath("room.glb");
+    writeTestGlb(modelPath,
+                 { QVector3D(0, 0, 0), QVector3D(3, 0, 0), QVector3D(0, 2, 0),
+                   QVector3D(0, 0, 2), QVector3D(3, 0, 2), QVector3D(0, 2, 2) },
+                 { 0, 1, 2, 3, 4, 5 });
+
+    Doc doc(NULL);
+    Preview3D page(NULL, &doc);
+    page.showEnvironmentDialog();
+    Preview3DEnvironmentDialog *dialog = page.environmentDialog();
+    QVERIFY(dialog != NULL);
+    QCOMPARE(page.environmentDescriptor().mode, preview3d::EnvironmentMode::Cuboid);
+
+    dialog->importFromFile(modelPath);
+    QTRY_VERIFY_WITH_TIMEOUT(!dialog->isImporting(), 10000);
+    QVERIFY(dialog->hasPendingImport());
+    QVERIFY(dialog->pendingSummary().contains("triangles"));
+    // Preview before replace: active environment is still cuboid.
+    QCOMPARE(page.environmentDescriptor().mode, preview3d::EnvironmentMode::Cuboid);
+    QVERIFY(page.environmentAsset() == NULL);
+
+    dialog->applyPendingImport();
+    QTRY_VERIFY_WITH_TIMEOUT(page.environmentAsset() != NULL, 5000);
+    preview3d::EnvironmentDesc env = page.environmentDescriptor();
+    QCOMPARE(env.mode, preview3d::EnvironmentMode::Imported);
+    QCOMPARE(env.name, QString("room.glb"));
+    QVERIFY(env.sourceHash.startsWith("sha256:"));
+    QVERIFY(env.embedded);
+    QVERIFY(env.dimensions.x() > 0.0f && env.dimensions.y() > 0.0f);
+    QCOMPARE(page.environmentAsset()->hash, env.sourceHash);
+
+    // Edits route through SetEnvironment and undo/redo keeps the cached asset.
+    QDoubleSpinBox *widthSpin = dialog->findChild<QDoubleSpinBox *>("preview3dEnvWidth");
+    QVERIFY(widthSpin != NULL);
+    const float oldWidth = env.dimensions.x();
+    const float oldDepth = env.dimensions.y();
+    widthSpin->setValue(double(oldWidth) * 2.0);
+    QTRY_VERIFY(qAbs(page.environmentDescriptor().dimensions.x() - oldWidth * 2.0f) < 0.05f);
+    QVERIFY(qAbs(page.environmentDescriptor().dimensions.y() - oldDepth * 2.0f) < 0.05f);
+    QVERIFY(page.undo());
+    QVERIFY(qAbs(page.environmentDescriptor().dimensions.x() - oldWidth) < 0.05f);
+    QVERIFY(page.redo());
+    QVERIFY(qAbs(page.environmentDescriptor().dimensions.x() - oldWidth * 2.0f) < 0.05f);
+
+    QString xml;
+    {
+        QXmlStreamWriter writer(&xml);
+        QVERIFY(page.saveXML(&writer));
+    }
+    QVERIFY(xml.contains("<Environment"));
+    QVERIFY(xml.contains("<Asset Encoding=\"base64-zlib\">"));
+
+    {
+        Doc doc2(NULL);
+        Preview3D loaded(NULL, &doc2);
+        QXmlStreamReader reader(xml);
+        QVERIFY(reader.readNextStartElement());
+        QVERIFY(loaded.loadXML(reader));
+        QTRY_VERIFY_WITH_TIMEOUT(loaded.environmentAsset() != NULL, 5000);
+        QCOMPARE(loaded.environmentDescriptor().sourceHash, env.sourceHash);
+        QVERIFY(loaded.environmentFallbackNotice().isEmpty());
+    }
+
+    // Undo replacement returns to cuboid and restores the asset on redo.
+    QVERIFY(page.undo());
+    QVERIFY(page.undo());
+    QCOMPARE(page.environmentDescriptor().mode, preview3d::EnvironmentMode::Cuboid);
+    QVERIFY(page.environmentAsset() == NULL);
+    QVERIFY(page.redo());
+    QTRY_VERIFY_WITH_TIMEOUT(page.environmentAsset() != NULL, 5000);
+    QCOMPARE(page.environmentDescriptor().mode, preview3d::EnvironmentMode::Imported);
+
+    // Missing linked source keeps settings and falls back to the cuboid.
+    Doc doc3(NULL);
+    Preview3D linkedPage(NULL, &doc3);
+    preview3d::EnvironmentDesc linked;
+    linked.mode = preview3d::EnvironmentMode::Imported;
+    linked.name = "missing.glb";
+    linked.embedded = false;
+    linked.sourceHash = "sha256:normalized";
+    linked.linkedPath = dir.filePath("does-not-exist.glb");
+    linked.linkedHash = "sha256:raw";
+    linked.dimensions = QVector3D(4, 3, 2);
+    QVERIFY(linkedPage.editCommands()->setEnvironment(linked));
+    QVERIFY(linkedPage.environmentAsset() == NULL);
+    QVERIFY2(linkedPage.environmentFallbackNotice().contains("missing"),
+             qPrintable(linkedPage.environmentFallbackNotice()));
+    QString linkedXml;
+    {
+        QXmlStreamWriter writer(&linkedXml);
+        QVERIFY(linkedPage.saveXML(&writer));
+    }
+    QVERIFY(linkedXml.contains("LinkedPath="));
+    QVERIFY(!linkedXml.contains("<Asset"));
+    {
+        Doc doc4(NULL);
+        Preview3D loaded(NULL, &doc4);
+        QXmlStreamReader reader(linkedXml);
+        QVERIFY(reader.readNextStartElement());
+        QVERIFY(loaded.loadXML(reader));
+        QCOMPARE(loaded.environmentDescriptor().mode, preview3d::EnvironmentMode::Imported);
+        QCOMPARE(loaded.environmentDescriptor().dimensions, QVector3D(4, 3, 2));
+        QVERIFY(loaded.environmentAsset() == NULL);
+        QVERIFY(loaded.environmentFallbackNotice().contains("missing"));
+    }
+
+    // Corrupt embedded payload loads safely and preserves the settings.
+    const QString corruptXml =
+            "<Preview3D SchemaVersion=\"2\">"
+            "<Environment Mode=\"Imported\" Name=\"bad.glb\" Hash=\"sha256:bad\" "
+            "Source=\"Embedded\" Collision=\"true\" Width=\"5\" Depth=\"4\" Height=\"3\" "
+            "OffsetX=\"0\" OffsetY=\"0\" OffsetZ=\"0\" Yaw=\"0\">"
+            "<Asset Encoding=\"base64-zlib\">AAAA</Asset>"
+            "</Environment></Preview3D>";
+    {
+        Doc doc5(NULL);
+        Preview3D corrupt(NULL, &doc5);
+        QXmlStreamReader reader(corruptXml);
+        QVERIFY(reader.readNextStartElement());
+        QVERIFY(corrupt.loadXML(reader));
+        QCOMPARE(corrupt.environmentDescriptor().mode, preview3d::EnvironmentMode::Imported);
+        QCOMPARE(corrupt.environmentDescriptor().dimensions, QVector3D(5, 4, 3));
+        QVERIFY(corrupt.environmentAsset() == NULL);
+        QVERIFY(!corrupt.environmentFallbackNotice().isEmpty());
+    }
+
+    // Linked reimport off the GUI thread verifies the hash and fills the cache.
+    preview3d::EnvironmentImportOptions options;
+    preview3d::EnvironmentImportResult imported = preview3d::EnvironmentImporter::importFile(modelPath, options);
+    QVERIFY2(imported.ok, qPrintable(imported.error.message));
+    QFile::remove(preview3d::EnvironmentAssetStore::cachePathForHash(imported.hash));
+    Doc doc6(NULL);
+    Preview3D linkedValid(NULL, &doc6);
+    preview3d::EnvironmentDesc linkedOk;
+    linkedOk.mode = preview3d::EnvironmentMode::Imported;
+    linkedOk.name = "room.glb";
+    linkedOk.embedded = false;
+    linkedOk.sourceHash = imported.hash;
+    linkedOk.linkedPath = modelPath;
+    linkedOk.linkedHash = preview3d::EnvironmentAsset::fileHash(modelPath);
+    linkedOk.dimensions = imported.model.normalizedBoundsMax - imported.model.normalizedBoundsMin;
+    QVERIFY(linkedValid.editCommands()->setEnvironment(linkedOk));
+    QTRY_VERIFY_WITH_TIMEOUT(linkedValid.environmentAsset() != NULL, 10000);
+    QCOMPARE(linkedValid.environmentAsset()->hash, imported.hash);
 }
 
 QTEST_MAIN(Preview3D_Test)

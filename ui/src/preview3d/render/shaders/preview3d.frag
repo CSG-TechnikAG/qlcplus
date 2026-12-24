@@ -6,6 +6,8 @@
 layout(location = 0) in vec3 vWorldPos;
 layout(location = 1) in vec3 vNormal;
 layout(location = 2) in vec4 vColor;
+layout(location = 3) in vec2 vUv;
+layout(location = 4) in vec4 vMaterial;
 
 layout(set = 0, binding = 0) uniform Uniforms
 {
@@ -31,6 +33,8 @@ layout(set = 0, binding = 1, std430) readonly buffer LightBuffer
 #ifdef P3D_RAY_QUERY
 layout(set = 0, binding = 2) uniform accelerationStructureEXT sceneTlas;
 #endif
+
+layout(set = 0, binding = 3) uniform sampler2D envTextures[8];
 
 layout(location = 0) out vec4 outColor;
 
@@ -92,7 +96,8 @@ float ambientOcclusion(vec3 pos, vec3 normal, vec2 fragCoord)
 #endif
 }
 
-vec3 shade(vec3 pos, vec3 normal, vec3 albedo, vec3 viewDir, vec2 fragCoord)
+vec3 shade(vec3 pos, vec3 normal, vec3 albedo, vec3 viewDir, vec2 fragCoord,
+           float metallic, float roughness, bool legacySpecular)
 {
     vec3 result = vec3(0.0);
     float ambientLevel = ambient.x;
@@ -131,8 +136,20 @@ vec3 shade(vec3 pos, vec3 normal, vec3 albedo, vec3 viewDir, vec2 fragCoord)
         float shadow = shadowVisibility(pos, normal, light.origin.xyz, light.params.w);
         vec3 radiance = light.colorIntensity.rgb * light.colorIntensity.w;
         vec3 H = normalize(L + viewDir);
-        float spec = pow(max(dot(normal, H), 0.0), 48.0) * 0.25;
-        result += (albedo * ndl + vec3(spec)) * radiance * cone * atten * shadow;
+        float spec;
+        vec3 diffAlbedo = albedo;
+        if (legacySpecular)
+        {
+            spec = pow(max(dot(normal, H), 0.0), 48.0) * 0.25;
+        }
+        else
+        {
+            float r = clamp(roughness, 0.04, 1.0);
+            float shininess = mix(256.0, 8.0, r);
+            spec = pow(max(dot(normal, H), 0.0), shininess) * mix(0.04, 0.9, metallic);
+            diffAlbedo = albedo * (1.0 - 0.65 * metallic);
+        }
+        result += (diffAlbedo * ndl + vec3(spec)) * radiance * cone * atten * shadow;
     }
 
 #ifdef P3D_RAY_QUERY
@@ -156,10 +173,26 @@ void main()
 {
     vec3 N = normalize(vNormal);
     vec3 V = normalize(cameraPos.xyz - vWorldPos);
-    vec3 albedo = vColor.rgb;
-    vec3 color = shade(vWorldPos, N, albedo, V, gl_FragCoord.xy);
-    // Emissive lens/fixture faces use alpha channel < 0.5 as a hint.
-    if (vColor.a < 0.5)
+    vec4 base = vColor;
+    float alpha = vColor.a;
+    int texIndex = int(vMaterial.x + 0.5);
+    if (texIndex >= 0 && texIndex < 8)
+    {
+        vec4 texel = texture(envTextures[texIndex], vUv);
+        base.rgb *= texel.rgb;
+        alpha = vColor.a * texel.a;
+    }
+    bool emissive = (vMaterial.x < -0.5 && vColor.a < 0.5);
+    bool blended = (vMaterial.w < -0.5);
+    if (vMaterial.w > 0.001 && alpha < vMaterial.w)
+        discard;
+
+    vec3 albedo = base.rgb;
+    bool legacySpecular = (vMaterial.x < -0.5);
+    vec3 color = shade(vWorldPos, N, albedo, V, gl_FragCoord.xy,
+                       vMaterial.y, vMaterial.z, legacySpecular);
+    if (emissive)
         color = albedo * 1.5;
-    outColor = vec4(max(color, vec3(0.0)), 1.0);
+    float outAlpha = blended ? clamp(alpha, 0.0, 1.0) : 1.0;
+    outColor = vec4(max(color, vec3(0.0)), outAlpha);
 }

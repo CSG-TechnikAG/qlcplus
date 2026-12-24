@@ -19,8 +19,8 @@ vec3 aces(vec3 x)
 
 void main()
 {
-    vec3 hdr = texture(hdrImage, vUv).rgb;
-    vec3 mapped = aces(hdr * params.x);
+    vec4 hdr = texture(hdrImage, vUv);
+    vec3 mapped = aces(hdr.rgb * params.x);
     vec3 srgb = pow(mapped, vec3(1.0 / 2.2));
-    outColor = vec4(srgb, 1.0);
+    outColor = vec4(srgb, hdr.a);
 }

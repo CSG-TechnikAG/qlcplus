@@ -5,6 +5,10 @@
 
 #include <QDebug>
 #include <QFile>
+#include <QColor>
+#include <QImage>
+#include <QVector2D>
+#include <QVector4D>
 #include <QMatrix4x4>
 #include <QSettings>
 #include <QSize>
@@ -69,11 +73,15 @@ bool checkVk(VkResult result, const char *what, QString *error)
 namespace
 {
 
+const int P3D_MAX_ENV_TEXTURES = 8;
+
 struct P3DVertex
 {
     float pos[3];
     float normal[3];
     float color[4];
+    float uv[2];
+    float material[4];
 };
 
 struct P3DUniforms
@@ -98,12 +106,17 @@ struct P3DTriangleQuery
 };
 
 void appendVert(std::vector<P3DVertex> &out, const QVector3D &p,
-                const QVector3D &n, const QVector4D &color)
+                const QVector3D &n, const QVector4D &color,
+                const QVector2D &uv = QVector2D(),
+                const QVector4D &material = QVector4D(-1.0f, 0.0f, 0.0f, 0.0f))
 {
     P3DVertex v{};
     v.pos[0] = p.x(); v.pos[1] = p.y(); v.pos[2] = p.z();
     v.normal[0] = n.x(); v.normal[1] = n.y(); v.normal[2] = n.z();
     v.color[0] = color.x(); v.color[1] = color.y(); v.color[2] = color.z(); v.color[3] = color.w();
+    v.uv[0] = uv.x(); v.uv[1] = uv.y();
+    v.material[0] = material.x(); v.material[1] = material.y();
+    v.material[2] = material.z(); v.material[3] = material.w();
     out.push_back(v);
 }
 
@@ -354,6 +367,8 @@ struct Preview3DVulkanRenderer::Impl
     VkDescriptorSet sceneRtSet = VK_NULL_HANDLE;
     VkPipeline opaquePipeline = VK_NULL_HANDLE;
     VkPipeline rtPipeline = VK_NULL_HANDLE;
+    VkPipeline envBlendPipeline = VK_NULL_HANDLE;
+    VkPipeline rtBlendPipeline = VK_NULL_HANDLE;
     VkPipeline linePipeline = VK_NULL_HANDLE;
     VkPipeline beamPipeline = VK_NULL_HANDLE;
     VkPipeline smokePipeline = VK_NULL_HANDLE;
@@ -378,11 +393,20 @@ struct Preview3DVulkanRenderer::Impl
     VkBuffer smokeBuffer = VK_NULL_HANDLE;
     VkDeviceMemory smokeMemory = VK_NULL_HANDLE;
     VkDeviceSize smokeCapacity = 0;
+    VkBuffer envBlendBuffer = VK_NULL_HANDLE;
+    VkDeviceMemory envBlendMemory = VK_NULL_HANDLE;
+    VkDeviceSize envBlendCapacity = 0;
+    mutable int builtEnvTriangles = 0;
     int staticVertexCount = 0;
     int fixtureVertexCount = 0;
     int lineVertexCount = 0;
     int beamVertexCount = 0;
     int smokeVertexCount = 0;
+    int envBlendVertexCount = 0;
+    int envTriangleCount = 0;
+    int envTextureCount = 0;
+    int envTextureUploads = 0;
+    int maxTextureSize = 4096;
     quint64 staticSignature = 0;
     quint64 fixtureSignature = 0;
     bool staticValid = false;
@@ -413,6 +437,24 @@ struct Preview3DVulkanRenderer::Impl
     VkDeviceSize tlasInstanceCapacity = 0;
     bool tlasValid = false;
     bool tlasDirty = true;
+
+    struct EnvTexture
+    {
+        VkImage image = VK_NULL_HANDLE;
+        VkDeviceMemory memory = VK_NULL_HANDLE;
+        VkImageView view = VK_NULL_HANDLE;
+        bool valid = false;
+    };
+    struct EnvironmentTextures
+    {
+        VkSampler sampler = VK_NULL_HANDLE;
+        EnvTexture white;
+        std::vector<EnvTexture> textures;
+        QVector<int> materialTexture;
+        quint64 signature = 0;
+        bool valid = false;
+    };
+    EnvironmentTextures envTextures;
 
     VkShaderModule createShaderModule(const uint32_t *code, size_t wordCount)
     {
@@ -845,6 +887,11 @@ struct Preview3DVulkanRenderer::Impl
         if (linePipeline) { vkDestroyPipeline(device, linePipeline, nullptr); linePipeline = VK_NULL_HANDLE; }
         if (beamPipeline) { vkDestroyPipeline(device, beamPipeline, nullptr); beamPipeline = VK_NULL_HANDLE; }
         if (smokePipeline) { vkDestroyPipeline(device, smokePipeline, nullptr); smokePipeline = VK_NULL_HANDLE; }
+        if (envBlendPipeline) { vkDestroyPipeline(device, envBlendPipeline, nullptr); envBlendPipeline = VK_NULL_HANDLE; }
+        if (rtBlendPipeline) { vkDestroyPipeline(device, rtBlendPipeline, nullptr); rtBlendPipeline = VK_NULL_HANDLE; }
+        destroyEnvironmentTextures(true);
+        if (envBlendBuffer) { vkDestroyBuffer(device, envBlendBuffer, nullptr); envBlendBuffer = VK_NULL_HANDLE; }
+        if (envBlendMemory) { vkFreeMemory(device, envBlendMemory, nullptr); envBlendMemory = VK_NULL_HANDLE; }
         if (scenePipelineLayout) { vkDestroyPipelineLayout(device, scenePipelineLayout, nullptr); scenePipelineLayout = VK_NULL_HANDLE; }
         if (sceneRtPipelineLayout) { vkDestroyPipelineLayout(device, sceneRtPipelineLayout, nullptr); sceneRtPipelineLayout = VK_NULL_HANDLE; }
         if (sceneSetLayout) { vkDestroyDescriptorSetLayout(device, sceneSetLayout, nullptr); sceneSetLayout = VK_NULL_HANDLE; }
@@ -894,7 +941,12 @@ struct Preview3DVulkanRenderer::Impl
     bool createSceneResources(QString *error);
     void updateTonemapDescriptor();
     bool uploadGeometry(const Preview3DSceneFrame &frame, int width, int height, QString *error);
-    void buildStaticGeometry(const Preview3DSceneFrame &frame, std::vector<P3DVertex> &out) const;
+    void buildStaticGeometry(const Preview3DSceneFrame &frame, std::vector<P3DVertex> &out,
+                             std::vector<P3DVertex> *blendOut = nullptr) const;
+    bool createEnvironmentTexture(const QImage &image, EnvTexture &out, QString *error);
+    bool ensureEnvironmentTextures(const Preview3DSceneFrame &frame, QString *error);
+    void destroyEnvironmentTextures(bool includeWhite);
+    void updateEnvironmentTextureDescriptors();
     void buildFixtureGeometry(const Preview3DSceneFrame &frame, std::vector<P3DVertex> &out) const;
     void buildLights(const Preview3DSceneFrame &frame, std::vector<P3DLight> &out) const;
     void buildUnlitGeometry(const Preview3DSceneFrame &frame, std::vector<P3DVertex> &lines,
@@ -957,7 +1009,7 @@ VkPipeline Preview3DVulkanRenderer::Impl::makeScenePipeline(
     binding.binding = 0;
     binding.stride = sizeof(P3DVertex);
     binding.inputRate = VK_VERTEX_INPUT_RATE_VERTEX;
-    VkVertexInputAttributeDescription attrs[3]{};
+    VkVertexInputAttributeDescription attrs[5]{};
     attrs[0].location = 0;
     attrs[0].binding = 0;
     attrs[0].format = VK_FORMAT_R32G32B32_SFLOAT;
@@ -970,11 +1022,19 @@ VkPipeline Preview3DVulkanRenderer::Impl::makeScenePipeline(
     attrs[2].binding = 0;
     attrs[2].format = VK_FORMAT_R32G32B32A32_SFLOAT;
     attrs[2].offset = offsetof(P3DVertex, color);
+    attrs[3].location = 3;
+    attrs[3].binding = 0;
+    attrs[3].format = VK_FORMAT_R32G32_SFLOAT;
+    attrs[3].offset = offsetof(P3DVertex, uv);
+    attrs[4].location = 4;
+    attrs[4].binding = 0;
+    attrs[4].format = VK_FORMAT_R32G32B32A32_SFLOAT;
+    attrs[4].offset = offsetof(P3DVertex, material);
     VkPipelineVertexInputStateCreateInfo vi{};
     vi.sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO;
     vi.vertexBindingDescriptionCount = 1;
     vi.pVertexBindingDescriptions = &binding;
-    vi.vertexAttributeDescriptionCount = 3;
+    vi.vertexAttributeDescriptionCount = 5;
     vi.pVertexAttributeDescriptions = attrs;
     VkPipelineInputAssemblyStateCreateInfo ia{};
     ia.sType = VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO;
@@ -1066,9 +1126,13 @@ bool Preview3DVulkanRenderer::Impl::createSceneResources(QString *error)
     bindings[1].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
     bindings[1].descriptorCount = 1;
     bindings[1].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
+    bindings[2].binding = 3;
+    bindings[2].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+    bindings[2].descriptorCount = P3D_MAX_ENV_TEXTURES;
+    bindings[2].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
     VkDescriptorSetLayoutCreateInfo dsl{};
     dsl.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
-    dsl.bindingCount = 2;
+    dsl.bindingCount = 3;
     dsl.pBindings = bindings;
     if (!checkVk(vkCreateDescriptorSetLayout(device, &dsl, nullptr, &sceneSetLayout),
                  "vkCreateDescriptorSetLayout", error))
@@ -1084,16 +1148,17 @@ bool Preview3DVulkanRenderer::Impl::createSceneResources(QString *error)
 
     if (rayQuery && accelerationStructure)
     {
-        VkDescriptorSetLayoutBinding rtBindings[3]{};
+        VkDescriptorSetLayoutBinding rtBindings[4]{};
         rtBindings[0] = bindings[0];
         rtBindings[1] = bindings[1];
         rtBindings[2].binding = 2;
         rtBindings[2].descriptorType = VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR;
         rtBindings[2].descriptorCount = 1;
         rtBindings[2].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
+        rtBindings[3] = bindings[2];
         VkDescriptorSetLayoutCreateInfo rtl{};
         rtl.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
-        rtl.bindingCount = 3;
+        rtl.bindingCount = 4;
         rtl.pBindings = rtBindings;
         if (!checkVk(vkCreateDescriptorSetLayout(device, &rtl, nullptr, &sceneRtSetLayout),
                      "vkCreateDescriptorSetLayout(rt)", error))
@@ -1120,7 +1185,7 @@ bool Preview3DVulkanRenderer::Impl::createSceneResources(QString *error)
 
     VkDescriptorPoolSize poolSizes[4]{};
     poolSizes[0].type = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-    poolSizes[0].descriptorCount = 4;
+    poolSizes[0].descriptorCount = 64;
     poolSizes[1].type = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
     poolSizes[1].descriptorCount = 8;
     poolSizes[2].type = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
@@ -1190,6 +1255,24 @@ bool Preview3DVulkanRenderer::Impl::createSceneResources(QString *error)
         vkUpdateDescriptorSets(device, 2, &writes[2], 0, nullptr);
     }
 
+    VkSamplerCreateInfo samplerInfo{};
+    samplerInfo.sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO;
+    samplerInfo.magFilter = VK_FILTER_LINEAR;
+    samplerInfo.minFilter = VK_FILTER_LINEAR;
+    samplerInfo.mipmapMode = VK_SAMPLER_MIPMAP_MODE_LINEAR;
+    samplerInfo.addressModeU = VK_SAMPLER_ADDRESS_MODE_REPEAT;
+    samplerInfo.addressModeV = VK_SAMPLER_ADDRESS_MODE_REPEAT;
+    samplerInfo.addressModeW = VK_SAMPLER_ADDRESS_MODE_REPEAT;
+    samplerInfo.maxLod = 16.0f;
+    if (!checkVk(vkCreateSampler(device, &samplerInfo, nullptr, &envTextures.sampler),
+                 "vkCreateSampler(env)", error))
+        return false;
+    QImage white(1, 1, QImage::Format_RGBA8888);
+    white.fill(Qt::white);
+    if (!createEnvironmentTexture(white, envTextures.white, error))
+        return false;
+    updateEnvironmentTextureDescriptors();
+
     VkShaderModule vert = createShaderModule(p3d_preview3d_vert,
                                               sizeof(p3d_preview3d_vert) / sizeof(uint32_t));
     VkShaderModule frag = createShaderModule(p3d_preview3d_frag,
@@ -1201,8 +1284,10 @@ bool Preview3DVulkanRenderer::Impl::createSceneResources(QString *error)
     }
     opaquePipeline = makeScenePipeline(vert, frag, scenePipelineLayout,
                                        VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, true, 0);
+    envBlendPipeline = makeScenePipeline(vert, frag, scenePipelineLayout,
+                                         VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, false, 2);
     vkDestroyShaderModule(device, frag, nullptr);
-    if (opaquePipeline == VK_NULL_HANDLE)
+    if (opaquePipeline == VK_NULL_HANDLE || envBlendPipeline == VK_NULL_HANDLE)
     {
         vkDestroyShaderModule(device, vert, nullptr);
         if (error) *error = QStringLiteral("failed to create opaque pipeline");
@@ -1216,6 +1301,8 @@ bool Preview3DVulkanRenderer::Impl::createSceneResources(QString *error)
         {
             rtPipeline = makeScenePipeline(vert, rtFrag, sceneRtPipelineLayout,
                                            VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, true, 0);
+            rtBlendPipeline = makeScenePipeline(vert, rtFrag, sceneRtPipelineLayout,
+                                                VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, false, 2);
             vkDestroyShaderModule(device, rtFrag, nullptr);
         }
     }
@@ -1299,13 +1386,347 @@ QColor fixtureColor(const FixtureInstance &fi)
     return fi.color;
 }
 
+preview3d::RoomBounds roomFromFrame(const Preview3DSceneFrame &frame)
+{
+    preview3d::RoomBounds room;
+    room.minX = frame.roomX0;
+    room.maxX = frame.roomX1;
+    room.minY = frame.roomY0;
+    room.maxY = frame.roomY1;
+    room.minZ = frame.zFloor;
+    room.maxZ = frame.zTop;
+    room.stageX = frame.stageX;
+    room.stageY = frame.stageY;
+    return room;
+}
+
+bool environmentActive(const Preview3DSceneFrame &frame)
+{
+    return frame.environment.mode == preview3d::EnvironmentMode::Imported &&
+           !frame.environmentAsset.isNull() && frame.environmentAsset->isValid();
+}
+
+void buildEnvironmentTextureMap(const preview3d::ImportedModel &model,
+                                QVector<int> &materialTexture,
+                                QVector<QByteArray> &textures)
+{
+    materialTexture.fill(-1, model.materials.size());
+    textures.clear();
+    for (int mi = 0; mi < model.materials.size(); ++mi)
+    {
+        const QByteArray &data = model.materials.at(mi).textureData;
+        if (data.isEmpty())
+            continue;
+        int index = -1;
+        for (int ti = 0; ti < textures.size(); ++ti)
+            if (textures.at(ti) == data) { index = ti; break; }
+        if (index < 0 && textures.size() < P3D_MAX_ENV_TEXTURES)
+        {
+            index = textures.size();
+            textures << data;
+        }
+        materialTexture[mi] = index;
+    }
+}
+
 } // namespace
 
+bool Preview3DVulkanRenderer::Impl::createEnvironmentTexture(
+        const QImage &source, EnvTexture &out, QString *error)
+{
+    if (source.isNull())
+        return false;
+    QImage image = source.convertToFormat(QImage::Format_RGBA8888);
+    if (image.isNull())
+        return false;
+    if (qMax(image.width(), image.height()) > maxTextureSize)
+    {
+        const double scale = double(maxTextureSize) /
+                double(qMax(image.width(), image.height()));
+        image = image.scaled(qMax(1, int(image.width() * scale)),
+                             qMax(1, int(image.height() * scale)),
+                             Qt::IgnoreAspectRatio, Qt::SmoothTransformation)
+                    .convertToFormat(QImage::Format_RGBA8888);
+    }
+
+    struct LevelData
+    {
+        int width = 0;
+        int height = 0;
+        QByteArray bytes;
+    };
+    std::vector<LevelData> levels;
+    QImage level = image;
+    while (true)
+    {
+        LevelData ld;
+        ld.width = level.width();
+        ld.height = level.height();
+        ld.bytes.resize(ld.width * ld.height * 4);
+        for (int y = 0; y < ld.height; ++y)
+            memcpy(ld.bytes.data() + size_t(y) * size_t(ld.width) * 4,
+                   level.constScanLine(y), size_t(ld.width) * 4);
+        levels.push_back(ld);
+        if ((level.width() <= 1 && level.height() <= 1) || levels.size() >= 16)
+            break;
+        level = level.scaled(qMax(1, level.width() / 2), qMax(1, level.height() / 2),
+                             Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+    }
+
+    size_t totalBytes = 0;
+    for (const LevelData &ld : levels)
+        totalBytes += size_t(ld.bytes.size());
+    VkBuffer staging = VK_NULL_HANDLE;
+    VkDeviceMemory stagingMem = VK_NULL_HANDLE;
+    if (!createBuffer(VkDeviceSize(totalBytes), VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+                      VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+                      staging, stagingMem))
+    {
+        if (error) *error = QStringLiteral("failed to allocate environment texture staging");
+        return false;
+    }
+    void *mapped = nullptr;
+    if (vkMapMemory(device, stagingMem, 0, totalBytes, 0, &mapped) != VK_SUCCESS)
+    {
+        vkDestroyBuffer(device, staging, nullptr);
+        vkFreeMemory(device, stagingMem, nullptr);
+        return false;
+    }
+    size_t offset = 0;
+    for (const LevelData &ld : levels)
+    {
+        memcpy(static_cast<char *>(mapped) + offset, ld.bytes.constData(), size_t(ld.bytes.size()));
+        offset += size_t(ld.bytes.size());
+    }
+    vkUnmapMemory(device, stagingMem);
+
+    VkImageCreateInfo ii{};
+    ii.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
+    ii.imageType = VK_IMAGE_TYPE_2D;
+    ii.format = VK_FORMAT_R8G8B8A8_SRGB;
+    ii.extent = { uint32_t(image.width()), uint32_t(image.height()), 1 };
+    ii.mipLevels = uint32_t(levels.size());
+    ii.arrayLayers = 1;
+    ii.samples = VK_SAMPLE_COUNT_1_BIT;
+    ii.tiling = VK_IMAGE_TILING_OPTIMAL;
+    ii.usage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
+    ii.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+    ii.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    VkImage imageHandle = VK_NULL_HANDLE;
+    if (vkCreateImage(device, &ii, nullptr, &imageHandle) != VK_SUCCESS)
+    {
+        vkDestroyBuffer(device, staging, nullptr);
+        vkFreeMemory(device, stagingMem, nullptr);
+        if (error) *error = QStringLiteral("failed to create environment texture image");
+        return false;
+    }
+    VkMemoryRequirements req{};
+    vkGetImageMemoryRequirements(device, imageHandle, &req);
+    const uint32_t memType = findMemoryType(req.memoryTypeBits,
+                                            VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+    VkDeviceMemory imageMemory = VK_NULL_HANDLE;
+    VkMemoryAllocateInfo alloc{};
+    alloc.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
+    alloc.allocationSize = req.size;
+    alloc.memoryTypeIndex = memType;
+    if (memType == UINT32_MAX ||
+        vkAllocateMemory(device, &alloc, nullptr, &imageMemory) != VK_SUCCESS ||
+        vkBindImageMemory(device, imageHandle, imageMemory, 0) != VK_SUCCESS)
+    {
+        if (imageMemory) vkFreeMemory(device, imageMemory, nullptr);
+        vkDestroyImage(device, imageHandle, nullptr);
+        vkDestroyBuffer(device, staging, nullptr);
+        vkFreeMemory(device, stagingMem, nullptr);
+        if (error) *error = QStringLiteral("failed to allocate environment texture memory");
+        return false;
+    }
+
+    VkCommandBuffer tmp = VK_NULL_HANDLE;
+    VkCommandBufferAllocateInfo cbai{};
+    cbai.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
+    cbai.commandPool = commandPool;
+    cbai.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+    cbai.commandBufferCount = 1;
+    vkAllocateCommandBuffers(device, &cbai, &tmp);
+    VkCommandBufferBeginInfo beginInfo{};
+    beginInfo.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
+    beginInfo.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+    vkBeginCommandBuffer(tmp, &beginInfo);
+    VkImageMemoryBarrier barrier{};
+    barrier.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+    barrier.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    barrier.newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+    barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    barrier.image = imageHandle;
+    barrier.subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, uint32_t(levels.size()), 0, 1 };
+    barrier.srcAccessMask = 0;
+    barrier.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+    vkCmdPipelineBarrier(tmp, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
+                         VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0, nullptr, 1, &barrier);
+    size_t copyOffset = 0;
+    for (size_t li = 0; li < levels.size(); ++li)
+    {
+        VkBufferImageCopy copy{};
+        copy.bufferOffset = VkDeviceSize(copyOffset);
+        copy.imageSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, uint32_t(li), 0, 1 };
+        copy.imageExtent = { uint32_t(levels[li].width), uint32_t(levels[li].height), 1 };
+        vkCmdCopyBufferToImage(tmp, staging, imageHandle,
+                               VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &copy);
+        copyOffset += size_t(levels[li].bytes.size());
+    }
+    barrier.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+    barrier.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    barrier.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+    barrier.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+    vkCmdPipelineBarrier(tmp, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                         VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0, 0, nullptr, 0, nullptr,
+                         1, &barrier);
+    vkEndCommandBuffer(tmp);
+    VkSubmitInfo submit{};
+    submit.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
+    submit.commandBufferCount = 1;
+    submit.pCommandBuffers = &tmp;
+    vkQueueSubmit(queue, 1, &submit, VK_NULL_HANDLE);
+    vkQueueWaitIdle(queue);
+    vkFreeCommandBuffers(device, commandPool, 1, &tmp);
+    vkDestroyBuffer(device, staging, nullptr);
+    vkFreeMemory(device, stagingMem, nullptr);
+
+    VkImageViewCreateInfo vi{};
+    vi.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
+    vi.image = imageHandle;
+    vi.viewType = VK_IMAGE_VIEW_TYPE_2D;
+    vi.format = VK_FORMAT_R8G8B8A8_SRGB;
+    vi.subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, uint32_t(levels.size()), 0, 1 };
+    VkImageView view = VK_NULL_HANDLE;
+    if (vkCreateImageView(device, &vi, nullptr, &view) != VK_SUCCESS)
+    {
+        vkDestroyImage(device, imageHandle, nullptr);
+        vkFreeMemory(device, imageMemory, nullptr);
+        if (error) *error = QStringLiteral("failed to create environment texture view");
+        return false;
+    }
+    out.image = imageHandle;
+    out.memory = imageMemory;
+    out.view = view;
+    out.valid = true;
+    return true;
+}
+
+void Preview3DVulkanRenderer::Impl::destroyEnvironmentTextures(bool includeWhite)
+{
+    if (device == VK_NULL_HANDLE)
+        return;
+    for (EnvTexture &tex : envTextures.textures)
+    {
+        if (tex.view) vkDestroyImageView(device, tex.view, nullptr);
+        if (tex.image) vkDestroyImage(device, tex.image, nullptr);
+        if (tex.memory) vkFreeMemory(device, tex.memory, nullptr);
+    }
+    envTextures.textures.clear();
+    envTextures.materialTexture.clear();
+    envTextures.valid = false;
+    envTextures.signature = 0;
+    envTextureCount = 0;
+    if (includeWhite)
+    {
+        EnvTexture &white = envTextures.white;
+        if (white.view) vkDestroyImageView(device, white.view, nullptr);
+        if (white.image) vkDestroyImage(device, white.image, nullptr);
+        if (white.memory) vkFreeMemory(device, white.memory, nullptr);
+        white = EnvTexture();
+        if (envTextures.sampler)
+            vkDestroySampler(device, envTextures.sampler, nullptr);
+        envTextures.sampler = VK_NULL_HANDLE;
+    }
+}
+
+void Preview3DVulkanRenderer::Impl::updateEnvironmentTextureDescriptors()
+{
+    if (sceneSet == VK_NULL_HANDLE || envTextures.sampler == VK_NULL_HANDLE)
+        return;
+    VkDescriptorImageInfo infos[P3D_MAX_ENV_TEXTURES]{};
+    for (int i = 0; i < P3D_MAX_ENV_TEXTURES; ++i)
+    {
+        const EnvTexture *tex = &envTextures.white;
+        if (i < int(envTextures.textures.size()) && envTextures.textures[i].valid)
+            tex = &envTextures.textures[i];
+        infos[i].sampler = envTextures.sampler;
+        infos[i].imageView = tex->view;
+        infos[i].imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    }
+    VkWriteDescriptorSet writes[2]{};
+    writes[0].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+    writes[0].dstSet = sceneSet;
+    writes[0].dstBinding = 3;
+    writes[0].descriptorCount = P3D_MAX_ENV_TEXTURES;
+    writes[0].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+    writes[0].pImageInfo = infos;
+    int count = 1;
+    if (sceneRtSet != VK_NULL_HANDLE)
+    {
+        writes[1] = writes[0];
+        writes[1].dstSet = sceneRtSet;
+        count = 2;
+    }
+    vkUpdateDescriptorSets(device, uint32_t(count), writes, 0, nullptr);
+}
+
+bool Preview3DVulkanRenderer::Impl::ensureEnvironmentTextures(
+        const Preview3DSceneFrame &frame, QString *error)
+{
+    quint64 sig = 0x51a7c3d9e1f2046bULL;
+    sig = hashCombine(sig, quint64(reinterpret_cast<quintptr>(frame.environmentAsset.data())));
+    for (QChar ch : frame.environment.sourceHash)
+        sig = hashCombine(sig, ch.unicode());
+    const preview3d::ImportedModel &model = frame.environmentAsset->model;
+    for (const preview3d::ImportedMaterial &mat : model.materials)
+    {
+        sig = hashCombine(sig, quint64(mat.textureData.size()));
+        if (!mat.textureData.isEmpty())
+        {
+            sig = hashCombine(sig, quint64(quint8(mat.textureData.at(0))));
+            sig = hashCombine(sig, quint64(quint8(mat.textureData.at(mat.textureData.size() - 1))));
+        }
+    }
+    if (envTextures.valid && envTextures.signature == sig)
+        return true;
+    destroyEnvironmentTextures(false);
+    QVector<QByteArray> datas;
+    buildEnvironmentTextureMap(model, envTextures.materialTexture, datas);
+    envTextures.textures.resize(size_t(datas.size()));
+    int validCount = 0;
+    for (int i = 0; i < datas.size(); ++i)
+    {
+        QImage image;
+        if (!image.loadFromData(datas[i]))
+            continue;
+        QString textureError;
+        if (!createEnvironmentTexture(image, envTextures.textures[size_t(i)], &textureError))
+        {
+            if (error) *error = textureError;
+            continue;
+        }
+        ++validCount;
+    }
+    envTextureCount = validCount;
+    ++envTextureUploads;
+    envTextures.signature = sig;
+    envTextures.valid = true;
+    updateEnvironmentTextureDescriptors();
+    return true;
+}
+
 void Preview3DVulkanRenderer::Impl::buildStaticGeometry(
-        const Preview3DSceneFrame &frame, std::vector<P3DVertex> &out) const
+        const Preview3DSceneFrame &frame, std::vector<P3DVertex> &out,
+        std::vector<P3DVertex> *blendOut) const
 {
     out.clear();
-    if (frame.roomX1 > frame.roomX0 && frame.roomY1 > frame.roomY0 &&
+    if (blendOut != nullptr)
+        blendOut->clear();
+    const bool envActive = environmentActive(frame);
+    if (!envActive && frame.roomX1 > frame.roomX0 && frame.roomY1 > frame.roomY0 &&
         frame.zTop > frame.zFloor)
     {
         const float z = float(frame.zFloor);
@@ -1335,6 +1756,79 @@ void Preview3DVulkanRenderer::Impl::buildStaticGeometry(
         const QVector4D color = srgbToLinear(seg.color.darker(seg.chord ? 100 : 130));
         appendCylinder(out, (seg.a + seg.b) * 0.5f, rot, qMax(0.008, seg.radius),
                        len, color, 6);
+    }
+
+    builtEnvTriangles = 0;
+    if (!envActive)
+        return;
+    const preview3d::ImportedModel &model = frame.environmentAsset->model;
+    const preview3d::RoomBounds room = roomFromFrame(frame);
+    const QVector<int> matTexture = envTextures.materialTexture;
+    for (const preview3d::ImportedMeshPart &part : model.parts)
+    {
+        preview3d::ImportedMaterial mat;
+        if (part.materialIndex >= 0 && part.materialIndex < model.materials.size())
+            mat = model.materials.at(part.materialIndex);
+        const bool blended = (mat.alphaMode == preview3d::ImportedMaterial::AlphaMode::Blend);
+        std::vector<P3DVertex> &target = blended && blendOut != nullptr ? *blendOut : out;
+        if (blended && blendOut == nullptr)
+            continue;
+        const QVector<quint32> *indices = &part.indices;
+        if (frame.environmentLod >= 2 && !part.lod2Indices.isEmpty())
+            indices = &part.lod2Indices;
+        else if (frame.environmentLod >= 1 && !part.lod1Indices.isEmpty())
+            indices = &part.lod1Indices;
+        const int texIndex = (part.materialIndex >= 0 && part.materialIndex < matTexture.size())
+                ? matTexture.at(part.materialIndex) : -1;
+        double alphaCode = 0.0;
+        if (blended)
+            alphaCode = -1.0;
+        else if (mat.alphaMode == preview3d::ImportedMaterial::AlphaMode::Mask)
+            alphaCode = qBound(0.001, mat.alphaCutoff > 0.0 ? mat.alphaCutoff : 0.5, 1.0);
+        const QVector4D materialVec(float(texIndex), float(mat.metallic),
+                                    float(mat.roughness), float(alphaCode));
+        const QVector4D color = srgbToLinear(mat.baseColor, float(mat.baseColor.alphaF()));
+        const bool hasNormals = part.normals.size() == part.positions.size();
+        const bool hasUvs = part.texCoords.size() == part.positions.size();
+        for (int i = 0; i + 2 < indices->size(); i += 3)
+        {
+            const int ia = int(indices->at(i));
+            const int ib = int(indices->at(i + 1));
+            const int ic = int(indices->at(i + 2));
+            if (ia >= part.positions.size() || ib >= part.positions.size() ||
+                ic >= part.positions.size())
+                continue;
+            const QVector3D la = part.positions.at(ia);
+            const QVector3D lb = part.positions.at(ib);
+            const QVector3D lc = part.positions.at(ic);
+            const QVector3D faceNormal = QVector3D::crossProduct(lb - la, lc - la);
+            if (!qIsFinite(faceNormal.x()) || faceNormal.lengthSquared() < 1e-12f)
+                continue;
+            const QVector3D worldA = model.worldPoint(frame.environment, room, la);
+            const QVector3D worldB = model.worldPoint(frame.environment, room, lb);
+            const QVector3D worldC = model.worldPoint(frame.environment, room, lc);
+            const int idx[3] = { ia, ib, ic };
+            const QVector3D worldPos[3] = { worldA, worldB, worldC };
+            for (int k = 0; k < 3; ++k)
+            {
+                const int vi = idx[k];
+                const QVector3D localNormal = hasNormals
+                        ? part.normals.at(vi) : faceNormal.normalized();
+                const QVector3D worldNormal = hasNormals
+                        ? model.worldNormal(frame.environment, localNormal)
+                        : [&]() {
+                            QVector3D n = QVector3D::crossProduct(worldB - worldA, worldC - worldA);
+                            return n.lengthSquared() > 1e-12f
+                                    ? n.normalized() : QVector3D(0, 0, 1);
+                          }();
+                const QVector2D uv = hasUvs ? part.texCoords.at(vi) : QVector2D();
+                appendVert(target, worldPos[k], worldNormal, color, uv, materialVec);
+            }
+            if (blended)
+                builtEnvTriangles += 1;
+            else
+                builtEnvTriangles += 1;
+        }
     }
 }
 
@@ -1560,7 +2054,8 @@ void Preview3DVulkanRenderer::Impl::buildUnlitGeometry(
     lines.clear();
     beams.clear();
     smoke.clear();
-    if (frame.showGrid && frame.roomX1 > frame.roomX0 && frame.roomY1 > frame.roomY0)
+    const bool envActive = environmentActive(frame);
+    if (!envActive && frame.showGrid && frame.roomX1 > frame.roomX0 && frame.roomY1 > frame.roomY0)
     {
         const QVector4D gridColor = srgbToLinear(QColor(70, 92, 116), 0.65f);
         const float z = float(frame.zFloor + 0.003);
@@ -1581,7 +2076,7 @@ void Preview3DVulkanRenderer::Impl::buildUnlitGeometry(
             line(QVector3D(float(frame.roomX0), float(y), z),
                  QVector3D(float(frame.roomX1), float(y), z));
     }
-    if (frame.roomX1 > frame.roomX0 && frame.roomY1 > frame.roomY0 &&
+    if (!envActive && frame.roomX1 > frame.roomX0 && frame.roomY1 > frame.roomY0 &&
         frame.zTop > frame.zFloor)
     {
         const QVector4D edgeColor = srgbToLinear(QColor(84, 108, 136), 0.85f);
@@ -1633,6 +2128,18 @@ void Preview3DVulkanRenderer::Impl::buildUnlitGeometry(
 bool Preview3DVulkanRenderer::Impl::uploadGeometry(
         const Preview3DSceneFrame &frame, int width, int height, QString *error)
 {
+    const bool envActive = environmentActive(frame);
+    if (envActive)
+    {
+        if (!ensureEnvironmentTextures(frame, error))
+            return false;
+    }
+    else if (envTextures.valid)
+    {
+        destroyEnvironmentTextures(false);
+        updateEnvironmentTextureDescriptors();
+    }
+
     quint64 ssig = 0x123456789abcdef0ULL;
     ssig = hashFloat(ssig, float(frame.roomX0));
     ssig = hashFloat(ssig, float(frame.roomX1));
@@ -1642,6 +2149,23 @@ bool Preview3DVulkanRenderer::Impl::uploadGeometry(
     ssig = hashFloat(ssig, float(frame.zTop));
     ssig = hashFloat(ssig, float(frame.stageX));
     ssig = hashFloat(ssig, float(frame.stageY));
+    ssig = hashCombine(ssig, envActive ? 1 : 0);
+    if (envActive)
+    {
+        ssig = hashFloat(ssig, frame.environment.dimensions.x());
+        ssig = hashFloat(ssig, frame.environment.dimensions.y());
+        ssig = hashFloat(ssig, frame.environment.dimensions.z());
+        ssig = hashFloat(ssig, frame.environment.offset.x());
+        ssig = hashFloat(ssig, frame.environment.offset.y());
+        ssig = hashFloat(ssig, frame.environment.offset.z());
+        ssig = hashFloat(ssig, float(frame.environment.yaw));
+        ssig = hashCombine(ssig, quint64(frame.environmentLod));
+        for (QChar ch : frame.environment.sourceHash)
+            ssig = hashCombine(ssig, ch.unicode());
+        ssig = hashCombine(ssig, quint64(reinterpret_cast<quintptr>(frame.environmentAsset.data())));
+        for (QChar ch : frame.environmentAsset->hash)
+            ssig = hashCombine(ssig, ch.unicode());
+    }
     ssig = hashCombine(ssig, quint64(frame.trussSegments.size()));
     for (const Preview3DTrussSegmentSnapshot &seg : frame.trussSegments)
     {
@@ -1680,8 +2204,8 @@ bool Preview3DVulkanRenderer::Impl::uploadGeometry(
 
     if (!staticValid || ssig != staticSignature)
     {
-        std::vector<P3DVertex> verts;
-        buildStaticGeometry(frame, verts);
+        std::vector<P3DVertex> verts, blendVerts;
+        buildStaticGeometry(frame, verts, &blendVerts);
         VkBufferUsageFlags rtUsage = accelerationStructure
                 ? (VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR |
                    VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT) : 0;
@@ -1693,7 +2217,17 @@ bool Preview3DVulkanRenderer::Impl::uploadGeometry(
             if (error) *error = QStringLiteral("failed to upload static Vulkan geometry");
             return false;
         }
+        if (!ensureMappedBuffer(envBlendBuffer, envBlendMemory, envBlendCapacity,
+                                blendVerts.empty() ? nullptr : blendVerts.data(),
+                                blendVerts.size() * sizeof(P3DVertex),
+                                VK_BUFFER_USAGE_VERTEX_BUFFER_BIT))
+        {
+            if (error) *error = QStringLiteral("failed to upload blended environment geometry");
+            return false;
+        }
         staticVertexCount = int(verts.size());
+        envBlendVertexCount = int(blendVerts.size());
+        envTriangleCount = builtEnvTriangles;
         staticSignature = ssig;
         staticValid = true;
         ++staticUploads;
@@ -2240,6 +2774,7 @@ bool Preview3DVulkanRenderer::Impl::createDevice(QString *error)
     }
     physicalDevice = best;
     deviceName = QString::fromUtf8(bestProps.deviceName);
+    maxTextureSize = int(qMin(bestProps.limits.maxImageDimension2D, 16384u));
     apiVersionText = QStringLiteral("%1.%2.%3")
             .arg(VK_VERSION_MAJOR(bestProps.apiVersion))
             .arg(VK_VERSION_MINOR(bestProps.apiVersion))
@@ -2596,6 +3131,17 @@ bool Preview3DVulkanRenderer::render(const Preview3DSceneFrame &frame, QImage &i
             vkCmdBindVertexBuffers(cmd, 0, 1, &m_impl->fixtureBuffer, &offset);
             vkCmdDraw(cmd, uint32_t(m_impl->fixtureVertexCount), 1, 0, 0);
         }
+        if (m_impl->envBlendVertexCount > 0)
+        {
+            VkPipeline blendPipe = useRt ? m_impl->rtBlendPipeline : m_impl->envBlendPipeline;
+            if (blendPipe != VK_NULL_HANDLE)
+            {
+                vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, blendPipe);
+                vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 0, 1, &set, 0, nullptr);
+                vkCmdBindVertexBuffers(cmd, 0, 1, &m_impl->envBlendBuffer, &offset);
+                vkCmdDraw(cmd, uint32_t(m_impl->envBlendVertexCount), 1, 0, 0);
+            }
+        }
         if (m_impl->lineVertexCount > 0)
         {
             vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_impl->linePipeline);
@@ -2744,12 +3290,13 @@ int Preview3DVulkanRenderer::shadowRenderCount() const { return m_impl->shadowRe
 QString Preview3DVulkanRenderer::diagnostics() const
 {
     QString tier = tierName();
-    return QStringLiteral("Vulkan: %1 | %2 | API %3 | tier %4%5 | verts %6/%7/%8/%9/%10 | tlas %11")
+    return QStringLiteral("Vulkan: %1 | %2 | API %3 | tier %4%5 | verts %6/%7/%8/%9/%10/%11 | env tris %12 tex %13 | tlas %14")
             .arg(m_impl->deviceName, m_impl->driverName, m_impl->apiVersionText, tier,
                  m_impl->rayQuery ? QStringLiteral(" (ray query)") : QString())
             .arg(m_impl->staticVertexCount).arg(m_impl->fixtureVertexCount)
             .arg(m_impl->lineVertexCount).arg(m_impl->beamVertexCount)
-            .arg(m_impl->smokeVertexCount)
+            .arg(m_impl->smokeVertexCount).arg(m_impl->envBlendVertexCount)
+            .arg(m_impl->envTriangleCount).arg(m_impl->envTextureCount)
             .arg(m_impl->tlasValid ? 1 : 0);
 }
 
