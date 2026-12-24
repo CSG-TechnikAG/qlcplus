@@ -54,6 +54,8 @@ enum StageZone
     ZoneSides,          //!< the walls left and right, crossing above the audience
     ZoneSplit,          //!< even heads on the stage, odd ones over the audience
     ZoneCrowd,          //!< moving beams through the crowd, for short moments
+    ZoneDj,             //!< spots on the floor around the DJ: a cage of light
+    ZoneCrown,          //!< beams that cross above the head of the DJ
     ZoneCount
 };
 

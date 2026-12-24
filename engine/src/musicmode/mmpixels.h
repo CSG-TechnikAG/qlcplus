@@ -58,6 +58,20 @@ enum PixelShow
     // builds
     ShowRise,           //!< fills up with the progress of the build
     ShowSwarm,          //!< more and more sparks with the progress of the build
+    // small matrices, like the 2 x 6 segments of a strobe
+    PanelFade,          //!< the lines breathe in turns
+    PanelSine,          //!< a wave rolls through, its crest jumps between the lines
+    PanelOrbit,         //!< light runs around the edge, one or two of them
+    PanelSeesaw,        //!< top and bottom swap on every step
+    PanelChecker,       //!< a chessboard that flips
+    PanelTurn,          //!< a quarter of the panel turns like a propeller
+    PanelZigzag,        //!< up and down from column to column
+    PanelDiagonal,      //!< slanted stripes run through
+    PanelRain,          //!< drops fall from the top line
+    PanelHeart,         //!< every kick beats in the middle and runs outwards
+    PanelDrums,         //!< kick, snare and hats have segments of their own
+    PanelColumns,       //!< a small equalizer
+    PanelPinch,         //!< the light closes from both ends and bursts in the middle
     ShowCount
 };
 QString pixelShowName(int show);

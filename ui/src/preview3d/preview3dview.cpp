@@ -164,12 +164,16 @@ Preview3DView::Preview3DView(QWidget *parent)
     , m_fixtureInteractive(false)
     , m_selectedFixture(-1)
     , m_dragFixture(false)
+    , m_boothVisible(false)
+    , m_boothHover(false)
+    , m_boothSign(1.0)
     , m_occludersDirty(true)
     , m_fpsFrames(0)
     , m_fps(0.0)
     , m_lastFrameMs(0.0)
 {
     setMinimumSize(320, 240);
+    setMouseTracking(true);     // the DJ booth lights up under the mouse
     setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
     setFocusPolicy(Qt::StrongFocus);
 
@@ -433,6 +437,7 @@ Preview3DSceneFrame Preview3DView::sceneFrame() const
     frame.live = (m_fixtureScene != NULL && m_fixtureScene->isLive());
     frame.fixtureInteractive = m_fixtureInteractive;
     frame.selectedFixture = (m_selectedFixture >= 0) ? quint32(m_selectedFixture) : 0xFFFFFFFFu;
+    frame.props = boothProps();
     frame.shadows = m_renderSettings.shadows;
     frame.haze = m_renderSettings.haze;
     frame.adaptiveQuality = true;
@@ -1975,6 +1980,12 @@ void Preview3DView::rasterFixtures(SoftwareRaster &r) const
 
             rasterBox(r, fi.pos, rot, QVector3D(sx, sy, sz), shell, shellEdge);
 
+            const QList<Preview3DPropSnapshot> segments = strobeSegments(fi, rot);
+            for (const Preview3DPropSnapshot &segment : segments)
+                rasterBox(r, segment.pos, segment.rotation, segment.size, segment.color, shellEdge.darker(130));
+            if (segments.isEmpty() == false)
+                break;
+
             // Recessed reflector and a linear xenon tube.
             rasterBox(r, fi.pos + rot.rotatedVector(QVector3D(0.0, sy * 0.5 + 0.004, 0.0)),
                       rot, QVector3D(sx * 0.88, 0.008, sz * 0.62),
@@ -2353,6 +2364,145 @@ void Preview3DView::rasterFixtures(SoftwareRaster &r) const
     r.setDepthWrite(true);
 }
 
+/*****************************************************************************
+ * DJ booth
+ *****************************************************************************/
+
+void Preview3DView::setBooth(const QPointF &front, double audienceSign, const QString &label)
+{
+    if (m_dragMode == DragBooth)
+        return;     // the hand on the mouse knows better
+    m_boothVisible = true;
+    m_booth = front;
+    m_boothSign = audienceSign < 0.0 ? -1.0 : 1.0;
+    m_boothLabel = label;
+    update();
+}
+
+void Preview3DView::hideBooth()
+{
+    m_boothVisible = false;
+    m_boothHover = false;
+    if (m_dragMode == DragBooth)
+        m_dragMode = DragNone;
+    update();
+}
+
+double Preview3DView::boothGround(const QPointF &front) const
+{
+    const double e = 0.05;
+    const bool onStage = front.x() >= -e && front.x() <= m_stageX + e && front.y() >= -e && front.y() <= m_stageY + e;
+    return onStage ? 0.0 : m_zFloor;
+}
+
+QList<Preview3DPropSnapshot> Preview3DView::boothProps() const
+{
+    QList<Preview3DPropSnapshot> props;
+    if (m_boothVisible == false)
+        return props;
+    const double z0 = boothGround(m_booth);
+    const bool active = m_boothHover || m_dragMode == DragBooth;
+    // x to the side, y towards the audience from the front edge, z up
+    auto add = [&](double x, double y, double z, const QVector3D &size, const QColor &color, double tilt = 0.0)
+    {
+        Preview3DPropSnapshot prop;
+        prop.pos = QVector3D(m_booth.x() + x, m_booth.y() + m_boothSign * y, z0 + z);
+        prop.rotation = QQuaternion::fromAxisAndAngle(QVector3D(1, 0, 0), m_boothSign * tilt);
+        prop.size = size;
+        prop.color = color;
+        props << prop;
+    };
+    auto addRound = [&](double x, double y, double z, double diameter, double height, const QColor &color)
+    {
+        add(x, y, z, QVector3D(diameter, height, 0), color);
+        props.last().rotation = QQuaternion::fromAxisAndAngle(QVector3D(1, 0, 0), 90.0);
+        props.last().cylinder = true;
+    };
+    const QColor panel = active ? QColor(52, 74, 92) : QColor(38, 42, 50), top(66, 70, 80), device(24, 25, 29);
+    const QColor accent = active ? m_selectColor : QColor(64, 150, 190);
+    add(0.0, -0.03, 0.475, QVector3D(1.6, 0.06, 0.95), panel);
+    add(-0.78, -0.35, 0.475, QVector3D(0.04, 0.58, 0.95), panel);
+    add(0.78, -0.35, 0.475, QVector3D(0.04, 0.58, 0.95), panel);
+    add(0.0, -0.35, 0.97, QVector3D(1.6, 0.70, 0.04), top);
+    add(0.0, 0.005, 0.84, QVector3D(1.5, 0.012, 0.03), accent);
+    for (double side : { -1.0, 1.0 })
+    {
+        add(side * 0.42, -0.36, 1.03, QVector3D(0.34, 0.42, 0.08), device);
+        addRound(side * 0.42, -0.34, 1.08, 0.24, 0.02, QColor(150, 156, 166));
+        // legs, arms on the decks
+        add(side * 0.10, -0.85, 0.42, QVector3D(0.15, 0.18, 0.84), QColor(40, 46, 66));
+        add(side * 0.27, -0.66, 1.22, QVector3D(0.09, 0.46, 0.09), QColor(188, 140, 112), -30.0);
+        add(side * 0.12, -0.85, 1.63, QVector3D(0.05, 0.09, 0.10), QColor(20, 20, 22));    // headphones
+    }
+    add(0.0, -0.36, 1.035, QVector3D(0.28, 0.42, 0.09), QColor(46, 48, 54));
+    add(0.0, -0.85, 1.14, QVector3D(0.42, 0.24, 0.60), QColor(132, 58, 66));
+    addRound(0.0, -0.85, 1.48, 0.11, 0.10, QColor(188, 140, 112));
+    addRound(0.0, -0.85, 1.63, 0.20, 0.23, QColor(204, 154, 124));
+    addRound(0.0, -0.85, 1.75, 0.21, 0.04, QColor(56, 40, 32));
+    return props;
+}
+
+void Preview3DView::rasterProps(SoftwareRaster &r) const
+{
+    for (const Preview3DPropSnapshot &prop : boothProps())
+    {
+        const QColor edge = prop.color.darker(135);
+        if (prop.cylinder)
+            rasterCylinder(r, prop.pos, prop.rotation, prop.size.x() * 0.5, prop.size.y(), prop.color, edge, 14);
+        else
+            rasterBox(r, prop.pos, prop.rotation, prop.size, prop.color, edge);
+    }
+}
+
+bool Preview3DView::pickBooth(const QPoint &screen) const
+{
+    if (m_boothVisible == false)
+        return false;
+    // booth and DJ each have their own outline: no big empty box around both
+    const double z = boothGround(m_booth);
+    const double boxes[2][5] = { { 0.80, 0.0, -0.70, 0.0, 1.12 }, { 0.30, -0.70, -1.0, 0.0, 1.80 } };
+    for (const double *b : boxes)
+    {
+        QRectF bounds;
+        bool visible = true;
+        for (int i = 0; i < 8 && visible; ++i)
+        {
+            QPointF at;
+            visible = project(QVector3D(m_booth.x() + ((i & 1) ? b[0] : -b[0]),
+                                        m_booth.y() + m_boothSign * ((i & 2) ? b[1] : b[2]),
+                                        z + ((i & 4) ? b[4] : b[3])), at);
+            const QRectF point(at, QSizeF(0.01, 0.01));
+            bounds = i == 0 ? point : bounds.united(point);
+        }
+        if (visible && bounds.adjusted(-3, -3, 3, 3).contains(QPointF(screen)))
+            return true;
+    }
+    return false;
+}
+
+void Preview3DView::renderBoothLabel(QPainter &p)
+{
+    if (m_boothVisible == false || (m_boothHover == false && m_dragMode != DragBooth))
+        return;
+    QPointF at;
+    if (project(QVector3D(m_booth.x(), m_booth.y() - 0.85 * m_boothSign, boothGround(m_booth) + 1.95), at) == false)
+        return;
+    QString text = tr("DJ booth");
+    if (m_boothLabel.isEmpty() == false)
+        text += QStringLiteral(" \u00b7 %1").arg(m_boothLabel);
+    text += QLatin1Char('\n') + (m_dragMode == DragBooth
+            ? tr("X %1 m   Y %2 m").arg(m_booth.x(), 0, 'f', 2).arg(m_booth.y(), 0, 'f', 2) : tr("Drag to move"));
+    const QFontMetrics fm(p.font());
+    QRectF box = fm.boundingRect(QRect(0, 0, 400, 100), Qt::AlignCenter, text).adjusted(-8, -4, 8, 4);
+    box.moveCenter(QPointF(at.x(), at.y() - box.height() * 0.5));
+    box.moveTop(qMax(4.0, box.top()));
+    p.setPen(Qt::NoPen);
+    p.setBrush(QColor(0, 0, 0, 150));
+    p.drawRoundedRect(box, 5, 5);
+    p.setPen(QColor(210, 224, 236));
+    p.drawText(box, Qt::AlignCenter, text);
+}
+
 bool Preview3DView::pickFixture(const QPoint &screen, int &id, double &dist) const
 {
     if (m_fixtureScene == NULL)
@@ -2500,6 +2650,8 @@ void Preview3DView::renderOverlay(QPainter &p)
         p.setBrush(QColor(0, 0, 0, 110));
 
         QString hint = tr("Drag: rotate    \u00b7    Right / Middle drag: pan    \u00b7    Wheel: zoom");
+        if (m_boothVisible)
+            hint += tr("    \u00b7    Drag the DJ booth: move");
         if (m_trussInteractive)
             hint = tr("Drag a truss: move    \u00b7    Drag a ring: link    \u00b7    Empty: rotate    \u00b7    Wheel: zoom");
 
@@ -2554,6 +2706,7 @@ void Preview3DView::renderScene(QPainter &p)
         rasterFloor(m_raster);
         rasterRoomBox(m_raster);
         rasterStage(m_raster);
+        rasterProps(m_raster);
         rasterTrusses(m_raster);
         rasterFixtures(m_raster);
         p.drawImage(0, 0, m_raster.finish());
@@ -2602,6 +2755,7 @@ void Preview3DView::renderScene(QPainter &p)
     }
 
     renderTrussGizmos(p);
+    renderBoothLabel(p);
     renderOverlay(p);
 }
 
@@ -2781,6 +2935,20 @@ void Preview3DView::mousePressEvent(QMouseEvent *event)
         }
     }
 
+    if (event->button() == Qt::LeftButton && !(event->modifiers() & Qt::ShiftModifier)
+        && pickBooth(event->pos()))
+    {
+        QVector3D ground;
+        if (screenToGround(event->pos(), boothGround(m_booth), ground))
+        {
+            m_boothGrab = m_booth - QPointF(ground.x(), ground.y());
+            m_dragMode = DragBooth;
+            setCursor(Qt::SizeAllCursor);
+            update();
+            return;
+        }
+    }
+
     if (event->button() == Qt::MiddleButton || event->button() == Qt::RightButton
         || (event->button() == Qt::LeftButton && (event->modifiers() & Qt::ShiftModifier)))
     {
@@ -2828,6 +2996,27 @@ void Preview3DView::mouseMoveEvent(QMouseEvent *event)
         return;
     }
 
+    if (m_dragMode == DragBooth)
+    {
+        m_lastMouse = event->pos();
+        // first try the stage: beside it the booth stands on the floor of the room
+        for (double z : { 0.0, m_zFloor })
+        {
+            QVector3D ground;
+            if (screenToGround(event->pos(), z, ground) == false)
+                continue;
+            QPointF at = QPointF(ground.x(), ground.y()) + m_boothGrab;
+            at.setX(qBound(m_rx0, qRound(at.x() * 20.0) / 20.0, m_rx1));
+            at.setY(qBound(m_ry0, qRound(at.y() * 20.0) / 20.0, m_ry1));
+            if (qAbs(boothGround(at) - z) > 0.001 && z > m_zFloor + 0.001)
+                continue;
+            m_booth = at;
+            break;
+        }
+        update();
+        return;
+    }
+
     if (m_dragMode == DragLink)
     {
         m_lastMouse = event->pos();
@@ -2849,6 +3038,16 @@ void Preview3DView::mouseMoveEvent(QMouseEvent *event)
 
     if (m_dragMode != DragOrbit && m_dragMode != DragPan)
     {
+        const bool hover = pickBooth(event->pos());
+        if (hover != m_boothHover)
+        {
+            m_boothHover = hover;
+            if (hover)
+                setCursor(Qt::OpenHandCursor);
+            else
+                unsetCursor();
+            update();
+        }
         m_lastMouse = event->pos();
         return;
     }
@@ -2885,7 +3084,10 @@ void Preview3DView::mouseReleaseEvent(QMouseEvent *event)
             m_scene->link(m_dragTrussId, m_dragPort, m_hoverTrussId, m_hoverPort);
     }
 
+    const bool booth = m_dragMode == DragBooth;
     m_dragMode = DragNone;
+    if (booth)
+        emit boothMoved(m_booth.x(), m_booth.y());
     m_dragFixture = false;
     m_hoverTrussId = 0;
     m_hoverPort = -1;

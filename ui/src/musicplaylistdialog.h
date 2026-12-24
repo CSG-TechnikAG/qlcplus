@@ -18,7 +18,7 @@
 #include <QDialog>
 #include <QPointer>
 
-class QTreeWidget;
+class MusicPlaylistView;
 class QPushButton;
 class QToolButton;
 class QSlider;
@@ -42,7 +42,6 @@ public:
     static void showPlaylist(QWidget *parent);
 
 private slots:
-    void slotRefreshList();
     void slotRefreshTransport();
     void slotAddFiles();
     void slotAddFolder();
@@ -56,10 +55,11 @@ private slots:
 
 private:
     int selectedRow() const;
-    static QString formatTime(double sec);
+    void showReport(const QString &text);
     void refreshIssue();
 
-    QTreeWidget *m_list;
+    MusicPlaylistView *m_list;
+    QLabel *m_addLabel;
     QToolButton *m_prevButton;
     QToolButton *m_playButton;
     QToolButton *m_stopButton;

@@ -56,6 +56,14 @@ public:
     int suppressedFlashes() const { return m_suppressed; }
     /** A target on the stage whose beam would go on at eye height into the crowd is moved to the floor. */
     Vec3 clearOfCrowd(const RigFixture &rf, const Vec3 &target, const Rig &rig) const;
+    /** Direction of the beam at these DMX values (length 1, concept coordinates). */
+    static Vec3 beamDirection(const RigFixture &rf, double pan, double tilt, const Rig &rig);
+    /** 1 = the beam stays clear of the face of the DJ, 0 = it hits it. */
+    static double clearOfFace(const RigFixture &rf, const Vec3 &direction, const Rig &rig);
+    /** Throw distance of the head in the focus test, -1 = no test. */
+    double focusTestDistance() const { return m_focusTestDistance; }
+    /** 0 while the moving heads travel dark to their next animation, 1 = lit. */
+    double headLight() const { return m_hopLight; }
 
 private:
     struct EmitterOut
@@ -95,6 +103,10 @@ private:
         double panVel, tiltVel;         //!< degrees per second
         Vec3 aimed;
         QVector<double> heads;
+        double focus = -1.0;            //!< value of the focus channel now
+        bool away = false;              //!< on the way to the performer or back
+        double awayLight = 1.0;
+        double aimSpeed = 0.0;          //!< degrees per second of the picture itself
         QVector<double> bulbs;          //!< level of every bulb, they follow slowly
         QVector<EmitterOut> row;        //!< pictures of the LED rows, slowed down a little
     };
@@ -108,6 +120,9 @@ private:
     void applyPixelShow(const ShowPlan &p, const RoleCard &c, const Emitter &e, EmitterOut &out) const;
     /** 0..1: does the hook light this lamp now? */
     double hookLevel(const ShowPlan &p, const MusicalState &s, int lamp, int count) const;
+    /** Gobo wheels, prism and a focus that keeps the picture sharp. */
+    void renderGobos(const ShowPlan &plan, const MusicalState &s, const RigFixture &rf, const Rig &rig, double light,
+                     double dt, FixtureState &st, DmxFrame &frame);
     void renderBulbs(const ShowPlan &p, const MusicalState &s, const RigFixture &rf, const Rig &rig, double dt, DmxFrame &frame);
     bool alternationMatch(int alt, int index, const Emitter &e, int head, const Rig &rig) const;
     double pixelValue(const ShowPlan &p, const RoleCard &c, double u, int count, int head, quint32 key,
@@ -167,6 +182,21 @@ private:
     double m_lastCycleRate;                         //!< movement cycles per beat
     QList<qint64> m_globalFlashes;
     int m_suppressed;
+    double m_focusTestDistance = -1.0;
+
+    /** Between two animations the moving heads go dark, travel, and light up again together. */
+    void updateHop(const ShowPlan &plan, const MusicalState &s, const Rig &rig, double dt);
+    /** Degrees the head still has to turn. */
+    static double aimError(const RigFixture &rf, const FixtureState &st);
+    enum Hop { HopNone, HopFade, HopTravel, HopWait, HopIn };
+    int m_hop = HopNone;
+    double m_hopLight = 1.0;
+    qint64 m_hopMs = 0;             //!< start of the travel
+    qint64 m_hopStartMs = 0;        //!< since then the light is off or fading
+    double m_hopBeat = 0.0;         //!< light again from this beat on
+    bool m_hopDirect = false;       //!< no slow way from the old picture to the new one
+    QByteArray m_moveKey;           //!< the animation of the heads
+    double m_otherLight = 0.0;      //!< brightest of all other lamps, sinks slowly
     QHash<quint32, FixtureState> m_state;
     QList<FixtureOutput> m_outputs;
 };

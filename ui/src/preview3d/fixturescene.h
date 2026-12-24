@@ -90,6 +90,8 @@ struct FixtureInstance
     bool liveDirValid = false;
     QList<QColor> liveHeads;            // per-head colour (LED bars / matrices)
     QList<double> liveHeadIntensity;    // per-head intensity (LED bars / matrices)
+    bool whiteBar = false;              // strobe panel with a white bar between its rows
+    double liveBar = 0.0;               // brightness of that bar
 };
 
 class FixtureScene final : public QObject

@@ -50,6 +50,8 @@ add_library(${module_name}
     musicdataserver.cpp musicdataserver.h
     musicplaylistdialog.cpp musicplaylistdialog.h
     musicplaylistplayer.cpp musicplaylistplayer.h
+    musicplaylistview.cpp musicplaylistview.h
+    musicshowlist.cpp musicshowlist.h
     songrequestclient.cpp songrequestclient.h
     songrequestdialog.cpp songrequestdialog.h
     audiotriggerwidget.cpp audiotriggerwidget.h
@@ -164,6 +166,7 @@ add_library(${module_name}
     virtualconsole/vclivemusic.cpp virtualconsole/vclivemusic.h
     virtualconsole/vclivemusicpreset.cpp virtualconsole/vclivemusicpreset.h
     virtualconsole/vclivemusicproperties.cpp virtualconsole/vclivemusicproperties.h
+    virtualconsole/musicfocusdialog.cpp virtualconsole/musicfocusdialog.h
     virtualconsole/vcstagemap.cpp virtualconsole/vcstagemap.h
     virtualconsole/vccuelist.cpp virtualconsole/vccuelist.h
     virtualconsole/vccuelistproperties.cpp virtualconsole/vccuelistproperties.h virtualconsole/vccuelistproperties.ui

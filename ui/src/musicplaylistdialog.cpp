@@ -12,11 +12,10 @@
 #include <QDoubleSpinBox>
 #include <QDialogButtonBox>
 #include <QPlainTextEdit>
-#include <QTreeWidget>
 #include <QPushButton>
 #include <QToolButton>
 #include <QFileDialog>
-#include <QHeaderView>
+#include <QLineEdit>
 #include <QMessageBox>
 #include <QJsonObject>
 #include <QJsonArray>
@@ -37,12 +36,11 @@
 
 #include "musicplaylistdialog.h"
 #include "musicplaylistplayer.h"
+#include "musicplaylistview.h"
 #include "musicdataserver.h"
 #include "vclivemusic.h"
 
 #define SETTINGS_LASTDIR QStringLiteral("musicplaylist/lastdir")
-
-enum { ColIndex, ColTitle, ColArtist, ColBpm, ColKey, ColDuration, ColAnalysis };
 
 QPointer<MusicPlaylistDialog> MusicPlaylistDialog::s_dialog;
 
@@ -74,15 +72,22 @@ MusicPlaylistDialog::MusicPlaylistDialog(QWidget *parent)
     main->addWidget(intro);
 
     // ------------------------------------------------------------------ list
-    m_list = new QTreeWidget(this);
-    m_list->setRootIsDecorated(false);
-    m_list->setAlternatingRowColors(true);
-    m_list->setSelectionMode(QAbstractItemView::SingleSelection);
-    m_list->setHeaderLabels(QStringList() << tr("#") << tr("Title") << tr("Artist") << tr("BPM")
-                            << tr("Key") << tr("Length") << tr("Analysis"));
-    m_list->header()->setSectionResizeMode(ColTitle, QHeaderView::Stretch);
-    m_list->header()->setStretchLastSection(false);
+    QLineEdit *search = new QLineEdit(this);
+    search->setObjectName("playlistSearch");
+    search->setPlaceholderText(tr("Search title, artist, key or BPM"));
+    search->setClearButtonEnabled(true);
+    main->addWidget(search);
+    m_list = new MusicPlaylistView(false, this);
     main->addWidget(m_list, 1);
+    connect(search, &QLineEdit::textChanged, m_list, &MusicPlaylistView::setFilter);
+
+    // what happened to added songs: no window that somebody has to close
+    m_addLabel = new QLabel(this);
+    m_addLabel->setObjectName("addReport");
+    m_addLabel->setWordWrap(true);
+    m_addLabel->hide();
+    main->addWidget(m_addLabel);
+    connect(m_list, &MusicPlaylistView::message, this, &MusicPlaylistDialog::showReport);
 
     QHBoxLayout *edit = new QHBoxLayout();
     QPushButton *addFiles = new QPushButton(tr("Add songs..."), this);
@@ -219,10 +224,6 @@ MusicPlaylistDialog::MusicPlaylistDialog(QWidget *parent)
                    == QMessageBox::Yes)
             player->clear();
     });
-    connect(m_list, &QTreeWidget::itemDoubleClicked, this, [this, player](QTreeWidgetItem *item)
-    {
-        player->play(m_list->indexOfTopLevelItem(item));
-    });
     connect(m_list, &QTreeWidget::itemSelectionChanged, this, &MusicPlaylistDialog::slotSelectionChanged);
     connect(m_prevButton, &QToolButton::clicked, player, &MusicPlaylistPlayer::previous);
     connect(m_playButton, &QToolButton::clicked, this, &MusicPlaylistDialog::slotPlayPause);
@@ -243,8 +244,6 @@ MusicPlaylistDialog::MusicPlaylistDialog(QWidget *parent)
     {
         player->setOutputDevice(m_device->currentData().toByteArray());
     });
-    connect(player, &MusicPlaylistPlayer::itemsChanged, this, &MusicPlaylistDialog::slotRefreshList);
-    connect(player, &MusicPlaylistPlayer::currentChanged, this, &MusicPlaylistDialog::slotRefreshList);
     connect(player, &MusicPlaylistPlayer::stateChanged, this, &MusicPlaylistDialog::slotRefreshTransport);
     connect(player, &MusicPlaylistPlayer::errorOccurred, this, &MusicPlaylistDialog::slotError);
 
@@ -252,8 +251,17 @@ MusicPlaylistDialog::MusicPlaylistDialog(QWidget *parent)
     connect(m_timer, &QTimer::timeout, this, &MusicPlaylistDialog::slotRefreshTransport);
     m_timer->start();
 
-    slotRefreshList();
+    slotSelectionChanged();
     slotRefreshTransport();
+    // songs that were in a saved playlist twice
+    if (player->lastReport().cleaned > 0)
+        showReport(player->lastReport().text());
+}
+
+void MusicPlaylistDialog::showReport(const QString &text)
+{
+    m_addLabel->setText(text);
+    m_addLabel->setVisible(text.isEmpty() == false);
 }
 
 MusicPlaylistDialog::~MusicPlaylistDialog()
@@ -262,60 +270,9 @@ MusicPlaylistDialog::~MusicPlaylistDialog()
     settingsStore.setValue(SETTINGS_LASTDIR, m_lastDir);
 }
 
-QString MusicPlaylistDialog::formatTime(double sec)
-{
-    if (sec < 0)
-        sec = 0;
-    const int s = int(sec + 0.5);
-    return QStringLiteral("%1:%2").arg(s / 60).arg(s % 60, 2, 10, QLatin1Char('0'));
-}
-
 int MusicPlaylistDialog::selectedRow() const
 {
-    const QList<QTreeWidgetItem *> sel = m_list->selectedItems();
-    return sel.isEmpty() ? -1 : m_list->indexOfTopLevelItem(sel.first());
-}
-
-void MusicPlaylistDialog::slotRefreshList()
-{
-    MusicPlaylistPlayer *player = MusicPlaylistPlayer::instance();
-    const int keep = selectedRow();
-    const int cur = player->currentIndex();
-    m_list->clear();
-    for (int i = 0; i < player->count(); i++)
-    {
-        const MusicMode::SongPackage &p = player->item(i);
-        QTreeWidgetItem *item = new QTreeWidgetItem(m_list);
-        item->setText(ColIndex, QString::number(i + 1));
-        item->setText(ColTitle, p.title.isEmpty() ? QFileInfo(p.path).completeBaseName() : p.title);
-        item->setText(ColArtist, p.artist);
-        const double bpm = p.analysis.grid.valid ? p.analysis.grid.bpm : p.track.bpm;
-        item->setText(ColBpm, bpm > 0 ? QString::number(bpm, 'f', 1) : QString());
-        item->setText(ColKey, p.analysis.key);
-        item->setText(ColDuration, p.durationSec > 0 ? formatTime(p.durationSec) : QString());
-        item->setText(ColAnalysis, p.valid ? p.qualityLabel() : tr("Error: %1").arg(p.error));
-        item->setToolTip(ColTitle, p.path);
-        if (p.valid == false || p.hasMix() == false)
-            item->setForeground(ColAnalysis, QColor(0xd0, 0x50, 0x40));
-        else if (p.hasLightshow)
-            item->setForeground(ColAnalysis, QColor(0x3a, 0xa0, 0x5a));
-        if (i == cur)
-        {
-            item->setIcon(ColIndex, style()->standardIcon(QStyle::SP_MediaPlay));
-            QFont f = item->font(ColTitle);
-            f.setBold(true);
-            for (int c = 0; c <= ColAnalysis; c++)
-                item->setFont(c, f);
-        }
-    }
-    for (int c = 0; c <= ColAnalysis; c++)
-    {
-        if (c != ColTitle)
-            m_list->resizeColumnToContents(c);
-    }
-    if (keep >= 0 && keep < m_list->topLevelItemCount())
-        m_list->topLevelItem(keep)->setSelected(true);
-    slotSelectionChanged();
+    return m_list->selectedSong();
 }
 
 void MusicPlaylistDialog::refreshIssue()
@@ -354,8 +311,8 @@ void MusicPlaylistDialog::slotRefreshTransport()
         m_seek->setRange(0, int(dur * 10.0));
         m_seek->setValue(int(pos * 10.0));
     }
-    m_timeLabel->setText(QStringLiteral("%1 / %2").arg(formatTime(m_seeking ? m_seek->value() / 10.0 : pos),
-                                                       formatTime(dur)));
+    m_timeLabel->setText(QStringLiteral("%1 / %2").arg(MusicPlaylistView::formatTime(m_seeking ? m_seek->value() / 10.0 : pos),
+                                                       MusicPlaylistView::formatTime(dur)));
 
     const QJsonObject st = MusicDataServer::instance()->showState();
     if (player->state() == MusicPlaylistPlayer::Stopped)
@@ -415,6 +372,8 @@ void MusicPlaylistDialog::slotAddFiles()
     m_lastDir = QFileInfo(files.first()).absolutePath();
     if (MusicPlaylistPlayer::instance()->addPaths(files) == 0)
         QMessageBox::information(this, windowTitle(), tr("No Stem Mixer packages found."));
+    else
+        showReport(MusicPlaylistPlayer::instance()->lastReport().text());
 }
 
 void MusicPlaylistDialog::slotAddFolder()
@@ -426,6 +385,8 @@ void MusicPlaylistDialog::slotAddFolder()
     if (MusicPlaylistPlayer::instance()->addPaths(QStringList() << dir) == 0)
         QMessageBox::information(this, windowTitle(),
                                  tr("No Stem Mixer packages (.smpkg files or package folders) in %1.").arg(dir));
+    else
+        showReport(MusicPlaylistPlayer::instance()->lastReport().text());
 }
 
 void MusicPlaylistDialog::slotRemove()
@@ -438,9 +399,7 @@ void MusicPlaylistDialog::slotUp()
     const int row = selectedRow();
     if (row <= 0)
         return;
-    MusicPlaylistPlayer::instance()->move(row, row - 1);
-    m_list->clearSelection();
-    m_list->topLevelItem(row - 1)->setSelected(true);
+    m_list->moveSong(row, row - 1);
 }
 
 void MusicPlaylistDialog::slotDown()
@@ -448,9 +407,7 @@ void MusicPlaylistDialog::slotDown()
     const int row = selectedRow();
     if (row < 0 || row + 1 >= m_list->topLevelItemCount())
         return;
-    MusicPlaylistPlayer::instance()->move(row, row + 1);
-    m_list->clearSelection();
-    m_list->topLevelItem(row + 1)->setSelected(true);
+    m_list->moveSong(row, row + 2);
 }
 
 void MusicPlaylistDialog::slotReload()

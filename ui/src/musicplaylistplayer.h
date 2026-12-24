@@ -56,10 +56,31 @@ public:
     int count() const { return m_items.size(); }
     const MusicMode::SongPackage &item(int index) const { return m_items.at(index); }
     QStringList paths() const;
+    int indexOf(const QString &path) const;
 
-    /** Add files and folders (folders recursively). Returns the number of
-     *  songs added. */
+    /** What happened to the songs of the last addPaths() or setPaths(). */
+    struct AddReport
+    {
+        int added = 0;
+        int replaced = 0;       //!< a newer analysis took the place of an older one
+        int skipped = 0;        //!< already there, as good or better
+        int cleaned = 0;        //!< double entries of a saved playlist, removed while loading
+        QStringList similar;    //!< added, but another version is in the playlist too
+        /** One line for the user, empty if there is nothing to say. */
+        QString text() const;
+    };
+
+    /** Add files and folders (folders recursively). A song that is already in the
+     *  playlist is not added twice: the better analysis takes its place. Returns
+     *  the number of packages found. */
     int addPaths(const QStringList &paths);
+    const AddReport &lastReport() const { return m_report; }
+    /** Other versions of this song in the playlist (remixes, edits). */
+    QList<int> similarTo(int index) const;
+    /** The song runs with an old analysis, the new one waits for its end. */
+    bool upgradeWaiting(int index) const;
+    /** Play this song after the current one. */
+    void playNext(int index);
     void setPaths(const QStringList &paths);
     void removeAt(int index);
     void move(int from, int to);
@@ -143,8 +164,16 @@ private:
     void feedRegistry();
     void prepareMix(int index);
     void trimCache();
+    /** Put a package in: new, instead of an older one, or not at all. */
+    void insertPackage(const MusicMode::SongPackage &pkg);
+    /** Exchange analyses that had to wait because their song was playing. */
+    void applyUpgrades();
+    bool deckUses(int index) const;
 
     QList<MusicMode::SongPackage> m_items;
+    QHash<QString, MusicMode::SongPackage> m_upgrades;      //!< path of the running song -> its better package
+    AddReport m_report;
+    mutable QVector<QList<int> > m_similar;     //!< by song, empty = not known yet
     QHash<QString, QString> m_mixFiles;     //!< package path -> playable file
     QStringList m_preparing;
     Deck m_decks[2];

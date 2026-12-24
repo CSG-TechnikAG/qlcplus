@@ -28,6 +28,7 @@
 #include "qlcconfig.h"
 #include "appicons.h"
 #include "preview3dview.h"
+#include "vclivemusic.h"
 #include "preview3drenderbackend.h"
 #include "preview3dsettingsdialog.h"
 #include "trusspanel.h"
@@ -118,6 +119,13 @@ Preview3D::Preview3D(QWidget *parent, Doc *doc)
     m_fixtureAction->setToolTip(tr("Show or hide the fixture placement panel"));
     connect(m_fixtureAction, &QAction::toggled, this, &Preview3D::slotFixtureToggled);
 
+    m_boothAction = m_toolbar->addAction(AppIcons::icon("music", 24), tr("DJ booth"));
+    m_boothAction->setObjectName("preview3dBoothAction");
+    m_boothAction->setCheckable(true);
+    m_boothAction->setChecked(true);
+    m_boothAction->setToolTip(tr("Show or hide the DJ booth of the current Live Music preset. Drag it to where it stands today."));
+    connect(m_boothAction, &QAction::toggled, this, &Preview3D::refreshBooth);
+
     m_rendererCombo = new QComboBox(m_toolbar);
     m_rendererCombo->setObjectName("preview3dRendererCombo");
     m_rendererCombo->addItem(tr("Renderer: Auto"), int(Preview3DRenderer::Auto));
@@ -146,6 +154,7 @@ Preview3D::Preview3D(QWidget *parent, Doc *doc)
     layout->addWidget(m_splitter);
     m_view = new Preview3DView(m_splitter);
     m_splitter->addWidget(m_view);
+    connect(m_view, &Preview3DView::boothMoved, this, &Preview3D::slotBoothMoved);
 
     m_trussScene = new TrussScene(this);
     m_view->setTrussScene(m_trussScene);
@@ -628,6 +637,24 @@ void Preview3D::slotFixtureToggled(bool on)
         m_trussAction->setChecked(false);
 }
 
+void Preview3D::refreshBooth()
+{
+    const VCLiveMusic *widget = VCLiveMusic::showWidget();
+    QPointF front;
+    double audience = 1.0;
+    QString preset;
+    if (m_boothAction->isChecked() && widget != NULL && widget->booth(front, audience, preset))
+        m_view->setBooth(front, audience, preset);
+    else
+        m_view->hideBooth();
+}
+
+void Preview3D::slotBoothMoved(double x, double y)
+{
+    if (VCLiveMusic *widget = VCLiveMusic::showWidget())
+        widget->setBooth(QPointF(x, y));
+}
+
 void Preview3D::refresh()
 {
     StageGeometry *sg = StageGeometry::instance();
@@ -644,6 +671,8 @@ void Preview3D::refresh()
         m_trussPanel->setFloorZ(r.minZ());
     if (m_fixturePanel != NULL)
         m_fixturePanel->setFloorZ(r.minZ());
+
+    refreshBooth();
 
     if (m_infoLabel != NULL)
     {
