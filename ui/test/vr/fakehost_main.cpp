@@ -32,6 +32,10 @@ struct Report
     bool editResultSeen = false;
     bool editAccepted = false;
     QString mode;
+    double lastPassthroughBlend = -1.0;
+    bool lastLeftHanded = false;
+    bool lastComfortVignette = true;
+    QString lastQualityTier;
 };
 
 void writeReport(const QString &path, const Report &report, int exitCode)
@@ -49,6 +53,10 @@ void writeReport(const QString &path, const Report &report, int exitCode)
     obj["stopRequested"] = report.stopRequested;
     obj["editResultSeen"] = report.editResultSeen;
     obj["editAccepted"] = report.editAccepted;
+    obj["lastPassthroughBlend"] = report.lastPassthroughBlend;
+    obj["lastLeftHanded"] = report.lastLeftHanded;
+    obj["lastComfortVignette"] = report.lastComfortVignette;
+    obj["lastQualityTier"] = report.lastQualityTier;
     obj["exitCode"] = exitCode;
     QFile file(path);
     if (file.open(QIODevice::WriteOnly | QIODevice::Truncate))
@@ -174,6 +182,40 @@ int main(int argc, char **argv)
                 heartbeat.start();
             if (mode == "crash-after-ready")
                 QTimer::singleShot(80, [&]() { finish(4); });
+            if (mode == "ui-events")
+            {
+                QTimer::singleShot(40, [&]() {
+                    UiEventMessage ambient;
+                    ambient.name = "ambient";
+                    ambient.data = QVariantMap{{"value", 0.42}};
+                    ipc.send(MessageType::UiEvent, encodeUiEvent(ambient));
+                    UiEventMessage preview;
+                    preview.name = "livePreview";
+                    preview.data = QVariantMap{{"enabled", true}};
+                    ipc.send(MessageType::UiEvent, encodeUiEvent(preview));
+                    UiEventMessage passthrough;
+                    passthrough.name = "passthrough";
+                    passthrough.data = QVariantMap{{"value", 0.35}};
+                    ipc.send(MessageType::UiEvent, encodeUiEvent(passthrough));
+                    UiEventMessage settingsEvent;
+                    settingsEvent.name = "settings";
+                    settingsEvent.data = QVariantMap{{"leftHanded", true},
+                                                     {"comfortVignette", false},
+                                                     {"qualityTier", "raster"},
+                                                     {"gridSnap", 0.5}};
+                    ipc.send(MessageType::UiEvent, encodeUiEvent(settingsEvent));
+                });
+            }
+            if (mode == "passthrough-lost")
+            {
+                QTimer::singleShot(60, [&]() {
+                    UiEventMessage event;
+                    event.name = "passthroughState";
+                    event.data = QVariantMap{{"enabled", false},
+                                             {"reason", "sessionStateChanged"}};
+                    ipc.send(MessageType::UiEvent, encodeUiEvent(event));
+                });
+            }
             if (mode == "edit-request")
             {
                 EditRequestMessage req;
@@ -223,7 +265,14 @@ int main(int argc, char **argv)
             SettingsMessage msg;
             if (decodeSettings(frame.payload, msg, &error))
             {
-                ++report.settingsCount;
+                if (!msg.stop)
+                {
+                    ++report.settingsCount;
+                    report.lastPassthroughBlend = msg.values.value("passthroughBlend", -1.0).toDouble();
+                    report.lastLeftHanded = msg.values.value("leftHanded", false).toBool();
+                    report.lastComfortVignette = msg.values.value("comfortVignette", true).toBool();
+                    report.lastQualityTier = msg.values.value("qualityTier").toString();
+                }
                 if (msg.stop)
                 {
                     report.stopRequested = true;

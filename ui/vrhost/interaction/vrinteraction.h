@@ -19,6 +19,7 @@
 #include <QVariantMap>
 #include <QVector3D>
 #include <QQuaternion>
+#include <functional>
 
 #include "scene/preview3dscene.h"
 #include "lighting/fixturedescriptor.h"
@@ -67,7 +68,8 @@ enum class VrTool
     Select = 0,
     CreateTruss,
     Link,
-    PlaceFixture
+    PlaceFixture,
+    AlignEnvironment
 };
 
 struct VrInteractionConfig
@@ -138,6 +140,8 @@ struct VrInteractionPreview
     quint64 lastResultTransaction = 0;
     QString lastResultReason;
     VrGhostPreview ghost;
+    bool hasEnvironmentPreview = false;
+    EnvironmentDesc environmentPreview;
 };
 
 class VrInteraction
@@ -205,6 +209,21 @@ public:
     bool requestCreateTruss(const TrussPiece &prototype, const QVector3D &pos,
                             double yaw, int snapTrussId = -1, int snapPort = -1);
     bool requestLinkPorts(int aId, int aPort, int bId, int bPort);
+    bool requestSetEnvironment(const EnvironmentDesc &environment);
+
+    void setEnvironmentRaycastCallback(
+            std::function<bool(const QVector3D &, const QVector3D &,
+                               QVector3D &, QVector2D &)> callback)
+    {
+        m_environmentRaycast = callback;
+    }
+    void setEnvironmentAlignModelPoint(const QVector2D &modelLocalPoint);
+    void setEnvironmentAlignRealPoint(const QVector2D &roomCenterRelativePoint);
+    void cancelEnvironmentAlignment();
+    int environmentAlignPointCount() const { return m_alignCount; }
+    static bool solveEnvironmentAlignment(const QVector2D &modelA, const QVector2D &modelB,
+                                          const QVector2D &realA, const QVector2D &realB,
+                                          double &yawDeg, QVector2D &offset);
 
     VrInteractionPreview preview() const;
 
@@ -253,6 +272,21 @@ private:
     bool m_ghostForDrag = false;
     VrSelection m_linkSource;
     bool m_hasLinkSource = false;
+    std::function<bool(const QVector3D &, const QVector3D &,
+                       QVector3D &, QVector2D &)> m_environmentRaycast;
+    bool m_envPreviewActive = false;
+    EnvironmentDesc m_envPreview;
+    quint64 m_envTransaction = 0;
+    bool m_envDragging = false;
+    QVector3D m_envDragStartHit;
+    QVector3D m_envDragStartOffset;
+    void updateEnvironmentDrag(const VrInputFrame &frame);
+    void cancelEnvironmentDrag(const QString &reason = QString());
+    QVector2D m_alignModel[2];
+    QVector2D m_alignReal[2];
+    bool m_alignHasModel = false;
+    bool m_alignHasReal = false;
+    int m_alignCount = 0;
     QList<EditRequestMessage> m_requests;
     QSet<quint64> m_pending;
     quint64 m_nextTransactionId = 0;

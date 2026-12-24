@@ -113,6 +113,8 @@ struct Preview3DSceneFrame
     double resolutionScale = 1.0;
     int msaaSamples = 0;
     double ambient = 0.15;
+    double environmentOpacity = 1.0;   // passthrough fades environment surfaces only
+    bool transparentBackground = false;
     double hazeDensity = 0.018;
     preview3d::EnvironmentDesc environment;
     QSharedPointer<const preview3d::EnvironmentAsset> environmentAsset;

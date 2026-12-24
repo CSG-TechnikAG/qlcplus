@@ -20,6 +20,8 @@ private slots:
     void hangAndForcedStop();
     void editRequestRoundTrip();
     void setupProbe();
+    void passthroughCapabilityMatrix();
+    void passthroughLossAndMockReasons();
     void mockHostSmoke();
     void realHostFailureOrStart();
     void soakThirtyStartStopCycles();

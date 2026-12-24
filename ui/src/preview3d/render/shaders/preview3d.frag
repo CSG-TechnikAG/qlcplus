@@ -8,6 +8,7 @@ layout(location = 1) in vec3 vNormal;
 layout(location = 2) in vec4 vColor;
 layout(location = 3) in vec2 vUv;
 layout(location = 4) in vec4 vMaterial;
+layout(location = 5) in float vEnvMask;
 
 layout(set = 0, binding = 0) uniform Uniforms
 {
@@ -97,14 +98,14 @@ float ambientOcclusion(vec3 pos, vec3 normal, vec2 fragCoord)
 }
 
 vec3 shade(vec3 pos, vec3 normal, vec3 albedo, vec3 viewDir, vec2 fragCoord,
-           float metallic, float roughness, bool legacySpecular)
+           float metallic, float roughness, bool legacySpecular, float envOpacity)
 {
     vec3 result = vec3(0.0);
     float ambientLevel = ambient.x;
     float ao = ambientOcclusion(pos, normal, fragCoord);
     vec3 hemi = mix(vec3(0.12, 0.13, 0.15), vec3(0.35, 0.38, 0.42),
                     normal.z * 0.5 + 0.5);
-    result += albedo * hemi * ambientLevel * ao;
+    result += albedo * hemi * ambientLevel * ao * envOpacity;
 
     uint count = uint(params.y);
     for (uint i = 0u; i < count && i < 64u; ++i)
@@ -163,7 +164,7 @@ vec3 shade(vec3 pos, vec3 normal, vec3 albedo, vec3 viewDir, vec2 fragCoord,
         float fresnel = pow(1.0 - max(dot(normal, viewDir), 0.0), 5.0);
         vec3 sky = mix(vec3(0.015, 0.02, 0.03), vec3(0.10, 0.13, 0.18), R.z * 0.5 + 0.5);
         if (rayQueryGetIntersectionTypeEXT(rq, true) == gl_RayQueryCommittedIntersectionNoneEXT)
-            result += sky * (0.03 + 0.25 * fresnel) * (1.0 - albedo * 0.5) * ambientLevel * 2.0;
+            result += sky * (0.03 + 0.25 * fresnel) * (1.0 - albedo * 0.5) * ambientLevel * 2.0 * envOpacity;
     }
 #endif
     return result;
@@ -189,10 +190,15 @@ void main()
 
     vec3 albedo = base.rgb;
     bool legacySpecular = (vMaterial.x < -0.5);
+    bool isEnvironment = (vEnvMask > 0.5);
+    float envOpacity = isEnvironment ? clamp(params.z, 0.0, 1.0) : 1.0;
+    if (isEnvironment && envOpacity <= 0.001)
+        discard;
     vec3 color = shade(vWorldPos, N, albedo, V, gl_FragCoord.xy,
-                       vMaterial.y, vMaterial.z, legacySpecular);
+                       vMaterial.y, vMaterial.z, legacySpecular, envOpacity);
     if (emissive)
         color = albedo * 1.5;
-    float outAlpha = blended ? clamp(alpha, 0.0, 1.0) : 1.0;
+    float outAlpha = blended ? clamp(alpha * envOpacity, 0.0, 1.0)
+                             : (isEnvironment ? envOpacity : 1.0);
     outColor = vec4(max(color, vec3(0.0)), outAlpha);
 }

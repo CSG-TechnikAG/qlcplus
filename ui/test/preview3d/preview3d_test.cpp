@@ -57,6 +57,7 @@
 #include <QDataStream>
 #include <QDoubleSpinBox>
 #include <QCheckBox>
+#include <QLabel>
 #include <QSignalSpy>
 #include <cstring>
 #include "../../../engine/test/common/resource_paths.h"
@@ -1796,6 +1797,116 @@ void Preview3D_Test::environmentImportDialogPersistenceFallback()
 }
 
 
+void Preview3D_Test::vulkanPassthroughAlphaAndEnvironmentFade()
+{
+    if (!Preview3DRenderBackendFactory::vulkanBackendAvailable())
+        QSKIP("Vulkan renderer is not available on this host");
+    VulkanPreview3DRenderBackend backend;
+    QString error;
+    if (!backend.initialize(&error))
+        QSKIP(qPrintable(QString("Vulkan backend unavailable: %1").arg(error)));
+
+    QSharedPointer<const preview3d::EnvironmentAsset> asset = makeTestEnvironmentAsset(true);
+    QVERIFY(asset != NULL && asset->isValid());
+    Preview3DSceneFrame frame;
+    frame.viewport = QSize(160, 120);
+    frame.eye = QVector3D(2.5f, -3.2f, 2.0f);
+    frame.target = QVector3D(0.0f, 0.0f, 0.5f);
+    frame.up = QVector3D(0, 0, 1);
+    frame.fovY = qDegreesToRadians(42.0);
+    frame.nearPlane = 0.05;
+    frame.roomX0 = -3; frame.roomX1 = 3;
+    frame.roomY0 = -3; frame.roomY1 = 3;
+    frame.zFloor = -0.5; frame.zTop = 4.0;
+    frame.stageX = 0.0; frame.stageY = 0.0;
+    frame.showGrid = false;
+    frame.haze = false;
+    frame.ambient = 0.7;
+    frame.hazeColor = QColor(0, 0, 0);
+    frame.environment = testEnvironmentDesc(asset);
+    frame.environmentAsset = asset;
+    frame.transparentBackground = true;
+
+    // Environment backdrop fades to fully transparent at 100% passthrough.
+    frame.environmentOpacity = 0.0;
+    QImage transparent;
+    QVERIFY2(backend.renderFrame(frame, transparent, &error), qPrintable(error));
+    int maxAlpha = 0;
+    int maxColor = 0;
+    for (int y = 0; y < transparent.height(); ++y)
+        for (int x = 0; x < transparent.width(); ++x)
+        {
+            const QColor px = transparent.pixelColor(x, y);
+            maxAlpha = qMax(maxAlpha, px.alpha());
+            maxColor = qMax(maxColor, qMax(px.red(), qMax(px.green(), px.blue())));
+        }
+    QCOMPARE(maxAlpha, 0);
+    QVERIFY(maxColor <= 2);
+
+    // At 0% passthrough the environment is opaque.
+    frame.environmentOpacity = 1.0;
+    QImage opaque;
+    QVERIFY2(backend.renderFrame(frame, opaque, &error), qPrintable(error));
+    int opaqueAlphaPixels = 0;
+    for (int y = 0; y < opaque.height(); ++y)
+        for (int x = 0; x < opaque.width(); ++x)
+            if (opaque.pixelColor(x, y).alpha() > 128)
+                ++opaqueAlphaPixels;
+    QVERIFY2(opaqueAlphaPixels > 200, qPrintable(QString("opaque alpha pixels=%1").arg(opaqueAlphaPixels)));
+
+    // Solid fixture geometry keeps alpha = 1 even with transparent background.
+    Preview3DSceneFrame solid = frame;
+    solid.environmentOpacity = 0.0;
+    FixtureInstance par;
+    par.id = 1;
+    par.pos = QVector3D(0.0f, 0.0f, 1.2f);
+    par.size = QVector3D(0.45f, 0.45f, 0.45f);
+    par.color = QColor(255, 160, 60);
+    par.model = FixtureModel::Par;
+    solid.fixtures << par;
+    QImage solidImage;
+    QVERIFY2(backend.renderFrame(solid, solidImage, &error), qPrintable(error));
+    int solidPixels = 0;
+    for (int y = 0; y < solidImage.height(); ++y)
+        for (int x = 0; x < solidImage.width(); ++x)
+        {
+            const QColor px = solidImage.pixelColor(x, y);
+            if (px.alpha() == 255 && (px.red() + px.green() + px.blue()) > 15)
+                ++solidPixels;
+        }
+    QVERIFY2(solidPixels > 20, qPrintable(QString("solid pixels=%1").arg(solidPixels)));
+
+    // Additive beams add colour over transparent passthrough without becoming opaque.
+    Preview3DBeamSnapshot beam;
+    beam.origin = par.pos + QVector3D(0, 0.1f, 0);
+    beam.rotation = QQuaternion::rotationTo(QVector3D(0, 1, 0),
+                                             (frame.eye - beam.origin).normalized());
+    beam.beamDeg = 28.0;
+    beam.length = 3.0;
+    beam.color = QColor(255, 120, 40);
+    beam.alpha = 70;
+    Preview3DSceneFrame withBeam = solid;
+    withBeam.fixtures.clear();
+    withBeam.beams << beam;
+    QImage beamImage;
+    QVERIFY2(backend.renderFrame(withBeam, beamImage, &error), qPrintable(error));
+    int beamChanged = 0;
+    int beamMaxAlpha = 0;
+    for (int y = 0; y < beamImage.height(); ++y)
+        for (int x = 0; x < beamImage.width(); ++x)
+        {
+            const QColor b = beamImage.pixelColor(x, y);
+            if (b.red() > 8 || b.green() > 8 || b.blue() > 8)
+            {
+                ++beamChanged;
+                beamMaxAlpha = qMax(beamMaxAlpha, b.alpha());
+            }
+        }
+    QVERIFY2(beamChanged > 20, qPrintable(QString("beam pixels=%1").arg(beamChanged)));
+    QVERIFY2(beamMaxAlpha < 250, qPrintable(QString("beam max alpha=%1").arg(beamMaxAlpha)));
+    backend.shutdown();
+}
+
 void Preview3D_Test::vrSettingsDialogAndDisabledDefault()
 {
     QSettings settings;
@@ -1848,11 +1959,84 @@ void Preview3D_Test::vrSettingsDialogAndDisabledDefault()
         QCOMPARE(dialog.vrSettings().snapTurnDegrees, 15);
         vrEnabled->setChecked(false);
         QCOMPARE(dialog.vrSettings().enabled, false);
+
+        // Supported runtime enables the slider and shows the capability explanation.
+        Preview3DSettingsDialog dialog2(Preview3DRenderSettings(), true, "diagnostics",
+                                        page.vrSettings(), true, true,
+                                        "Passthrough is available through alpha-blend", NULL);
+        QDoubleSpinBox *pt2 = dialog2.findChild<QDoubleSpinBox *>("preview3dVrPassthrough");
+        QVERIFY(pt2 != NULL);
+        QVERIFY(pt2->isEnabled());
+        QCOMPARE(pt2->value(), 30.0); // current stored slider value (default is 0)
+        pt2->setValue(50.0);
+        QVERIFY(qAbs(dialog2.vrSettings().passthroughBlend - 0.5) < 1e-6);
+        bool foundExplanation = false;
+        for (QLabel *label : dialog2.findChildren<QLabel *>())
+            if (label->text().contains("alpha-blend"))
+                foundExplanation = true;
+        QVERIFY(foundExplanation);
     }
     settings.remove("preview3d/vr");
     settings.sync();
 }
 
+
+void Preview3D_Test::vrUiEventsSyncSettingsAndDesignLivePreview()
+{
+#if defined(QLC_VR_FAKE_HOST)
+    if (!preview3d::vr::VrSupervisor::buildSupportsVr())
+        QSKIP("VR build gate is off on this target");
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString reportPath = dir.filePath("report.json");
+    qputenv("QLC_VR_FAKE_MODE", "ui-events");
+    qputenv("QLC_VR_FAKE_REPORT", reportPath.toUtf8());
+    QSettings settings;
+    settings.remove("preview3d/vr");
+    settings.sync();
+    {
+        Doc doc(NULL);
+        Preview3D page(NULL, &doc);
+        preview3d::vr::VrSettings enabled;
+        enabled.enabled = true;
+        page.applyVrSettings(enabled);
+        page.vrSupervisor()->setHostExecutable(QString::fromUtf8(QLC_VR_FAKE_HOST));
+        page.vrSupervisor()->setStartupTimeout(4000);
+        QMetaObject::invokeMethod(page.vrAction(), "trigger", Qt::DirectConnection);
+        QTRY_COMPARE_WITH_TIMEOUT(page.vrSupervisor()->state(),
+                                  preview3d::vr::VrState::Running, 5000);
+
+        // VR edits arrive as UI events, apply on the main app, and round-trip
+        // back to the host; live preview stays a Design view flag (D2).
+        QTRY_VERIFY_WITH_TIMEOUT(page.vrSettings().leftHanded &&
+                                 !page.vrSettings().comfortVignette &&
+                                 page.vrSettings().qualityTier == QString("raster") &&
+                                 qAbs(page.vrSettings().passthroughBlend - 0.35) < 1e-6 &&
+                                 qAbs(page.vrSettings().gridSnap - 0.5) < 1e-6, 3000);
+        QTRY_VERIFY_WITH_TIMEOUT(page.isLivePreviewEnabled(), 2000);
+        QTRY_VERIFY_WITH_TIMEOUT(qAbs(page.editCommands()->lightingSettings().ambientLevel - 0.42) < 1e-6, 2000);
+        QVERIFY(doc.mode() != Doc::Operate);
+        QTest::qWait(150);
+        page.vrSupervisor()->stopAndWait(1500);
+    }
+    QTest::qWait(80);
+    QFile reportFile(reportPath);
+    QVERIFY(reportFile.open(QIODevice::ReadOnly));
+    const QJsonObject report = QJsonDocument::fromJson(reportFile.readAll()).object();
+    QVERIFY(report.value("welcome").toBool());
+    QVERIFY(report.value("settingsCount").toInt() >= 1);
+    QVERIFY(qAbs(report.value("lastPassthroughBlend").toDouble() - 0.35) < 1e-6);
+    QCOMPARE(report.value("lastLeftHanded").toBool(), true);
+    QCOMPARE(report.value("lastComfortVignette").toBool(), false);
+    QCOMPARE(report.value("lastQualityTier").toString(), QString("raster"));
+    qunsetenv("QLC_VR_FAKE_MODE");
+    qunsetenv("QLC_VR_FAKE_REPORT");
+    settings.remove("preview3d/vr");
+    settings.sync();
+#else
+    QSKIP("fake host path is not available in this build");
+#endif
+}
 
 void Preview3D_Test::vrEditRequestAppliesOnceAndSchedulesSnapshot()
 {

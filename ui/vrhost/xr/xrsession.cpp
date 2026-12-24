@@ -1355,6 +1355,7 @@ bool XrHostSession::pollEvents(QString *errorCode, QString *errorMessage, bool &
                              XR_PASSTHROUGH_STATE_CHANGED_RECOVERABLE_ERROR_BIT_FB))
             {
                 m_impl->destroyPassthroughFb();
+                m_impl->caps.passthroughFbLayer = false;
                 m_impl->pendingPassthroughEvent = true;
                 m_impl->pendingPassthroughEnabled = false;
                 m_impl->pendingPassthroughReason = QStringLiteral("sessionStateChanged");
@@ -1509,16 +1510,20 @@ bool XrHostSession::endFrame(const XrFrameInfo &frame, const QImage &left, const
 bool XrHostSession::Impl::setPassthroughBlend(float blend)
 {
     passthroughBlend = qBound(0.0f, blend, 1.0f);
+    // Path A (standard ALPHA_BLEND) is committed first and preferred whenever
+    // the runtime advertises it (WiVRn and other standards-based runtimes).
+    if (alphaBlendSupported)
+    {
+        activeBlendMode = passthroughBlend > 0.0001f
+                ? XR_ENVIRONMENT_BLEND_MODE_ALPHA_BLEND
+                : XR_ENVIRONMENT_BLEND_MODE_OPAQUE;
+        return true;
+    }
     if (passthroughBlend <= 0.0001f)
     {
         activeBlendMode = XR_ENVIRONMENT_BLEND_MODE_OPAQUE;
         if (passthroughActive && pPassthroughPause != nullptr)
             pPassthroughPause(passthrough);
-        return true;
-    }
-    if (alphaBlendSupported && caps.passthroughFbLayer == false)
-    {
-        activeBlendMode = XR_ENVIRONMENT_BLEND_MODE_ALPHA_BLEND;
         return true;
     }
     if (caps.passthroughFbLayer && createPassthroughFb())
@@ -1527,11 +1532,6 @@ bool XrHostSession::Impl::setPassthroughBlend(float blend)
         if (!passthroughEnabled && pPassthroughStart != nullptr)
             pPassthroughStart(passthrough);
         passthroughEnabled = true;
-        return true;
-    }
-    if (alphaBlendSupported)
-    {
-        activeBlendMode = XR_ENVIRONMENT_BLEND_MODE_ALPHA_BLEND;
         return true;
     }
     activeBlendMode = XR_ENVIRONMENT_BLEND_MODE_OPAQUE;

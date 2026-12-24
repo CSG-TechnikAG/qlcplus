@@ -41,7 +41,9 @@ private slots:
     void openglSimplifiedEnvironmentFrame();
     void softwareEnvironmentCuboidNoticeAndCollision();
     void environmentImportDialogPersistenceFallback();
+    void vulkanPassthroughAlphaAndEnvironmentFade();
     void vrSettingsDialogAndDisabledDefault();
+    void vrUiEventsSyncSettingsAndDesignLivePreview();
     void vrEditRequestAppliesOnceAndSchedulesSnapshot();
 };
 

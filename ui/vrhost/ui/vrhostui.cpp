@@ -214,6 +214,12 @@ void VrHostUi::update(const VrSettings &settings, bool operateMode, bool livePre
     QStringList angleItems{ VrPanel::tr("5 degrees"), VrPanel::tr("15 degrees"), VrPanel::tr("45 degrees") };
     int angleSel = settings.angleSnap <= 5 ? 0 : (settings.angleSnap <= 15 ? 1 : 2);
     m_wrist.addList("snap_angle", VrPanel::tr("Angle snap"), angleItems, angleSel);
+    QStringList tierItems{ VrPanel::tr("Auto"), QStringLiteral("RT-HW"),
+                           QStringLiteral("RT-Reduced"), QStringLiteral("Raster") };
+    int tierSel = settings.qualityTier == QStringLiteral("rt-hw") ? 1 :
+                  (settings.qualityTier == QStringLiteral("rt-reduced") ? 2 :
+                   (settings.qualityTier == QStringLiteral("raster") ? 3 : 0));
+    m_wrist.addList("quality_tier", VrPanel::tr("Quality tier"), tierItems, tierSel);
     m_wrist.addButton("tool_select", VrPanel::tr("Select tool"));
     m_wrist.addButton("tool_truss", VrPanel::tr("Create truss tool"), !operateMode,
                       VrPanel::tr("Editing is disabled in Operate mode"));
@@ -249,6 +255,26 @@ void VrHostUi::update(const VrSettings &settings, bool operateMode, bool livePre
     m_radial.addButton("undo", VrPanel::tr("Undo"), !operateMode);
     m_radial.addButton("redo", VrPanel::tr("Redo"), !operateMode);
     m_radial.addButton("recenter", VrPanel::tr("Recenter VR"));
+    if (scene.environment.mode == EnvironmentMode::Imported)
+    {
+        m_radial.addLabel(VrPanel::tr("Environment: %1").arg(scene.environment.name));
+        m_radial.addStepper("env_offset_x", VrPanel::tr("Offset X"),
+                            scene.environment.offset.x(), -250.0, 250.0, 0.1,
+                            !operateMode, VrPanel::tr("Editing is disabled in Operate mode"));
+        m_radial.addStepper("env_offset_y", VrPanel::tr("Offset Y"),
+                            scene.environment.offset.y(), -250.0, 250.0, 0.1,
+                            !operateMode, VrPanel::tr("Editing is disabled in Operate mode"));
+        m_radial.addStepper("env_offset_z", VrPanel::tr("Offset Z"),
+                            scene.environment.offset.z(), -50.0, 100.0, 0.1,
+                            !operateMode, VrPanel::tr("Editing is disabled in Operate mode"));
+        m_radial.addStepper("env_yaw", VrPanel::tr("Yaw"),
+                            scene.environment.yaw, -180.0, 180.0, 5.0,
+                            !operateMode, VrPanel::tr("Editing is disabled in Operate mode"));
+        m_radial.addButton("env_recenter", VrPanel::tr("Reset environment alignment"),
+                           !operateMode, VrPanel::tr("Editing is disabled in Operate mode"));
+        m_radial.addButton("align_env", VrPanel::tr("Align environment (two corners)"),
+                           !operateMode, VrPanel::tr("Editing is disabled in Operate mode"));
+    }
 
     VrInteractionPreview preview;
     preview.selected = selection;
@@ -328,6 +354,18 @@ bool VrHostUi::processEvent(const VrUiEvent &event, VrUiCommand &command) const
         command.type = VrUiCommandType::ComfortToggled;
     else if (event.widgetId == "snap_grid" || event.widgetId == "snap_angle")
         command.type = VrUiCommandType::SnapChanged;
+    else if (event.widgetId == "quality_tier")
+        command.type = VrUiCommandType::QualityTierChanged;
+    else if (event.widgetId == "env_offset_x" ||
+             event.widgetId == "env_offset_y" ||
+             event.widgetId == "env_offset_z")
+        command.type = VrUiCommandType::EnvironmentOffsetChanged;
+    else if (event.widgetId == "env_yaw")
+        command.type = VrUiCommandType::EnvironmentYawChanged;
+    else if (event.widgetId == "env_recenter")
+        command.type = VrUiCommandType::EnvironmentRecenter;
+    else if (event.widgetId == "align_env")
+        command.type = VrUiCommandType::EnvironmentAlignTool;
     else
         return false;
     return true;

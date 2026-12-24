@@ -55,7 +55,12 @@ enum class VrUiCommandType
     LeftHandedToggled,
     ComfortToggled,
     SnapChanged,
-    HapticsToggled
+    HapticsToggled,
+    QualityTierChanged,
+    EnvironmentOffsetChanged,
+    EnvironmentYawChanged,
+    EnvironmentRecenter,
+    EnvironmentAlignTool
 };
 
 struct VrUiCommand

@@ -176,6 +176,27 @@ void HostMain::sendHello()
             hello.passthroughFbLayer = true;
             hello.passthroughReason = QStringLiteral("fbLayer");
         }
+        else if (m_mockPassthrough == QStringLiteral("meta"))
+        {
+            hello.passthroughReason = QStringLiteral("metaDeveloperRequired");
+        }
+        else if (m_mockPassthrough == QStringLiteral("runtime"))
+        {
+            hello.passthroughReason = QStringLiteral("runtimeUnavailable");
+        }
+        else if (m_mockPassthrough == QStringLiteral("vulkan"))
+        {
+            hello.passthroughReason = QStringLiteral("vulkanUnavailable");
+        }
+        else if (m_mockPassthrough == QStringLiteral("session"))
+        {
+            hello.passthroughReason = QStringLiteral("sessionNotRunning");
+        }
+        else if (m_mockPassthrough == QStringLiteral("lost"))
+        {
+            hello.passthroughAlphaBlend = true;
+            hello.passthroughReason = QStringLiteral("blendMode");
+        }
         else
         {
             hello.passthroughReason = QStringLiteral("runtimeUnsupported");

@@ -51,6 +51,8 @@ public:
     const QSharedPointer<const EnvironmentAsset> &environmentAsset() const { return m_environmentAsset; }
     const QStringList &warnings() const { return m_warnings; }
     const HostSceneStats &stats() const { return m_stats; }
+    bool raycastEnvironment(const QVector3D &origin, const QVector3D &direction,
+                            QVector3D &worldHit) const;
 
     Preview3DSceneFrame buildFrame(const QVector3D &eye, const QVector3D &target,
                                    const QVector3D &up, double fovY,

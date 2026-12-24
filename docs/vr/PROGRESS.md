@@ -17,8 +17,8 @@ tested, deferred, and decided during implementation.
 | M4 — environment import | done | GLB/glTF/OBJ import + normalization/LOD/collision, embedded/linked persistence + cache, desktop Environment dialog/undo, Vulkan textured untextured-PBR/alpha + BLAS/TLAS, OpenGL simplified mesh, software cuboid notice. |
 | M5 — OpenXR host/IPC/stereo | done (headset validation pending) | Protocol v1 + framing/fuzz, main-app supervisor/settings/UI, mock host + lifecycle/soak tests, isolated Qt host with IPC/render threads, scene solver/collision sync, OpenXR session/spaces/actions/stereo swapchains + passthrough probe. |
 | M6 — VR editing UX | done (hardware/usability pending) | Host VR panels (buttons/toggles/sliders/steppers/lists/swatches, textured rendering, hit testing, wrist/radial/property panels), origin rig locomotion/comfort/stage step-up, selection/manipulation/gizmos/snapping, truss create/link/unlink/delete/properties, fixture place/properties/remove, optimistic requests/rollback/conflicts, operate lock, D2 live preview in VR, undo/redo; hardware usability study pending. |
-| M7 — passthrough/alignment | pending | |
-| M8 — hardening/packaging/CI/docs | pending | |
+| M7 — passthrough/alignment | done (headset validation pending) | Capability probe/reason explanation matrix, alpha-blend path preferred (A) and FB probe path behind capability (B, acceptance deferred), 0-default passthrough slider enabled only when supported, transparent environment fade preserving rig/beams, state-loss fallback to opaque, VR two-point + coarse floor alignment and desktop controls via SetEnvironment/persistence, cross-feature tier/comfort/passthrough/ambient sync; local WiVRn/headset visual acceptance pending. |
+| M8 — hardening/packaging/CI/docs | in progress | |
 
 ## Decisions and gate records
 
@@ -73,6 +73,11 @@ test in the build), **pending** (deferred hardware validation).
 | M6.4/M6.5 truss + fixture tools | verified local + CI | `vrinteraction_test interactionTrussTools`, `interactionFixtureToolsAndModeLock`; truss palette/ghost/floor/port-linked one-command AddTruss, link/unlink/delete/place-on-floor/property parity; patched-unplaced fixture list, surface/truss placement with upright/hanging orientation, property edits, remove (patch kept), monitor snapshot descriptors |
 | M6.6 mode/undo/conflicts | verified local + CI | `vrinteraction_test interactionFixtureToolsAndModeLock`, `vrlifecycle_test editRequestRoundTrip`, `preview3d_test vrEditRequestAppliesOnceAndSchedulesSnapshot`; Operate read-only notice and disabled tools, Undo/Redo pseudo commands on main stack, duplicate transaction result cache, stale-result rejection notices/haptics |
 | M6.7 usability study | pending | ≥5 representative users on headset (hardware lab); session tasks and checklists prepared in delivery plan, results not available locally |
+| M7.1 capability model/UI | verified local + CI | `vrlifecycle_test passthroughCapabilityMatrix`, `passthroughLossAndMockReasons`, `preview3d_test vrSettingsDialogAndDisabledDefault`; provider enum none/alpha-blend/FB-layer, reason explanations for runtime/GPU/session/Meta-developer/unsupported, mock host reports every reason, 0-default persisted slider, disabled control + explanation in desktop/VR UI |
+| M7.2 passthrough paths/alpha | verified local (renderer/mock) | `preview3d_test vulkanPassthroughAlphaAndEnvironmentFade`, `vrlifecycle_test passthroughLossAndMockReasons`; Vulkan alpha preservation (environment alpha 0 at 100%, opaque 0%, solid fixture opaque, additive beams add colour without full opacity), environment-only fade with depth-safe blend pass, path A preferred and path B behind probe, passthrough loss drops to opaque and keeps stored slider value |
+| M7.3 VR/desktop environment alignment | verified local + CI | `vrinteraction_test environmentAlignmentCoarseDragAndTwoPoint`, `hostUiCommandsAndDisabledStates`, `preview3d_test environmentImportDialogPersistenceFallback`; coarse floor drag preview (X/Y snapped, height/yaw locked), two-point model/real corner solve, SetEnvironment commit/undo/persist, environment recenter, desktop offset/yaw controls, operate-mode lock, recalibration guidance |
+| M7.4 settings sync/setup | verified local + CI | `preview3d_test vrUiEventsSyncSettingsAndDesignLivePreview`, `vrlifecycle_test normalStartSyncAndStop`, `passthroughCapabilityMatrix`; VR→desktop ambient/live-preview/passthrough/comfort/tier/snap events applied once and echoed to host, desktop→host settings updates, diagnostics include probe result |
+| M7 deferred | pending | local Quest 3/WiVRn visual passthrough check (0/intermediate/100%, codec artifacts, 50% perceptual calibration, ambient 0/max, GPU cost), Windows/Meta Link path B acceptance, real-room alignment <5 cm with recenter/restart, setup guide clean-machine walkthrough |
 
 M1.3 beam collision differences vs legacy capsules: truss chords/braces use
 triangle prisms (slightly smaller radius than the old 30/18 mm capsules), so
@@ -98,6 +103,11 @@ M4 environment notes:
   Linked files reimport asynchronously after cache miss and must reproduce the
   saved normalized SHA-256 hash; mismatch/missing uses the cuboid and keeps
   descriptor settings.
+
+M7 passthrough/alignment notes:
+- Path A uses `XR_ENVIRONMENT_BLEND_MODE_ALPHA_BLEND` with `XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT`; the renderer clears alpha to 0 when passthrough is active, fades only environment geometry/materials (depth-safe blend pass and shader discard at 0), and leaves rigs/ties/beams/overlay intact. Path B uses the `XR_FB_passthrough` layer only when the capability probe reports it; Windows/Meta hardware acceptance remains deferred per D1/D4.
+- Passthrough loss (`passthroughState` reason) forces effective blend to 0 and shows the explanation while keeping the user's stored slider value.
+- Environment alignment commits through `SetEnvironment`; coarse floor drag previews offset X/Y with grid snap and height/yaw locked, and two-point alignment solves yaw+offset from two model floor corners matched to real controller marks. Desktop Environment dialog offsets/yaw remain the other entry point.
 
 M6 host interaction notes:
 - `VrInteraction` never mutates scene data: releases emit versioned `EditRequest` messages, stay in a local preview/ghost state until `EditResult`, and roll back cleanly on rejection/timeout/tracking loss. Main-app `Preview3D` handles direct commands plus `Undo`/`Redo` pseudo commands with transaction-id result caching.

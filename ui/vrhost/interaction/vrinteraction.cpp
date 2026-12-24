@@ -168,6 +168,8 @@ void VrInteraction::reset()
     m_tool = VrTool::Select;
     m_placeFixtureId = 0;
     m_trackingValid = true;
+    cancelEnvironmentAlignment();
+    cancelEnvironmentDrag();
 }
 
 void VrInteraction::setScene(const Preview3DScene &scene,
@@ -175,6 +177,19 @@ void VrInteraction::setScene(const Preview3DScene &scene,
 {
     m_scene = scene;
     m_descriptors = descriptors;
+    if (m_envPreviewActive && !m_envDragging)
+    {
+        const EnvironmentDesc &cur = scene.environment;
+        if (cur.mode == m_envPreview.mode &&
+            qAbs(cur.offset.x() - m_envPreview.offset.x()) < 1e-3f &&
+            qAbs(cur.offset.y() - m_envPreview.offset.y()) < 1e-3f &&
+            qAbs(cur.offset.z() - m_envPreview.offset.z()) < 1e-3f &&
+            qAbs(cur.yaw - m_envPreview.yaw) < 1e-3)
+        {
+            m_envPreviewActive = false;
+            m_envTransaction = 0;
+        }
+    }
     if (m_selected.isValid())
     {
         bool stillThere = false;
@@ -203,6 +218,8 @@ void VrInteraction::setOperateMode(bool on)
     {
         if (m_drag != VrDragKind::None)
             cancelDrag(tr("Operate mode - editing is disabled; switch to Design on desktop."));
+        cancelEnvironmentDrag();
+        cancelEnvironmentAlignment();
         m_tool = VrTool::Select;
         m_ghost = VrGhostPreview();
         m_hasLinkSource = false;
@@ -218,6 +235,8 @@ void VrInteraction::setTool(VrTool tool)
         setNotice(tr("Operate mode - editing is disabled; switch to Design on desktop."), true);
         return;
     }
+    if (m_tool == VrTool::AlignEnvironment && tool != VrTool::AlignEnvironment)
+        cancelEnvironmentAlignment();
     m_tool = tool;
     m_ghost = VrGhostPreview();
     m_hasLinkSource = false;
@@ -227,6 +246,12 @@ void VrInteraction::setTool(VrTool tool)
         setNotice(tr("Link trusses: pick a free port on truss A, then a free port on truss B."), false);
     else if (tool == VrTool::PlaceFixture)
         setNotice(tr("Place fixture: point at a surface and pull the trigger."), false);
+    else if (tool == VrTool::AlignEnvironment)
+    {
+        cancelEnvironmentAlignment();
+        setNotice(tr("Align environment: trigger dominant on a model floor corner, "
+                     "secondary on the matching real corner; repeat for a second corner."), false);
+    }
     else
         setNotice(QString(), false);
 }
@@ -656,6 +681,14 @@ void VrInteraction::deliverEditResult(const EditResultMessage &result)
     m_lastResultReason = result.reason;
     if (m_dragTransaction == result.transactionId)
         m_dragTransaction = 0;
+    if (m_envTransaction == result.transactionId)
+    {
+        if (!result.accepted)
+        {
+            m_envPreviewActive = false;
+            m_envTransaction = 0;
+        }
+    }
     if (result.accepted)
     {
         if (m_ghostForDrag && m_drag == VrDragKind::None)
@@ -685,6 +718,11 @@ void VrInteraction::handleRequestTimeout(quint64 transactionId, const QString &r
     m_pending.remove(transactionId);
     if (m_dragTransaction == transactionId)
         m_dragTransaction = 0;
+    if (m_envTransaction == transactionId)
+    {
+        m_envPreviewActive = false;
+        m_envTransaction = 0;
+    }
     m_lastResultValid = true;
     m_lastResultAccepted = false;
     m_lastResultTx = transactionId;
@@ -1005,6 +1043,8 @@ void VrInteraction::processInput(const VrInputFrame &frame)
     {
         if (m_drag != VrDragKind::None)
             cancelDrag(tr("Tracking lost - edit cancelled."));
+        if (m_envDragging)
+            cancelEnvironmentDrag(tr("Tracking lost - environment alignment cancelled."));
         m_hover = VrSelection();
         setNotice(tr("Tracking lost - interaction paused."), true);
         return;
@@ -1013,6 +1053,8 @@ void VrInteraction::processInput(const VrInputFrame &frame)
     {
         if (m_drag != VrDragKind::None)
             cancelDrag(tr("Operate mode - editing is disabled; switch to Design on desktop."));
+        if (m_envDragging)
+            cancelEnvironmentDrag();
         setNotice(tr("Operate mode - editing is disabled; switch to Design on desktop."), false);
         m_hover = VrSelection();
         if (!frame.uiRayConsumed && frame.dominant.valid && frame.dominant.triggerPressed)
@@ -1023,6 +1065,8 @@ void VrInteraction::processInput(const VrInputFrame &frame)
     {
         if (m_drag != VrDragKind::None)
             cancelDrag();
+        if (m_envDragging)
+            cancelEnvironmentDrag();
         m_hover = VrSelection();
         return;
     }
@@ -1188,6 +1232,33 @@ void VrInteraction::processInput(const VrInputFrame &frame)
             requestPlaceFixture(m_placeFixtureId, m_ghost.pos, m_ghost.yaw, m_ghost.pitch);
             m_ghost.active = false;
             setTool(VrTool::Select);
+        }
+        return;
+    }
+    if (m_tool == VrTool::AlignEnvironment)
+    {
+        updateEnvironmentDrag(frame);
+        if (m_envDragging)
+            return;
+        if (ctrl.cancelPressed || frame.secondary.cancelPressed)
+        {
+            cancelEnvironmentAlignment();
+            setTool(VrTool::Select);
+            return;
+        }
+        if (ctrl.triggerPressed && ctrl.valid && m_environmentRaycast)
+        {
+            QVector3D worldHit;
+            QVector2D local;
+            if (m_environmentRaycast(ctrl.aimOrigin, ctrl.aimDirection.normalized(),
+                                     worldHit, local))
+                setEnvironmentAlignModelPoint(local);
+        }
+        if (frame.secondary.triggerPressed && frame.secondary.valid)
+        {
+            const QVector2D realPoint(frame.secondary.aimOrigin.x() - float(m_scene.room.centerX()),
+                                      frame.secondary.aimOrigin.y() - float(m_scene.room.centerY()));
+            setEnvironmentAlignRealPoint(realPoint);
         }
         return;
     }
@@ -1410,6 +1481,195 @@ bool VrInteraction::requestLinkPorts(int aId, int aPort, int bId, int bPort)
     return true;
 }
 
+bool VrInteraction::requestSetEnvironment(const EnvironmentDesc &environment)
+{
+    if (m_operateMode)
+        return false;
+    m_envTransaction = sendRequest(
+                QStringLiteral("SetEnvironment"),
+                QVariantMap{{"environment", CommandCodec::environmentToVariant(environment)}});
+    return true;
+}
+
+void VrInteraction::updateEnvironmentDrag(const VrInputFrame &frame)
+{
+    const VrControllerFrame &ctrl = frame.dominant;
+    if (!m_envDragging)
+    {
+        if (m_operateMode || !ctrl.gripPressed || !ctrl.valid)
+            return;
+        const float floorZ = float(m_scene.room.minZ +
+                                   (m_envPreviewActive ? m_envPreview.offset.z()
+                                                       : m_scene.environment.offset.z()));
+        double t = 0.0;
+        QVector3D hit;
+        if (!rayPlane(ctrl.aimOrigin, ctrl.aimDirection,
+                      QVector3D(0, 0, floorZ), QVector3D(0, 0, 1), t, hit))
+            return;
+        m_envDragging = true;
+        m_envDragStartHit = hit;
+        m_envDragStartOffset = m_envPreviewActive ? m_envPreview.offset
+                                                  : m_scene.environment.offset;
+        m_envPreview = m_scene.environment;
+        m_envPreview.offset = m_envDragStartOffset;
+        m_envPreviewActive = true;
+        setNotice(tr("Align environment: drag on the floor (height and yaw locked), "
+                     "or use trigger on two model/real corner pairs."), false);
+        return;
+    }
+    if (ctrl.cancelPressed)
+    {
+        cancelEnvironmentDrag(tr("Environment alignment cancelled."));
+        return;
+    }
+    const float floorZ = float(m_scene.room.minZ + m_envDragStartOffset.z());
+    double t = 0.0;
+    QVector3D hit;
+    const bool ok = rayPlane(ctrl.aimOrigin, ctrl.aimDirection,
+                             QVector3D(0, 0, floorZ), QVector3D(0, 0, 1), t, hit);
+    if (ok)
+    {
+        QVector3D offset = m_envDragStartOffset;
+        offset.setX(m_envDragStartOffset.x() + (hit.x() - m_envDragStartHit.x()));
+        offset.setY(m_envDragStartOffset.y() + (hit.y() - m_envDragStartHit.y()));
+        if (m_config.gridSnap > 0.0001)
+        {
+            offset.setX(float(qRound(offset.x() / m_config.gridSnap) * m_config.gridSnap));
+            offset.setY(float(qRound(offset.y() / m_config.gridSnap) * m_config.gridSnap));
+        }
+        m_envPreview.offset = offset;
+    }
+    if (ctrl.gripReleased || !ctrl.gripDown)
+    {
+        const bool changed = (m_envPreview.offset - m_envDragStartOffset).lengthSquared() > 1e-6f;
+        m_envDragging = false;
+        if (changed)
+        {
+            if (requestSetEnvironment(m_envPreview))
+                setNotice(tr("Environment alignment committed."), false);
+            else
+                cancelEnvironmentDrag(tr("Operate mode - editing is disabled; switch to Design on desktop."));
+        }
+        else
+            cancelEnvironmentDrag();
+    }
+}
+
+void VrInteraction::cancelEnvironmentDrag(const QString &reason)
+{
+    m_envDragging = false;
+    m_envPreviewActive = false;
+    m_envPreview = EnvironmentDesc();
+    m_envTransaction = 0;
+    if (!reason.isEmpty())
+        setNotice(reason, false);
+}
+
+bool VrInteraction::solveEnvironmentAlignment(
+        const QVector2D &modelA, const QVector2D &modelB,
+        const QVector2D &realA, const QVector2D &realB,
+        double &yawDeg, QVector2D &offset)
+{
+    const QVector2D vm = modelB - modelA;
+    const QVector2D vr = realB - realA;
+    if (vm.lengthSquared() < 1e-8f || vr.lengthSquared() < 1e-8f)
+        return false;
+    const double angleModel = qAtan2(double(vm.y()), double(vm.x()));
+    const double angleReal = qAtan2(double(vr.y()), double(vr.x()));
+    yawDeg = qRadiansToDegrees(angleReal - angleModel);
+    while (yawDeg > 180.0) yawDeg -= 360.0;
+    while (yawDeg <= -180.0) yawDeg += 360.0;
+    const float rad = float(qDegreesToRadians(yawDeg));
+    const float c = qCos(rad), s = qSin(rad);
+    const QVector2D rotatedA(float(c * modelA.x() - s * modelA.y()),
+                             float(s * modelA.x() + c * modelA.y()));
+    offset = realA - rotatedA;
+    return qIsFinite(yawDeg) && qIsFinite(offset.x()) && qIsFinite(offset.y());
+}
+
+void VrInteraction::setEnvironmentAlignModelPoint(const QVector2D &modelLocalPoint)
+{
+    if (m_tool != VrTool::AlignEnvironment || m_operateMode || m_alignCount >= 2)
+        return;
+    m_alignModel[m_alignCount] = modelLocalPoint;
+    if (m_alignHasReal)
+    {
+        m_alignHasReal = false;
+        ++m_alignCount;
+        if (m_alignCount == 2)
+        {
+            double yaw = 0.0;
+            QVector2D offset;
+            if (!solveEnvironmentAlignment(m_alignModel[0], m_alignModel[1],
+                                           m_alignReal[0], m_alignReal[1], yaw, offset))
+            {
+                cancelEnvironmentAlignment();
+                setNotice(tr("Environment alignment failed: corners are too close together."), true);
+                return;
+            }
+            EnvironmentDesc desc = m_scene.environment;
+            desc.yaw = yaw;
+            desc.offset.setX(offset.x());
+            desc.offset.setY(offset.y());
+            requestSetEnvironment(desc);
+            m_alignCount = 0;
+            setNotice(tr("Environment alignment committed."), false);
+        }
+        else
+        {
+            setNotice(tr("First corner aligned; mark the second model/real corner pair."), false);
+        }
+        return;
+    }
+    m_alignHasModel = true;
+    setNotice(tr("Model corner marked; now select the matching real corner with the secondary controller."),
+              false);
+}
+
+void VrInteraction::setEnvironmentAlignRealPoint(const QVector2D &roomCenterRelativePoint)
+{
+    if (m_tool != VrTool::AlignEnvironment || m_operateMode || m_alignCount >= 2)
+        return;
+    m_alignReal[m_alignCount] = roomCenterRelativePoint;
+    if (!m_alignHasModel)
+    {
+        m_alignHasReal = true;
+        setNotice(tr("Real corner marked; now select the matching model corner with the dominant controller."),
+                  false);
+        return;
+    }
+    m_alignHasModel = false;
+    ++m_alignCount;
+    if (m_alignCount < 2)
+    {
+        setNotice(tr("First corner aligned; mark the second model/real corner pair."), false);
+        return;
+    }
+    double yaw = 0.0;
+    QVector2D offset;
+    if (!solveEnvironmentAlignment(m_alignModel[0], m_alignModel[1],
+                                   m_alignReal[0], m_alignReal[1], yaw, offset))
+    {
+        cancelEnvironmentAlignment();
+        setNotice(tr("Environment alignment failed: corners are too close together."), true);
+        return;
+    }
+    EnvironmentDesc desc = m_scene.environment;
+    desc.yaw = yaw;
+    desc.offset.setX(offset.x());
+    desc.offset.setY(offset.y());
+    requestSetEnvironment(desc);
+    m_alignCount = 0;
+    setNotice(tr("Environment alignment committed."), false);
+}
+
+void VrInteraction::cancelEnvironmentAlignment()
+{
+    m_alignCount = 0;
+    m_alignHasModel = false;
+    m_alignHasReal = false;
+}
+
 VrInteractionPreview VrInteraction::preview() const
 {
     VrInteractionPreview p;
@@ -1429,6 +1689,8 @@ VrInteractionPreview VrInteraction::preview() const
     p.lastResultTransaction = m_lastResultTx;
     p.lastResultReason = m_lastResultReason;
     p.ghost = m_ghost;
+    p.hasEnvironmentPreview = m_envPreviewActive;
+    p.environmentPreview = m_envPreview;
     return p;
 }
 

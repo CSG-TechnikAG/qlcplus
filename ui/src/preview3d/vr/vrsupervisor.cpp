@@ -14,6 +14,7 @@
 
 #include "vrsupervisor.h"
 #include "environment/assetstore.h"
+#include "vrpassthrough.h"
 
 namespace preview3d
 {
@@ -333,7 +334,12 @@ void VrSupervisor::start()
          << QStringLiteral("--token") << m_token
          << QStringLiteral("--cache-dir") << m_context.cacheDir;
     if (m_mockHost || qEnvironmentVariableIntValue("QLC_VR_HOST_MOCK") == 1)
+    {
         args << QStringLiteral("--mock");
+        const QString mockPassthrough = qEnvironmentVariable("QLC_VR_MOCK_PASSTHROUGH");
+        if (!mockPassthrough.isEmpty())
+            args << QStringLiteral("--mock-passthrough") << mockPassthrough;
+    }
     m_process->setArguments(args);
     connect(m_process, &QProcess::errorOccurred, this, &VrSupervisor::slotProcessError);
     connect(m_process, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished),
@@ -482,37 +488,11 @@ void VrSupervisor::sendWelcome()
 
 void VrSupervisor::updatePassivePassthrough(const VrHostInfo &info)
 {
-    if (info.passthroughAlphaBlend)
-    {
-        m_hostInfo.passthroughReasonText = tr(
-                    "Passthrough is available through the standard OpenXR alpha-blend layer.");
-        m_passthroughEffective = true;
-    }
-    else if (info.passthroughFbLayer)
-    {
-        m_hostInfo.passthroughReasonText = tr(
-                    "Passthrough is available through the Meta XR_FB_passthrough layer "
-                    "(requires Meta developer mode on Windows Link; acceptance pending).");
-        m_passthroughEffective = true;
-    }
-    else
-    {
-        m_passthroughEffective = false;
-        const QString runtime = info.runtimeName.isEmpty() ? tr("the active OpenXR runtime")
-                                                            : info.runtimeName;
-        if (info.passthroughReason == QStringLiteral("runtimeUnavailable"))
-            m_hostInfo.passthroughReasonText = tr(
-                    "This OpenXR runtime (%1) is not available, so passthrough is disabled.").arg(runtime);
-        else if (info.passthroughReason == QStringLiteral("sessionNotRunning"))
-            m_hostInfo.passthroughReasonText = tr(
-                    "Passthrough cannot be probed until the OpenXR session is running.");
-        else if (info.passthroughReason == QStringLiteral("metaDeveloperRequired"))
-            m_hostInfo.passthroughReasonText = tr(
-                    "Meta Horizon Link offers passthrough to developer accounts only; see the setup guide.");
-        else
-            m_hostInfo.passthroughReasonText = tr(
-                    "This OpenXR runtime (%1) does not offer passthrough.").arg(runtime);
-    }
+    const PassthroughCapability cap = passthroughCapabilityFromProbe(
+                info.passthroughAlphaBlend, info.passthroughFbLayer,
+                info.passthroughReason, info.runtimeName);
+    m_passthroughEffective = cap.available();
+    m_hostInfo.passthroughReasonText = cap.explanation();
 }
 
 void VrSupervisor::handleFrame(const Frame &frame)
@@ -662,9 +642,10 @@ void VrSupervisor::handleFrame(const Frame &frame)
             {
                 m_passthroughEffective = false;
                 const QString why = event.data.value("reason").toString();
-                m_hostInfo.passthroughReasonText = why.isEmpty()
-                        ? tr("Passthrough was lost during the session; VR continues opaque.")
-                        : tr("Passthrough stopped (%1); VR continues opaque.").arg(why);
+                m_hostInfo.passthroughReasonText =
+                        passthroughReasonExplanation(why.isEmpty()
+                                                     ? QStringLiteral("sessionStateChanged") : why,
+                                                     m_hostInfo.runtimeName);
             }
             else
             {

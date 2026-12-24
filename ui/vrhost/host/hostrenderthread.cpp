@@ -17,6 +17,7 @@
 #include "ui/vroverlay.h"
 #include "interaction/vrorigin.h"
 #include "interaction/vrinteraction.h"
+#include "vrpassthrough.h"
 #include "protocol/vrprotocol.h"
 
 #if defined(QLC_PREVIEW3D_VULKAN)
@@ -126,6 +127,27 @@ void HostRenderThread::runMock()
         caps.passthroughFbLayer = true;
         caps.passthroughReason = QStringLiteral("fbLayer");
     }
+    else if (m_mockPassthrough == QStringLiteral("meta"))
+    {
+        caps.passthroughReason = QStringLiteral("metaDeveloperRequired");
+    }
+    else if (m_mockPassthrough == QStringLiteral("runtime"))
+    {
+        caps.passthroughReason = QStringLiteral("runtimeUnavailable");
+    }
+    else if (m_mockPassthrough == QStringLiteral("vulkan"))
+    {
+        caps.passthroughReason = QStringLiteral("vulkanUnavailable");
+    }
+    else if (m_mockPassthrough == QStringLiteral("session"))
+    {
+        caps.passthroughReason = QStringLiteral("sessionNotRunning");
+    }
+    else if (m_mockPassthrough == QStringLiteral("lost"))
+    {
+        caps.passthroughAlphaBlend = true;
+        caps.passthroughReason = QStringLiteral("blendMode");
+    }
     else
     {
         caps.passthroughReason = QStringLiteral("runtimeUnsupported");
@@ -200,6 +222,8 @@ void HostRenderThread::runMock()
             liveDirty = false;
         }
         ++frameNumber;
+        if (m_mockPassthrough == QStringLiteral("lost") && frameNumber == 12)
+            emit passthroughStateChanged(false, QStringLiteral("sessionStateChanged"));
         const double timeSeconds = timer.elapsed() / 1000.0;
 #if defined(QLC_PREVIEW3D_VULKAN)
         if (renderer.data() != nullptr && !translator.scene().placements.isEmpty() &&
@@ -241,6 +265,8 @@ void HostRenderThread::runOpenXr()
     }
     RenderCaps caps;
     const XrSessionCaps &xc = xr.capabilities();
+    bool ptAvailableEffective = xc.passthroughAlphaBlend || xc.passthroughFbLayer;
+    QString ptExplanation = passthroughReasonExplanation(xc.passthroughReason, xc.runtimeName);
     caps.runtimeName = xc.runtimeName;
     caps.runtimeVersion = xc.runtimeVersion;
     caps.apiVersion = xc.apiVersion;
@@ -302,6 +328,28 @@ void HostRenderThread::runOpenXr()
     rig.setConfig(VrRigConfig::fromSettings(settings));
     interaction.setConfig(VrInteractionConfig{ settings.gridSnap, settings.angleSnap, 0.25, settings.haptics });
     interaction.setOperateMode(m_mode == 1);
+    interaction.setEnvironmentRaycastCallback([&translator](const QVector3D &origin,
+                                                            const QVector3D &dir,
+                                                            QVector3D &worldHit,
+                                                            QVector2D &local) {
+        QVector3D hit;
+        if (!translator.raycastEnvironment(origin, dir, hit))
+            return false;
+        const Preview3DScene &s = translator.scene();
+        const EnvironmentDesc &env = s.environment;
+        const float floorZ = float(s.room.minZ + env.offset.z());
+        if (qAbs(hit.z() - floorZ) > 0.25f)
+            return false;
+        const QVector3D anchor(float(s.room.centerX() + env.offset.x()),
+                               float(s.room.centerY() + env.offset.y()),
+                               floorZ);
+        const QQuaternion rot = QQuaternion::fromAxisAndAngle(QVector3D(0, 0, 1),
+                                                               float(env.yaw));
+        const QVector3D rel = rot.conjugated().rotatedVector(hit - anchor);
+        local = QVector2D(rel.x(), rel.y());
+        worldHit = hit;
+        return true;
+    });
     QImage wristImage, radialImage, propertyImage;
     VrPanelTransform wristTransform, radialTransform, propertyTransform;
     bool radialVisible = false;
@@ -396,7 +444,8 @@ void HostRenderThread::runOpenXr()
         if (settingsDirty)
         {
             applyTier(settings.qualityTier);
-            xr.setPassthroughBlend(settings.passthroughBlend);
+            xr.setPassthroughBlend(effectivePassthroughBlend(
+                                       float(settings.passthroughBlend), ptAvailableEffective));
             interaction.setConfig(VrInteractionConfig{ settings.gridSnap, settings.angleSnap,
                                                       0.25, settings.haptics });
             interaction.setOperateMode(m_mode == 1);
@@ -430,7 +479,21 @@ void HostRenderThread::runOpenXr()
         bool ptEnabled = false;
         QString ptReason;
         while (xr.takePassthroughEvent(ptEnabled, ptReason))
+        {
+            if (!ptEnabled)
+            {
+                ptAvailableEffective = false;
+                ptExplanation = passthroughReasonExplanation(
+                            ptReason.isEmpty() ? QStringLiteral("sessionStateChanged") : ptReason,
+                            xc.runtimeName);
+            }
+            else
+            {
+                ptAvailableEffective = xc.passthroughAlphaBlend || xc.passthroughFbLayer;
+            }
+            panelsDirty = true;
             emit passthroughStateChanged(ptEnabled, ptReason);
+        }
         if (shouldExit)
         {
             emit stateChanged(QStringLiteral("exiting"), QStringList(), QStringList());
@@ -522,17 +585,9 @@ void HostRenderThread::runOpenXr()
                         unplacedNames << (p.name.isEmpty() ? QString::number(p.key.fixtureId) : p.name);
                     }
                 }
-                const bool passAvailable = xc.passthroughAlphaBlend || xc.passthroughFbLayer;
-                QString explanation = QStringLiteral("Passthrough is unavailable on this runtime.");
-                if (xc.passthroughAlphaBlend)
-                    explanation = QStringLiteral("Passthrough is available through the OpenXR alpha-blend layer.");
-                else if (xc.passthroughFbLayer)
-                    explanation = QStringLiteral("Passthrough is available through Meta XR_FB_passthrough (developer mode).");
-                else if (xc.passthroughReason == QStringLiteral("metaDeveloperRequired"))
-                    explanation = QStringLiteral("Meta Horizon Link offers passthrough to developer accounts only.");
                 hostUi.update(settings, m_mode == 1, scene.livePreview,
                               scene.lighting.ambientLevel, currentSelection, scene,
-                              unplacedIds, unplacedNames, passAvailable, explanation);
+                              unplacedIds, unplacedNames, ptAvailableEffective, ptExplanation);
                 panelsDirty = false;
                 panelsRenderDirty = true;
                 lastUiSelection = currentSelection;
@@ -749,6 +804,53 @@ void HostRenderThread::runOpenXr()
                     else if (cmd.widgetId == "prop_visible") props["visible"] = cmd.boolValue;
                     if (!props.isEmpty())
                         interaction.requestSetFixtureProperties(key, props);
+                    break;
+                }
+                case VrUiCommandType::EnvironmentOffsetChanged:
+                case VrUiCommandType::EnvironmentYawChanged:
+                case VrUiCommandType::EnvironmentRecenter:
+                {
+                    EnvironmentDesc env = translator.scene().environment;
+                    if (cmd.type == VrUiCommandType::EnvironmentOffsetChanged)
+                    {
+                        if (cmd.widgetId == "env_offset_x") env.offset.setX(float(cmd.value));
+                        else if (cmd.widgetId == "env_offset_y") env.offset.setY(float(cmd.value));
+                        else if (cmd.widgetId == "env_offset_z") env.offset.setZ(float(cmd.value));
+                    }
+                    else if (cmd.type == VrUiCommandType::EnvironmentYawChanged)
+                        env.yaw = cmd.value;
+                    else
+                    {
+                        env.offset = QVector3D();
+                        env.yaw = 0.0;
+                    }
+                    interaction.requestSetEnvironment(env);
+                    panelsDirty = true;
+                    break;
+                }
+                case VrUiCommandType::EnvironmentAlignTool:
+                    interaction.setTool(VrTool::AlignEnvironment);
+                    radialVisible = false;
+                    panelsDirty = true;
+                    break;
+                case VrUiCommandType::QualityTierChanged:
+                {
+                    VrSettings updated = settings;
+                    updated.qualityTier = cmd.intValue == 1 ? QStringLiteral("rt-hw") :
+                            (cmd.intValue == 2 ? QStringLiteral("rt-reduced") :
+                             (cmd.intValue == 3 ? QStringLiteral("raster") :
+                                                  QStringLiteral("auto")));
+                    updated.normalize();
+                    applyTier(updated.qualityTier);
+                    {
+                        QMutexLocker locker(&m_mutex);
+                        m_settings = updated;
+                        settings = updated;
+                    }
+                    emit uiEvent(QStringLiteral("settings"),
+                                 QVariantMap{{"qualityTier", updated.qualityTier}});
+                    panelsDirty = true;
+                    panelsRenderDirty = true;
                     break;
                 }
                 case VrUiCommandType::LeftHandedToggled:
@@ -974,6 +1076,12 @@ void HostRenderThread::runOpenXr()
                 Preview3DSceneFrame frame = translator.buildFrame(
                             worldPos, worldPos + forward * 10.0f, up, ev.fovY,
                             QSize(ev.width, ev.height), 1.0, settings, timeSeconds);
+                if (preview.hasEnvironmentPreview)
+                    frame.environment = preview.environmentPreview;
+                const float effectiveBlend = effectivePassthroughBlend(
+                            float(settings.passthroughBlend), ptAvailableEffective);
+                frame.environmentOpacity = 1.0 - double(effectiveBlend);
+                frame.transparentBackground = effectiveBlend > 0.001f;
                 QImage eyeImage;
                 QString renderError;
                 if (!renderer.render(frame, eyeImage, &renderError))
@@ -1040,7 +1148,10 @@ void HostRenderThread::runOpenXr()
             lastGpuMs = renderer.lastGpuTimeMs();
         }
         ++frameNumber;
-        if (!xr.endFrame(fi, leftImage, rightImage, settings.passthroughBlend,
+        const float effectiveBlend = effectivePassthroughBlend(
+                    float(settings.passthroughBlend), ptAvailableEffective);
+        xr.setPassthroughBlend(effectiveBlend);
+        if (!xr.endFrame(fi, leftImage, rightImage, effectiveBlend,
                          &errorCode, &errorMessage))
         {
             emit failed(errorCode, errorMessage);

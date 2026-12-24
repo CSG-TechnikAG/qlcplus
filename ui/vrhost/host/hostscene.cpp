@@ -205,6 +205,22 @@ void HostSceneTranslator::updateSmokeForFrame(double timeSeconds)
         m_smoke.advance(dt);
 }
 
+bool HostSceneTranslator::raycastEnvironment(const QVector3D &origin,
+                                             const QVector3D &direction,
+                                             QVector3D &worldHit) const
+{
+    if (!m_collisionValid)
+        return false;
+    CollisionQuery query;
+    query.includeEmissive = false;
+    query.maxDistance = 100.0;
+    const CollisionHit hit = m_collision.closestHit(origin, direction, query);
+    if (!hit.hit || hit.object.type != CollisionObjectType::Environment)
+        return false;
+    worldHit = hit.point;
+    return true;
+}
+
 Preview3DSceneFrame HostSceneTranslator::buildFrame(
         const QVector3D &eye, const QVector3D &target, const QVector3D &up,
         double fovY, const QSize &viewport, double devicePixelRatio,

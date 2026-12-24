@@ -4,6 +4,7 @@ add_library(${module_name} STATIC
     vrsettings.cpp vrsettings.h
     vriipc.cpp vriipc.h
     vrsupervisor.cpp vrsupervisor.h
+    vrpassthrough.cpp vrpassthrough.h
 )
 set_target_properties(${module_name} PROPERTIES POSITION_INDEPENDENT_CODE ON)
 target_compile_features(${module_name} PUBLIC cxx_std_17)

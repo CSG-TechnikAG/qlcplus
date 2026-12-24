@@ -205,6 +205,36 @@ void VrInteraction_Test::hostUiCommandsAndDisabledStates()
     QCOMPARE(ui.currentTrussPrototype().length, 3.5);
 
     // Property panel for a selected truss has full parity fields.
+    // Default passthrough slider is 0; available editor enables it.
+    VrSettings defaults;
+    Preview3DScene envScene = scene;
+    envScene.environment.mode = EnvironmentMode::Imported;
+    envScene.environment.name = "room.glb";
+    envScene.environment.offset = QVector3D(0.5f, -0.25f, 0.0f);
+    envScene.environment.yaw = 15.0;
+    ui.update(defaults, false, false, 0.2, VrSelection(), envScene, {}, {}, true, "blend");
+    QVERIFY(ui.wristPanel().widget("passthrough")->enabled);
+    QVERIFY(qAbs(ui.wristPanel().widget("passthrough")->value) < 1e-6);
+    QVERIFY(ui.wristPanel().widget("quality_tier") != nullptr);
+    QVERIFY(ui.radialPanel().widget("env_offset_x") != nullptr);
+    QVERIFY(ui.radialPanel().widget("env_yaw") != nullptr);
+    ev.widgetId = "quality_tier"; ev.selected = 2; ev.value = 2;
+    QVERIFY(ui.processEvent(ev, cmd));
+    QCOMPARE(cmd.type, VrUiCommandType::QualityTierChanged);
+    QCOMPARE(cmd.intValue, 2);
+    ev.widgetId = "env_offset_x"; ev.value = 1.25;
+    QVERIFY(ui.processEvent(ev, cmd));
+    QCOMPARE(cmd.type, VrUiCommandType::EnvironmentOffsetChanged);
+    QCOMPARE(cmd.value, 1.25);
+    ev.widgetId = "env_recenter";
+    QVERIFY(ui.processEvent(ev, cmd));
+    QCOMPARE(cmd.type, VrUiCommandType::EnvironmentRecenter);
+    ev.widgetId = "align_env";
+    QVERIFY(ui.processEvent(ev, cmd));
+    QCOMPARE(cmd.type, VrUiCommandType::EnvironmentAlignTool);
+    ui.update(defaults, true, false, 0.2, VrSelection(), envScene, {}, {}, true, "blend");
+    QVERIFY(!ui.radialPanel().widget("env_offset_x")->enabled);
+
     VrSelection trussSel;
     trussSel.type = VrObjectType::Truss;
     trussSel.id = 1;
@@ -661,6 +691,162 @@ void VrInteraction_Test::interactionFixtureToolsAndModeLock()
     QVERIFY(interaction.requestRedo());
     QVERIFY(interaction.takeRequest(req));
     QCOMPARE(req.commandType, QString("Redo"));
+}
+
+void VrInteraction_Test::environmentAlignmentCoarseDragAndTwoPoint()
+{
+    VrInteraction interaction;
+    interaction.setConfig(VrInteractionConfig{ 0.25, 15, 0.25, true });
+    Preview3DScene scene = baseScene();
+    scene.environment.mode = EnvironmentMode::Imported;
+    scene.environment.name = "room.glb";
+    scene.environment.dimensions = QVector3D(4, 4, 3);
+    scene.environment.offset = QVector3D(0, 0, 0);
+    scene.environment.yaw = 0.0;
+    interaction.setScene(scene);
+    interaction.setTool(VrTool::AlignEnvironment);
+    QCOMPARE(interaction.tool(), VrTool::AlignEnvironment);
+    QVERIFY(interaction.preview().notice.contains("Align environment"));
+
+    auto floorRay = [](float x, float y) {
+        VrControllerFrame c;
+        c.valid = true;
+        c.aimOrigin = QVector3D(x, y, 3.0f);
+        c.aimDirection = QVector3D(0, 0, -1);
+        return c;
+    };
+
+    // Coarse floor drag: X/Y move with grid snap; Z and yaw stay locked.
+    VrInputFrame frame;
+    frame.trackingValid = true;
+    frame.dominant = floorRay(1.0f, 1.0f);
+    frame.dominant.gripPressed = true;
+    frame.dominant.gripDown = true;
+    interaction.processInput(frame);
+    frame.dominant = floorRay(1.6f, 1.3f);
+    frame.dominant.gripPressed = false;
+    frame.dominant.gripDown = true;
+    interaction.processInput(frame);
+    VrInteractionPreview preview = interaction.preview();
+    QVERIFY(preview.hasEnvironmentPreview);
+    QVERIFY(qAbs(preview.environmentPreview.offset.x() - 0.5f) < 1e-4f);
+    QVERIFY(qAbs(preview.environmentPreview.offset.y() - 0.25f) < 1e-4f);
+    QVERIFY(qAbs(preview.environmentPreview.offset.z()) < 1e-4f);
+    QVERIFY(qAbs(preview.environmentPreview.yaw) < 1e-4);
+    // Authoritative scene is not mutated before the request.
+    QVERIFY(qAbs(interaction.scene().environment.offset.x()) < 1e-4f);
+
+    frame.dominant.gripDown = false;
+    frame.dominant.gripReleased = true;
+    interaction.processInput(frame);
+    EditRequestMessage req;
+    QVERIFY(interaction.takeRequest(req));
+    QCOMPARE(req.commandType, QString("SetEnvironment"));
+    const QVariantMap envMap = req.params.value("environment").toMap();
+    QVERIFY(qAbs(envMap.value("offset").value<QVector3D>().x() - 0.5f) < 1e-4f);
+    QVERIFY(qAbs(envMap.value("offset").value<QVector3D>().y() - 0.25f) < 1e-4f);
+    QVERIFY(qAbs(envMap.value("yaw").toDouble()) < 1e-4);
+    // Preview remains across non-matching snapshots and clears once the
+    // authoritative snapshot carries the aligned environment.
+    interaction.setScene(scene);
+    QVERIFY(interaction.preview().hasEnvironmentPreview);
+    Preview3DScene moved = scene;
+    moved.environment.offset = preview.environmentPreview.offset;
+    interaction.deliverEditResult(EditResultMessage{ req.transactionId, true, 0, QString(), 8, QVariantMap() });
+    interaction.setScene(moved);
+    QVERIFY(!interaction.preview().hasEnvironmentPreview);
+
+    // Rejection clears the preview and reports the error.
+    interaction.setScene(scene);
+    interaction.setTool(VrTool::AlignEnvironment);
+    frame = VrInputFrame();
+    frame.trackingValid = true;
+    frame.dominant = floorRay(0.0f, 0.0f);
+    frame.dominant.gripPressed = true;
+    frame.dominant.gripDown = true;
+    interaction.processInput(frame);
+    frame.dominant = floorRay(0.5f, 0.0f);
+    frame.dominant.gripDown = true;
+    interaction.processInput(frame);
+    frame.dominant.gripDown = false;
+    frame.dominant.gripReleased = true;
+    interaction.processInput(frame);
+    QVERIFY(interaction.takeRequest(req));
+    interaction.deliverEditResult(EditResultMessage{ req.transactionId, false, 3, QString("stale"), 8, QVariantMap() });
+    QVERIFY(!interaction.preview().hasEnvironmentPreview);
+    QVERIFY(interaction.preview().noticeIsError);
+
+    // Two-point solution: model (0,0)-(2,0), real (1,2)-(1,4).
+    double yaw = 0.0;
+    QVector2D offset;
+    QVERIFY(VrInteraction::solveEnvironmentAlignment(
+                QVector2D(0, 0), QVector2D(2, 0),
+                QVector2D(1, 2), QVector2D(1, 4), yaw, offset));
+    QVERIFY(qAbs(yaw - 90.0) < 1e-4);
+    QVERIFY(qAbs(offset.x() - 1.0f) < 1e-4f);
+    QVERIFY(qAbs(offset.y() - 2.0f) < 1e-4f);
+    QVERIFY(!VrInteraction::solveEnvironmentAlignment(
+                QVector2D(0, 0), QVector2D(0, 0),
+                QVector2D(1, 2), QVector2D(1, 4), yaw, offset));
+
+    interaction.setScene(scene);
+    interaction.setTool(VrTool::AlignEnvironment);
+    interaction.setEnvironmentRaycastCallback(
+                [](const QVector3D &origin, const QVector3D &dir,
+                   QVector3D &worldHit, QVector2D &local) {
+        const float floorZ = -0.5f;
+        if (qAbs(dir.z()) < 1e-5f)
+            return false;
+        const float t = (floorZ - origin.z()) / dir.z();
+        if (t <= 0.0f)
+            return false;
+        worldHit = origin + dir * t;
+        local = QVector2D(worldHit.x(), worldHit.y());
+        return true;
+    });
+    // First pair: model (0,0), real room-relative (1,2).
+    frame = VrInputFrame();
+    frame.trackingValid = true;
+    frame.dominant = floorRay(0.0f, 0.0f);
+    frame.dominant.triggerPressed = true;
+    frame.dominant.triggerDown = true;
+    interaction.processInput(frame);
+    QCOMPARE(interaction.environmentAlignPointCount(), 0);
+    frame.dominant.triggerPressed = false;
+    frame.dominant.triggerDown = false;
+    frame.secondary.valid = true;
+    frame.secondary.aimOrigin = QVector3D(1.0f, 2.0f, 1.6f);
+    frame.secondary.triggerPressed = true;
+    frame.secondary.triggerDown = true;
+    interaction.processInput(frame);
+    QCOMPARE(interaction.environmentAlignPointCount(), 1);
+    // Second pair: model (2,0), real room-relative (1,4).
+    frame = VrInputFrame();
+    frame.trackingValid = true;
+    frame.dominant = floorRay(2.0f, 0.0f);
+    frame.dominant.triggerPressed = true;
+    frame.dominant.triggerDown = true;
+    interaction.processInput(frame);
+    frame.dominant.triggerPressed = false;
+    frame.dominant.triggerDown = false;
+    frame.secondary.valid = true;
+    frame.secondary.aimOrigin = QVector3D(1.0f, 4.0f, 1.6f);
+    frame.secondary.triggerPressed = true;
+    frame.secondary.triggerDown = true;
+    interaction.processInput(frame);
+    QVERIFY(interaction.takeRequest(req));
+    QCOMPARE(req.commandType, QString("SetEnvironment"));
+    const QVariantMap aligned = req.params.value("environment").toMap();
+    QVERIFY(qAbs(aligned.value("yaw").toDouble() - 90.0) < 1e-3);
+    const QVector3D alignedOffset = aligned.value("offset").value<QVector3D>();
+    QVERIFY(qAbs(alignedOffset.x() - 1.0f) < 1e-3f);
+    QVERIFY(qAbs(alignedOffset.y() - 2.0f) < 1e-3f);
+
+    // Operate lock rejects environment edits and cancels alignment.
+    interaction.setOperateMode(true);
+    QVERIFY(!interaction.requestSetEnvironment(scene.environment));
+    interaction.setTool(VrTool::AlignEnvironment);
+    QCOMPARE(interaction.tool(), VrTool::Select);
 }
 
 void VrInteraction_Test::overlayPaintsPanelsControllersAndGhost()

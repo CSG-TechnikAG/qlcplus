@@ -82,6 +82,7 @@ struct P3DVertex
     float color[4];
     float uv[2];
     float material[4];
+    float envMask;
 };
 
 struct P3DUniforms
@@ -108,7 +109,8 @@ struct P3DTriangleQuery
 void appendVert(std::vector<P3DVertex> &out, const QVector3D &p,
                 const QVector3D &n, const QVector4D &color,
                 const QVector2D &uv = QVector2D(),
-                const QVector4D &material = QVector4D(-1.0f, 0.0f, 0.0f, 0.0f))
+                const QVector4D &material = QVector4D(-1.0f, 0.0f, 0.0f, 0.0f),
+                float envMask = 0.0f)
 {
     P3DVertex v{};
     v.pos[0] = p.x(); v.pos[1] = p.y(); v.pos[2] = p.z();
@@ -117,23 +119,25 @@ void appendVert(std::vector<P3DVertex> &out, const QVector3D &p,
     v.uv[0] = uv.x(); v.uv[1] = uv.y();
     v.material[0] = material.x(); v.material[1] = material.y();
     v.material[2] = material.z(); v.material[3] = material.w();
+    v.envMask = envMask;
     out.push_back(v);
 }
 
 void appendTriangle(std::vector<P3DVertex> &out, const QVector3D &a, const QVector3D &b,
-                    const QVector3D &c, const QVector3D &n, const QVector4D &color)
+                    const QVector3D &c, const QVector3D &n, const QVector4D &color,
+                    float envMask = 0.0f)
 {
-    appendVert(out, a, n, color);
-    appendVert(out, b, n, color);
-    appendVert(out, c, n, color);
+    appendVert(out, a, n, color, QVector2D(), QVector4D(-1.0f, 0.0f, 0.0f, 0.0f), envMask);
+    appendVert(out, b, n, color, QVector2D(), QVector4D(-1.0f, 0.0f, 0.0f, 0.0f), envMask);
+    appendVert(out, c, n, color, QVector2D(), QVector4D(-1.0f, 0.0f, 0.0f, 0.0f), envMask);
 }
 
 void appendQuad(std::vector<P3DVertex> &out, const QVector3D &p0, const QVector3D &p1,
                 const QVector3D &p2, const QVector3D &p3, const QVector3D &n,
-                const QVector4D &color)
+                const QVector4D &color, float envMask = 0.0f)
 {
-    appendTriangle(out, p0, p1, p2, n, color);
-    appendTriangle(out, p0, p2, p3, n, color);
+    appendTriangle(out, p0, p1, p2, n, color, envMask);
+    appendTriangle(out, p0, p2, p3, n, color, envMask);
 }
 
 void appendBox(std::vector<P3DVertex> &out, const QVector3D &center,
@@ -1009,7 +1013,7 @@ VkPipeline Preview3DVulkanRenderer::Impl::makeScenePipeline(
     binding.binding = 0;
     binding.stride = sizeof(P3DVertex);
     binding.inputRate = VK_VERTEX_INPUT_RATE_VERTEX;
-    VkVertexInputAttributeDescription attrs[5]{};
+    VkVertexInputAttributeDescription attrs[6]{};
     attrs[0].location = 0;
     attrs[0].binding = 0;
     attrs[0].format = VK_FORMAT_R32G32B32_SFLOAT;
@@ -1030,11 +1034,15 @@ VkPipeline Preview3DVulkanRenderer::Impl::makeScenePipeline(
     attrs[4].binding = 0;
     attrs[4].format = VK_FORMAT_R32G32B32A32_SFLOAT;
     attrs[4].offset = offsetof(P3DVertex, material);
+    attrs[5].location = 5;
+    attrs[5].binding = 0;
+    attrs[5].format = VK_FORMAT_R32_SFLOAT;
+    attrs[5].offset = offsetof(P3DVertex, envMask);
     VkPipelineVertexInputStateCreateInfo vi{};
     vi.sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO;
     vi.vertexBindingDescriptionCount = 1;
     vi.pVertexBindingDescriptions = &binding;
-    vi.vertexAttributeDescriptionCount = 5;
+    vi.vertexAttributeDescriptionCount = 6;
     vi.pVertexAttributeDescriptions = attrs;
     VkPipelineInputAssemblyStateCreateInfo ia{};
     ia.sType = VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO;
@@ -1726,15 +1734,19 @@ void Preview3DVulkanRenderer::Impl::buildStaticGeometry(
     if (blendOut != nullptr)
         blendOut->clear();
     const bool envActive = environmentActive(frame);
+    const bool fadeEnvironment = frame.environmentOpacity < 0.9995;
+    const bool envInBlend = fadeEnvironment && (envActive || (frame.roomX1 > frame.roomX0 &&
+            frame.roomY1 > frame.roomY0 && frame.zTop > frame.zFloor));
+    std::vector<P3DVertex> *envTarget = (envInBlend && blendOut != nullptr) ? blendOut : &out;
     if (!envActive && frame.roomX1 > frame.roomX0 && frame.roomY1 > frame.roomY0 &&
         frame.zTop > frame.zFloor)
     {
         const float z = float(frame.zFloor);
-        appendQuad(out, QVector3D(float(frame.roomX0), float(frame.roomY0), z),
+        appendQuad(*envTarget, QVector3D(float(frame.roomX0), float(frame.roomY0), z),
                    QVector3D(float(frame.roomX1), float(frame.roomY0), z),
                    QVector3D(float(frame.roomX1), float(frame.roomY1), z),
                    QVector3D(float(frame.roomX0), float(frame.roomY1), z),
-                   QVector3D(0, 0, 1), srgbToLinear(QColor(40, 49, 61)));
+                   QVector3D(0, 0, 1), srgbToLinear(QColor(40, 49, 61)), 1.0f);
     }
     if (frame.stageX > 0.0 && frame.stageY > 0.0)
     {
@@ -1770,7 +1782,8 @@ void Preview3DVulkanRenderer::Impl::buildStaticGeometry(
         if (part.materialIndex >= 0 && part.materialIndex < model.materials.size())
             mat = model.materials.at(part.materialIndex);
         const bool blended = (mat.alphaMode == preview3d::ImportedMaterial::AlphaMode::Blend);
-        std::vector<P3DVertex> &target = blended && blendOut != nullptr ? *blendOut : out;
+        std::vector<P3DVertex> &target = ((blended || envInBlend) && blendOut != nullptr)
+                ? *blendOut : out;
         if (blended && blendOut == nullptr)
             continue;
         const QVector<quint32> *indices = &part.indices;
@@ -1822,7 +1835,7 @@ void Preview3DVulkanRenderer::Impl::buildStaticGeometry(
                                     ? n.normalized() : QVector3D(0, 0, 1);
                           }();
                 const QVector2D uv = hasUvs ? part.texCoords.at(vi) : QVector2D();
-                appendVert(target, worldPos[k], worldNormal, color, uv, materialVec);
+                appendVert(target, worldPos[k], worldNormal, color, uv, materialVec, 1.0f);
             }
             if (blended)
                 builtEnvTriangles += 1;
@@ -2150,6 +2163,7 @@ bool Preview3DVulkanRenderer::Impl::uploadGeometry(
     ssig = hashFloat(ssig, float(frame.stageX));
     ssig = hashFloat(ssig, float(frame.stageY));
     ssig = hashCombine(ssig, envActive ? 1 : 0);
+    ssig = hashCombine(ssig, frame.environmentOpacity < 0.9995 ? 1 : 0);
     if (envActive)
     {
         ssig = hashFloat(ssig, frame.environment.dimensions.x());
@@ -2304,7 +2318,7 @@ bool Preview3DVulkanRenderer::Impl::uploadGeometry(
     uniforms.ambient[3] = 0.0f;
     uniforms.params[0] = 1.1f;
     uniforms.params[1] = float(lights.size());
-    uniforms.params[2] = 0.0f;
+    uniforms.params[2] = float(qBound(0.0, double(frame.environmentOpacity), 1.0));
     uniforms.params[3] = useRayQueryPipeline ? 1.0f : 0.0f;
     memcpy(uboMapped, &uniforms, sizeof(uniforms));
     return true;
@@ -3096,7 +3110,7 @@ bool Preview3DVulkanRenderer::render(const Preview3DSceneFrame &frame, QImage &i
     clearValues[0].color.float32[0] = frame.hazeColor.redF() * 0.3f;
     clearValues[0].color.float32[1] = frame.hazeColor.greenF() * 0.3f;
     clearValues[0].color.float32[2] = frame.hazeColor.blueF() * 0.3f;
-    clearValues[0].color.float32[3] = 1.0f;
+    clearValues[0].color.float32[3] = frame.transparentBackground ? 0.0f : 1.0f;
     clearValues[1].depthStencil.depth = 1.0f;
     clearValues[1].depthStencil.stencil = 0;
 

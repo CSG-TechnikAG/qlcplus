@@ -21,6 +21,7 @@ private slots:
     void interactionGizmoSnappingAndTrackingLoss();
     void interactionTrussTools();
     void interactionFixtureToolsAndModeLock();
+    void environmentAlignmentCoarseDragAndTwoPoint();
     void overlayPaintsPanelsControllersAndGhost();
 };
 

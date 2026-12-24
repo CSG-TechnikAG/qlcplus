@@ -15,6 +15,7 @@
 #include "vrlifecycle_test.h"
 #include "vrsupervisor.h"
 #include "vrsettings.h"
+#include "vrpassthrough.h"
 #include "protocol/snapshotcodec.h"
 
 using namespace preview3d;
@@ -383,6 +384,116 @@ void VrLifecycle_Test::setupProbe()
     QVERIFY(summary.contains("Headset detected: yes"));
     qunsetenv("QLC_VR_FAKE_PROBE");
 }
+void VrLifecycle_Test::passthroughCapabilityMatrix()
+{
+    QCOMPARE(effectivePassthroughBlend(0.65f, false), 0.0f);
+    QCOMPARE(effectivePassthroughBlend(0.65f, true), 0.65f);
+    QCOMPARE(effectivePassthroughBlend(5.0f, true), 1.0f);
+    QCOMPARE(effectivePassthroughBlend(-1.0f, true), 0.0f);
+
+    PassthroughCapability cap = passthroughCapabilityFromProbe(
+                true, true, QStringLiteral("blendMode"), QStringLiteral("WiVRn"));
+    QCOMPARE(cap.provider, PassthroughProvider::AlphaBlend);
+    QVERIFY(cap.available());
+    QVERIFY(cap.explanation().contains("alpha-blend"));
+
+    cap = passthroughCapabilityFromProbe(false, true, QStringLiteral("fbLayer"),
+                                         QStringLiteral("Meta"));
+    QCOMPARE(cap.provider, PassthroughProvider::FbLayer);
+    QVERIFY(cap.explanation().contains("developer mode"));
+
+    const QStringList reasons{ "metaDeveloperRequired", "runtimeUnavailable",
+                               "vulkanUnavailable", "sessionNotRunning",
+                               "runtimeUnsupported", "sessionStateChanged" };
+    for (const QString &reason : reasons)
+    {
+        cap = passthroughCapabilityFromProbe(false, false, reason, QStringLiteral("TestXR"));
+        QVERIFY(!cap.available());
+        QVERIFY2(!cap.explanation().isEmpty(), qPrintable(reason));
+    }
+    cap = passthroughCapabilityFromProbe(false, false, "metaDeveloperRequired", "Meta");
+    QVERIFY(cap.explanation().contains("developer accounts"));
+    cap = passthroughCapabilityFromProbe(false, false, "runtimeUnsupported", "SteamVR");
+    QVERIFY(cap.explanation().contains("SteamVR"));
+    cap = passthroughCapabilityFromProbe(false, false, "sessionStateChanged", "TestXR");
+    QVERIFY(cap.explanation().contains("opaque"));
+}
+
+void VrLifecycle_Test::passthroughLossAndMockReasons()
+{
+    if (!VrSupervisor::buildSupportsVr())
+        QSKIP("VR build gate is off on this target");
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString reportPath = dir.filePath("lost.json");
+    setFakeEnv("passthrough-lost", reportPath);
+    VrSupervisor supervisor;
+    supervisor.setHostExecutable(fakeHostPath());
+    VrSettings s;
+    s.enabled = true;
+    s.passthroughBlend = 0.7;
+    supervisor.setSettings(s);
+    supervisor.setSessionContext(VrSessionContext{ 1, 0, testSceneBytes(), {}, dir.filePath("cache"), QString() });
+    supervisor.start();
+    QTRY_COMPARE_WITH_TIMEOUT(supervisor.state(), VrState::Running, 5000);
+    QVERIFY(supervisor.passthroughCurrentlyAvailable());
+    QTRY_VERIFY_WITH_TIMEOUT(!supervisor.passthroughCurrentlyAvailable(), 3000);
+    QVERIFY2(supervisor.passthroughExplanation().contains("opaque"),
+             qPrintable(supervisor.passthroughExplanation()));
+    QCOMPARE(supervisor.settings().passthroughBlend, 0.7);
+    supervisor.stopAndWait(2000);
+    QCOMPARE(supervisor.state(), VrState::Available);
+    qunsetenv("QLC_VR_FAKE_MODE");
+    qunsetenv("QLC_VR_FAKE_REPORT");
+
+#if defined(QLC_VR_TEST_HOST_PATH)
+    const QString hostPath = QString::fromUtf8(QLC_VR_TEST_HOST_PATH);
+    if (!QFile::exists(hostPath))
+        return;
+    // Mock host reports every passthrough reason with the matching explanation.
+    for (const QString &reason : { QStringLiteral("meta"), QStringLiteral("runtime"),
+                                   QStringLiteral("vulkan"), QStringLiteral("session"),
+                                   QStringLiteral("unsupported") })
+    {
+        qputenv("QLC_VR_MOCK_PASSTHROUGH", reason.toUtf8());
+        VrSupervisor mock;
+        mock.setHostExecutable(hostPath);
+        mock.setMockHost(true);
+        VrSettings ms;
+        ms.enabled = true;
+        ms.passthroughBlend = 0.25;
+        mock.setSettings(ms);
+        mock.setSessionContext(VrSessionContext{ 1, 0, testSceneBytes(), {}, dir.filePath("cache"), QString() });
+        mock.start();
+        QTRY_COMPARE_WITH_TIMEOUT(mock.state(), VrState::Running, 5000);
+        QVERIFY2(!mock.passthroughCurrentlyAvailable(), qPrintable(reason));
+        QVERIFY2(!mock.passthroughExplanation().isEmpty(), qPrintable(reason));
+        if (reason == "meta")
+            QVERIFY(mock.passthroughExplanation().contains("developer accounts"));
+        if (reason == "unsupported")
+            QVERIFY(mock.passthroughExplanation().contains("does not offer passthrough"));
+        mock.stopAndWait(2000);
+    }
+    qputenv("QLC_VR_MOCK_PASSTHROUGH", "blend");
+    {
+        VrSupervisor mock;
+        mock.setHostExecutable(hostPath);
+        mock.setMockHost(true);
+        VrSettings ms;
+        ms.enabled = true;
+        ms.passthroughBlend = 0.25;
+        mock.setSettings(ms);
+        mock.setSessionContext(VrSessionContext{ 1, 0, testSceneBytes(), {}, dir.filePath("cache"), QString() });
+        mock.start();
+        QTRY_COMPARE_WITH_TIMEOUT(mock.state(), VrState::Running, 5000);
+        QVERIFY(mock.passthroughCurrentlyAvailable());
+        QVERIFY(mock.passthroughExplanation().contains("alpha-blend"));
+        mock.stopAndWait(2000);
+    }
+    qunsetenv("QLC_VR_MOCK_PASSTHROUGH");
+#endif
+}
+
 void VrLifecycle_Test::mockHostSmoke()
 {
 #if defined(QLC_VR_TEST_HOST_PATH)
