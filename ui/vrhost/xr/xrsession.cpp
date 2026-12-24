@@ -60,6 +60,16 @@ QString xrResultName(XrResult result)
     }
 }
 
+uint32_t xrToVkApiVersion(XrVersion version)
+{
+    const uint32_t major = qMin<uint32_t>(XR_VERSION_MAJOR(version), 1023u);
+    const uint32_t minor = qMin<uint32_t>(XR_VERSION_MINOR(version), 1023u);
+    const uint32_t patch = qMin<uint32_t>(XR_VERSION_PATCH(version), 4095u);
+    if (major == 0)
+        return 0;
+    return VK_MAKE_API_VERSION(0, major, minor, patch);
+}
+
 bool setError(QString *code, QString *message, const QString &c, const QString &m)
 {
     if (code) *code = c;
@@ -439,20 +449,27 @@ bool XrHostSession::Impl::createVulkanPresenter(QString *code, QString *message)
         }
     }
 
+    const uint32_t minVkVersion = xrToVkApiVersion(req.minApiVersionSupported);
+    const uint32_t maxVkVersion = xrToVkApiVersion(req.maxApiVersionSupported);
     VkApplicationInfo appInfo{};
     appInfo.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO;
     appInfo.pApplicationName = "QLC+ VR Host";
     appInfo.applicationVersion = 421;
     appInfo.pEngineName = "QLC+ Preview3D";
     appInfo.engineVersion = 2;
-    appInfo.apiVersion = req.minApiVersionSupported > VK_API_VERSION_1_2
-            ? req.minApiVersionSupported : VK_API_VERSION_1_2;
-    if (req.maxApiVersionSupported >= VK_API_VERSION_1_0 &&
-        appInfo.apiVersion > req.maxApiVersionSupported)
-        appInfo.apiVersion = req.maxApiVersionSupported;
-    if (appInfo.apiVersion < req.minApiVersionSupported)
+    appInfo.apiVersion = qMax(VK_API_VERSION_1_2, minVkVersion);
+    if (maxVkVersion >= VK_API_VERSION_1_0 && appInfo.apiVersion > maxVkVersion)
+        appInfo.apiVersion = maxVkVersion;
+    if (appInfo.apiVersion < minVkVersion)
         return setError(code, message, QStringLiteral("vulkanUnsupported"),
-                        QStringLiteral("The OpenXR runtime requires an unsupported Vulkan API version."));
+                        QStringLiteral("The OpenXR runtime requires an unsupported Vulkan API version "
+                                       "(min %1.%2.%3, max %4.%5.%6).")
+                        .arg(VK_API_VERSION_MAJOR(minVkVersion))
+                        .arg(VK_API_VERSION_MINOR(minVkVersion))
+                        .arg(VK_API_VERSION_PATCH(minVkVersion))
+                        .arg(VK_API_VERSION_MAJOR(maxVkVersion))
+                        .arg(VK_API_VERSION_MINOR(maxVkVersion))
+                        .arg(VK_API_VERSION_PATCH(maxVkVersion)));
 
     VkInstanceCreateInfo instanceInfo{};
     instanceInfo.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO;
@@ -656,20 +673,28 @@ bool XrHostSession::Impl::createActions(QString *code, QString *message)
     {
         const XrPath sub = handPaths[hand];
         const QString suffix = hand == 0 ? QStringLiteral("left") : QStringLiteral("right");
+        const QString handLabel = hand == 0 ? QStringLiteral("Left") : QStringLiteral("Right");
         triggerAction[hand] = makeAction(QStringLiteral("trigger_%1").arg(suffix),
-                                         QStringLiteral("Trigger"), XR_ACTION_TYPE_FLOAT_INPUT, { sub });
+                                         handLabel + QStringLiteral(" trigger"),
+                                         XR_ACTION_TYPE_FLOAT_INPUT, { sub });
         squeezeAction[hand] = makeAction(QStringLiteral("squeeze_%1").arg(suffix),
-                                         QStringLiteral("Squeeze"), XR_ACTION_TYPE_FLOAT_INPUT, { sub });
+                                         handLabel + QStringLiteral(" squeeze"),
+                                         XR_ACTION_TYPE_FLOAT_INPUT, { sub });
         stickAction[hand] = makeAction(QStringLiteral("thumbstick_%1").arg(suffix),
-                                       QStringLiteral("Thumbstick"), XR_ACTION_TYPE_VECTOR2F_INPUT, { sub });
+                                       handLabel + QStringLiteral(" thumbstick"),
+                                       XR_ACTION_TYPE_VECTOR2F_INPUT, { sub });
         primaryAction[hand] = makeAction(QStringLiteral("primary_%1").arg(suffix),
-                                         QStringLiteral("Primary"), XR_ACTION_TYPE_BOOLEAN_INPUT, { sub });
+                                         handLabel + QStringLiteral(" primary"),
+                                         XR_ACTION_TYPE_BOOLEAN_INPUT, { sub });
         secondaryAction[hand] = makeAction(QStringLiteral("secondary_%1").arg(suffix),
-                                           QStringLiteral("Secondary"), XR_ACTION_TYPE_BOOLEAN_INPUT, { sub });
+                                           handLabel + QStringLiteral(" secondary"),
+                                           XR_ACTION_TYPE_BOOLEAN_INPUT, { sub });
         menuAction[hand] = makeAction(QStringLiteral("menu_%1").arg(suffix),
-                                      QStringLiteral("Menu"), XR_ACTION_TYPE_BOOLEAN_INPUT, { sub });
+                                      handLabel + QStringLiteral(" menu"),
+                                      XR_ACTION_TYPE_BOOLEAN_INPUT, { sub });
         hapticAction[hand] = makeAction(QStringLiteral("haptic_%1").arg(suffix),
-                                        QStringLiteral("Haptic"), XR_ACTION_TYPE_VIBRATION_OUTPUT, { sub });
+                                        handLabel + QStringLiteral(" haptic"),
+                                        XR_ACTION_TYPE_VIBRATION_OUTPUT, { sub });
     }
 
     auto suggest = [&](const char *profile, const QList<QPair<XrAction, QByteArray>> &bindings) {
@@ -696,42 +721,66 @@ bool XrHostSession::Impl::createActions(QString *code, QString *message)
             caps.warnings << QStringLiteral("Bindings rejected for profile %1")
                              .arg(QString::fromLatin1(profile));
     };
-    auto handBindings = [&](const char *profile, const char *triggerPath,
-                            const char *squeezePath, const char *stickPath,
-                            const char *primaryPath, const char *secondaryPath,
-                            const char *menuPath) {
+    auto handBindings = [&](const char *profile,
+                            const char *leftPrimary, const char *leftSecondary,
+                            const char *rightPrimary, const char *rightSecondary,
+                            const char *leftMenu, const char *rightMenu,
+                            bool hasTriggerAndStick) {
         for (int hand = 0; hand < 2; ++hand)
         {
             const char *side = hand == 0 ? "/user/hand/left" : "/user/hand/right";
-            suggest(profile, {
+            QList<QPair<XrAction, QByteArray>> bindings{
                 { gripAction, QByteArray(side) + "/input/grip/pose" },
                 { aimAction, QByteArray(side) + "/input/aim/pose" },
-                { triggerAction[hand], QByteArray(side) + triggerPath },
-                { squeezeAction[hand], QByteArray(side) + squeezePath },
-                { stickAction[hand], QByteArray(side) + stickPath },
-                { primaryAction[hand], QByteArray(side) + primaryPath },
-                { secondaryAction[hand], QByteArray(side) + secondaryPath },
-                { menuAction[hand], QByteArray(side) + menuPath },
                 { hapticAction[hand], QByteArray(side) + "/output/haptic" }
-            });
+            };
+            const char *primary = hand == 0 ? leftPrimary : rightPrimary;
+            const char *secondary = hand == 0 ? leftSecondary : rightSecondary;
+            const char *menu = hand == 0 ? leftMenu : rightMenu;
+            if (hasTriggerAndStick)
+            {
+                bindings << QPair<XrAction, QByteArray>{
+                                triggerAction[hand], QByteArray(side) + "/input/trigger/value" }
+                          << QPair<XrAction, QByteArray>{
+                                squeezeAction[hand], QByteArray(side) + "/input/squeeze/value" }
+                          << QPair<XrAction, QByteArray>{
+                                stickAction[hand], QByteArray(side) + "/input/thumbstick" };
+            }
+            if (primary)
+                bindings << QPair<XrAction, QByteArray>{ primaryAction[hand], QByteArray(side) + primary };
+            if (secondary)
+                bindings << QPair<XrAction, QByteArray>{ secondaryAction[hand], QByteArray(side) + secondary };
+            if (menu)
+                bindings << QPair<XrAction, QByteArray>{ menuAction[hand], QByteArray(side) + menu };
+            suggest(profile, bindings);
         }
     };
     handBindings("/interaction_profiles/oculus/touch_controller",
-                 "/input/trigger/value", "/input/squeeze/value",
-                 "/input/thumbstick", "/input/a/click", "/input/b/click", "/input/menu/click");
+                 "/input/x/click", "/input/y/click",
+                 "/input/a/click", "/input/b/click",
+                 "/input/menu/click", nullptr, true);
     if (std::find(caps.extensions.begin(), caps.extensions.end(),
                   QStringLiteral(XR_META_TOUCH_CONTROLLER_PLUS_EXTENSION_NAME)) != caps.extensions.end())
+    {
+        handBindings("/interaction_profiles/meta/touch_controller_plus",
+                     "/input/x/click", "/input/y/click",
+                     "/input/a/click", "/input/b/click",
+                     "/input/menu/click", nullptr, true);
         handBindings("/interaction_profiles/meta/touch_plus_controller",
-                     "/input/trigger/value", "/input/squeeze/value",
-                     "/input/thumbstick", "/input/a/click", "/input/b/click", "/input/menu/click");
-    handBindings("/interaction_profiles/khr/generic_controller",
-                 "/input/trigger/value", "/input/squeeze/value",
-                 "/input/thumbstick", "/input/select/click", "/input/select/click",
-                 "/input/menu/click");
+                     "/input/x/click", "/input/y/click",
+                     "/input/a/click", "/input/b/click",
+                     "/input/menu/click", nullptr, true);
+    }
+    if (std::find(caps.extensions.begin(), caps.extensions.end(),
+                  QStringLiteral(XR_KHR_GENERIC_CONTROLLER_EXTENSION_NAME)) != caps.extensions.end())
+        handBindings("/interaction_profiles/khr/generic_controller",
+                     "/input/primary/click", "/input/secondary/click",
+                     "/input/primary/click", "/input/secondary/click",
+                     nullptr, nullptr, true);
     handBindings("/interaction_profiles/khr/simple_controller",
-                 "/input/select/click", "/input/select/click",
-                 "/input/select/click", "/input/select/click", "/input/select/click",
-                 "/input/menu/click");
+                 "/input/select/click", nullptr,
+                 "/input/select/click", nullptr,
+                 "/input/menu/click", nullptr, false);
 
     XrSessionActionSetsAttachInfo attach{};
     attach.type = XR_TYPE_SESSION_ACTION_SETS_ATTACH_INFO;

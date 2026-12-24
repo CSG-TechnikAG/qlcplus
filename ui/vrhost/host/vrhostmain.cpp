@@ -204,8 +204,10 @@ void HostMain::sendHello()
     }
     else
     {
-        hello.passthroughReason = QStringLiteral("runtimeUnavailable");
-        hello.warnings << QStringLiteral("OpenXR runtime path is not initialized");
+        hello.passthroughAlphaBlend = m_passthroughAlphaBlend;
+        hello.passthroughFbLayer = m_passthroughFbLayer;
+        hello.passthroughReason = m_passthroughReason;
+        hello.warnings = m_warnings;
     }
     m_ipc->send(MessageType::Hello, encodeHello(hello));
     m_helloSent = true;
@@ -292,6 +294,11 @@ void HostMain::startRenderThread()
             m_tier = caps.tier;
         if (!caps.gpu.isEmpty())
             m_gpuName = caps.gpu;
+        m_extensions = caps.extensions;
+        m_warnings = caps.warnings;
+        m_passthroughAlphaBlend = caps.passthroughAlphaBlend;
+        m_passthroughFbLayer = caps.passthroughFbLayer;
+        m_passthroughReason = caps.passthroughReason;
         if (!m_helloSent && !m_mockMode)
             sendHello();
         if (m_welcomeReceived && mock)

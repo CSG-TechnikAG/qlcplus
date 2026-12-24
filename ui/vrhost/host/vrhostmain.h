@@ -81,6 +81,10 @@ private:
     QString m_apiVersion;
     QString m_gpuName;
     QStringList m_extensions;
+    QStringList m_warnings;
+    bool m_passthroughAlphaBlend = false;
+    bool m_passthroughFbLayer = false;
+    QString m_passthroughReason;
     quint64 m_sceneRevision = 0;
     QByteArray m_sceneSnapshot;
     QVariantMap m_hostSettings;
