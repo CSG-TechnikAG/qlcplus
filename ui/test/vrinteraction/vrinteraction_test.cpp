@@ -71,6 +71,7 @@ void VrInteraction_Test::panelInputAndRendering()
     panel.addSlider("slider", QStringLiteral("Level"), 0.0, 0.0, 100.0, 10.0);
     panel.addStepper("step", QStringLiteral("Count"), 2.0, 0.0, 10.0, 1.0);
     panel.addList("list", QStringLiteral("Choice"), { "One", "Two", "Three" }, 0);
+    panel.addSelector("select", QStringLiteral("Snap"), { "One", "Two", "Three" }, 0);
     panel.addSwatch("color", QStringLiteral("Swatch"), QColor(200, 40, 30));
     panel.addToggle("disabled", QStringLiteral("Disabled"), false, false,
                     QStringLiteral("Editing is disabled in Operate mode"));
@@ -116,6 +117,14 @@ void VrInteraction_Test::panelInputAndRendering()
     QVERIFY(panel.pointerRelease(u, v, event));
     QCOMPARE(event.widgetId, QString("list"));
     QCOMPARE(panel.widget("list")->selected, 2);
+
+    // Selector right arrow advances selection on press/release.
+    uvOfWidget(panel, "select", u, v, 0.95, 0.5);
+    QVERIFY(panel.pointerPress(u, v));
+    QVERIFY(panel.pointerRelease(u, v, event));
+    QCOMPARE(event.widgetId, QString("select"));
+    QCOMPARE(event.selected, 1);
+    QCOMPARE(panel.widget("select")->selected, 1);
 
     // Disabled widget does not consume input or change.
     uvOfWidget(panel, "disabled", u, v);
@@ -167,7 +176,7 @@ void VrInteraction_Test::hostUiCommandsAndDisabledStates()
     const VrPanel &wrist = ui.wristPanel();
     QVERIFY(wrist.widget("live_preview") != nullptr);
     QVERIFY(wrist.widget("live_preview")->enabled);
-    QVERIFY(wrist.widget("undo")->enabled);
+    QVERIFY(ui.radialPanel().widget("undo")->enabled);
     QVERIFY(!wrist.widget("passthrough")->enabled);
     QVERIFY(!wrist.widget("passthrough")->disabledReason.isEmpty());
     QVERIFY(wrist.render().size().isValid());
@@ -180,6 +189,8 @@ void VrInteraction_Test::hostUiCommandsAndDisabledStates()
     QVERIFY(bar.widget("tool_fixture")->enabled);
     QVERIFY(bar.widget("toggle_settings") != nullptr);
     QCOMPARE(bar.widget("toggle_settings")->icon, VrIconType::Cog);
+    QVERIFY(ui.radialPanel().widget("toggle_settings") != nullptr);
+    QVERIFY(ui.radialPanel().widget("toggle_settings")->enabled);
     QVERIFY(!bar.render().isNull());
     VrUiEvent barEvent;
     VrUiCommand barCmd;
@@ -190,8 +201,8 @@ void VrInteraction_Test::hostUiCommandsAndDisabledStates()
     ui.update(settings, true, false, 0.2, VrSelection(), scene,
               { 42 }, { QStringLiteral("Fixture") }, true, QString("alpha blend"),
               VrTool::Select, true);
-    QVERIFY(!ui.wristPanel().widget("undo")->enabled);
-    QVERIFY(!ui.wristPanel().widget("redo")->enabled);
+    QVERIFY(!ui.radialPanel().widget("undo")->enabled);
+    QVERIFY(!ui.radialPanel().widget("redo")->enabled);
     QVERIFY(!ui.bottomBar().widget("tool_truss")->enabled);
     QVERIFY(!ui.bottomBar().widget("tool_link")->enabled);
     QVERIFY(ui.bottomBar().widget("toggle_settings")->boolValue);
@@ -230,6 +241,8 @@ void VrInteraction_Test::hostUiCommandsAndDisabledStates()
     QVERIFY(ui.wristPanel().widget("passthrough")->enabled);
     QVERIFY(qAbs(ui.wristPanel().widget("passthrough")->value) < 1e-6);
     QVERIFY(ui.wristPanel().widget("quality_tier") != nullptr);
+    QCOMPARE(ui.wristPanel().widget("quality_tier")->type, VrWidgetType::Selector);
+    QCOMPARE(ui.wristPanel().widget("snap_grid")->type, VrWidgetType::Selector);
     QVERIFY(ui.radialPanel().widget("env_offset_x") != nullptr);
     QVERIFY(ui.radialPanel().widget("env_yaw") != nullptr);
     ev.widgetId = "quality_tier"; ev.selected = 2; ev.value = 2;

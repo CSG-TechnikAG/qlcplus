@@ -39,7 +39,8 @@ No native standalone Quest application or Qt 5/macOS VR mode is provided.
    headset shows stereo 3D Preview with the wrist/property/tool panels.
 
 VR edits are applied by the main application through the command/undo
-controller; Operate mode is view-only and cannot be changed from VR.
+controller. The top-right Design/Operate switch is synced with the desktop app;
+Operate mode is view-only and hides the tool bar.
 
 ### VR controls and movement
 
@@ -49,10 +50,13 @@ controller; Operate mode is view-only and cannot be changed from VR.
 - **Trigger**: select/press; **grip**: grab/drag the selected truss or fixture.
 - **Menu button**: toggle the centered tools panel. **Recenter** on the wrist or
   tools panel returns you to the default position at the stage center.
-- **Bottom bar**: tool modes (Select, Truss, Link, Fixture, Align) with icons
-  and labels; the rightmost cog toggles the Settings panel (live preview,
-  ambient, passthrough, undo/redo, recenter, comfort/handedness/snap/free-look
-  settings).
+- **Bottom bar (Design)**: tool modes (Select, Truss, Link, Fixture, Align)
+  with icons and labels; the rightmost cog toggles the Settings panel (live
+  preview, ambient/passthrough sliders, comfort/handedness/snap/free-look
+  toggles and snap/quality selectors). In Operate mode the tool bar hides and
+  all edit tools are deselected; Settings stays reachable from the Menu panel.
+- **Top-right switch**: Design/Operate segmented control mirroring the desktop
+  mode toggle.
 
 ## Passthrough (optional)
 
@@ -142,8 +146,8 @@ and cannot ask the main application to open files.
 
 ## Known limits
 
-- PC VR only (no native Quest build); no control-surface replacement, no
-  patching/fixture-definition editing in VR and no mode switching from VR.
+- PC VR only (no native Quest build); no control-surface replacement and no
+  patching/fixture-definition editing in VR.
 - Stereo rendering currently uses two per-eye swapchains; multiview and a
   depth composition layer are not enabled (optimization pending).
 - VR movement has no virtual wall collision and steps onto the stage (D7);

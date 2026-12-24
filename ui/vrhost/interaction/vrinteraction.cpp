@@ -217,13 +217,13 @@ void VrInteraction::setOperateMode(bool on)
     if (on)
     {
         if (m_drag != VrDragKind::None)
-            cancelDrag(tr("Operate mode - editing is disabled; switch to Design on desktop."));
+            cancelDrag(tr("Operate mode - editing is disabled; switch to Design to edit."));
         cancelEnvironmentDrag();
         cancelEnvironmentAlignment();
         m_tool = VrTool::Select;
         m_ghost = VrGhostPreview();
         m_hasLinkSource = false;
-        setNotice(QStringLiteral("Operate mode - editing is disabled; switch to Design on desktop."),
+        setNotice(QStringLiteral("Operate mode - editing is disabled; switch to Design to edit."),
                   false);
     }
 }
@@ -232,7 +232,7 @@ void VrInteraction::setTool(VrTool tool)
 {
     if (m_operateMode && tool != VrTool::Select)
     {
-        setNotice(tr("Operate mode - editing is disabled; switch to Design on desktop."), true);
+        setNotice(tr("Operate mode - editing is disabled; switch to Design to edit."), true);
         return;
     }
     if (m_tool == VrTool::AlignEnvironment && tool != VrTool::AlignEnvironment)
@@ -1052,10 +1052,10 @@ void VrInteraction::processInput(const VrInputFrame &frame)
     if (m_operateMode)
     {
         if (m_drag != VrDragKind::None)
-            cancelDrag(tr("Operate mode - editing is disabled; switch to Design on desktop."));
+            cancelDrag(tr("Operate mode - editing is disabled; switch to Design to edit."));
         if (m_envDragging)
             cancelEnvironmentDrag();
-        setNotice(tr("Operate mode - editing is disabled; switch to Design on desktop."), false);
+        setNotice(tr("Operate mode - editing is disabled; switch to Design to edit."), false);
         m_hover = VrSelection();
         if (!frame.uiRayConsumed && frame.dominant.valid && frame.dominant.triggerPressed)
             pick(frame.dominant.aimOrigin, frame.dominant.aimDirection, m_hover, false);
@@ -1563,7 +1563,7 @@ void VrInteraction::updateEnvironmentDrag(const VrInputFrame &frame)
             if (requestSetEnvironment(m_envPreview))
                 setNotice(tr("Environment alignment committed."), false);
             else
-                cancelEnvironmentDrag(tr("Operate mode - editing is disabled; switch to Design on desktop."));
+                cancelEnvironmentDrag(tr("Operate mode - editing is disabled; switch to Design to edit."));
         }
         else
             cancelEnvironmentDrag();

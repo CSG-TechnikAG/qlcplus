@@ -120,6 +120,17 @@ M6 host interaction notes:
 - VR panels are host-painted `QImage` textures (`VrPanel`) placed in world space around the player; dominant and secondary aim rays hit-test them before scene selection. When a panel consumes a press, no object behind it is selected.
 - Property parity is covered by the panel/property tests and request mapping; truss end-handle dragging is represented through the length stepper rather than a separate VR end-handle gizmo (tracked as a polish item).
 
+Post-M8 real-hardware fixes:
+- Host applies saved VR settings from Welcome before starting the real OpenXR
+  session (previously the first mode/settings send could suddenly apply stale
+  passthrough/handedness values).
+- VR Design/Operate switch is live and two-way synced with the desktop app;
+  Operate deselects tools and hides the bottom tool bar while keeping Settings
+  available from the Menu panel.
+- Settings panel uses toolbar-scale fonts, large VR sliders/toggles and
+  left/right selectors for snap and quality; non-emitting fixture lenses stay
+  dark and cleared live state is sent on host ready/mode changes.
+
 M8 release checklist status:
 - Default-off and rollback: VR settings default `enabled=false`; disabling VR stops the host; deleting the helper leaves normal QLC+ 4 and projects working.
 - Build gates: Qt 5/macOS compile non-VR; Linux/Windows Qt 6 build VR separately; `QLC_BUILD_VR=OFF` verified locally to configure without VR targets/defines.

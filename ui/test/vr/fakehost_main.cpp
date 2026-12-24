@@ -6,6 +6,7 @@
 #include <QCoreApplication>
 #include <QDateTime>
 #include <QFile>
+#include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QTimer>
@@ -36,6 +37,7 @@ struct Report
     bool lastLeftHanded = false;
     bool lastComfortVignette = true;
     QString lastQualityTier;
+    QJsonArray modeHistory;
 };
 
 void writeReport(const QString &path, const Report &report, int exitCode)
@@ -57,6 +59,7 @@ void writeReport(const QString &path, const Report &report, int exitCode)
     obj["lastLeftHanded"] = report.lastLeftHanded;
     obj["lastComfortVignette"] = report.lastComfortVignette;
     obj["lastQualityTier"] = report.lastQualityTier;
+    obj["modeHistory"] = report.modeHistory;
     obj["exitCode"] = exitCode;
     QFile file(path);
     if (file.open(QIODevice::WriteOnly | QIODevice::Truncate))
@@ -190,6 +193,12 @@ int main(int argc, char **argv)
                     modeEvent.data = QVariantMap{{"operate", true}};
                     ipc.send(MessageType::UiEvent, encodeUiEvent(modeEvent));
                 });
+                QTimer::singleShot(140, [&]() {
+                    UiEventMessage settingsEvent;
+                    settingsEvent.name = "settings";
+                    settingsEvent.data = QVariantMap{{"comfortVignette", false}};
+                    ipc.send(MessageType::UiEvent, encodeUiEvent(settingsEvent));
+                });
             }
             if (mode == "ui-events")
             {
@@ -281,6 +290,8 @@ int main(int argc, char **argv)
                     report.lastLeftHanded = msg.values.value("leftHanded", false).toBool();
                     report.lastComfortVignette = msg.values.value("comfortVignette", true).toBool();
                     report.lastQualityTier = msg.values.value("qualityTier").toString();
+                    if (msg.mode >= 0)
+                        report.modeHistory.append(msg.mode);
                 }
                 if (msg.stop)
                 {

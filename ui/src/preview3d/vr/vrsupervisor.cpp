@@ -897,6 +897,8 @@ void VrSupervisor::slotLiveFlush()
 
 void VrSupervisor::sendSettings(const VrSettings &settings, int mode, bool recenter)
 {
+    if (mode >= 0 && mode <= 1)
+        m_context.mode = mode;
     if (m_connection == nullptr)
         return;
     SettingsMessage message;

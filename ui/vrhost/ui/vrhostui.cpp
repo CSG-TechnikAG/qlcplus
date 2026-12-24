@@ -36,9 +36,9 @@ bool intersectVrPanel(const VrPanelTransform &transform,
 }
 
 VrHostUi::VrHostUi()
-    : m_wrist(VrPanel::tr("Settings"), 620)
-    , m_radial(VrPanel::tr("Tools"), 560)
-    , m_property(VrPanel::tr("Properties"), 600)
+    : m_wrist(VrPanel::tr("Settings"), 680)
+    , m_radial(VrPanel::tr("Tools"), 580)
+    , m_property(VrPanel::tr("Properties"), 620)
     , m_bottomBar(QString(), 100)
     , m_modeSwitch(QString(), 310)
 {
@@ -196,7 +196,7 @@ void VrHostUi::update(const VrSettings &settings, bool operateMode, bool livePre
     m_wrist.clear();
     m_wrist.addLabel(VrPanel::tr("Mode: %1").arg(m_modeBadge));
     if (operateMode)
-        m_wrist.addLabel(VrPanel::tr("Operate mode - editing disabled; switch to Design on desktop."));
+        m_wrist.addLabel(VrPanel::tr("Operate mode - editing disabled; switch to Design to edit."));
     m_wrist.addToggle("live_preview", VrPanel::tr("Live preview (Design)"), livePreview, true);
     m_wrist.addSlider("ambient", VrPanel::tr("Ambient light"), ambient * 100.0,
                       0.0, 100.0, 5.0, true);
@@ -205,33 +205,27 @@ void VrHostUi::update(const VrSettings &settings, bool operateMode, bool livePre
                       passthroughAvailable, passthroughExplanation);
     if (!passthroughAvailable)
         m_wrist.addLabel(passthroughExplanation);
-    m_wrist.addButton("undo", VrPanel::tr("Undo"), !operateMode,
-                      VrPanel::tr("Editing is disabled in Operate mode"));
-    m_wrist.addButton("redo", VrPanel::tr("Redo"), !operateMode,
-                      VrPanel::tr("Editing is disabled in Operate mode"));
-    m_wrist.addButton("recenter", VrPanel::tr("Recenter VR"));
-    m_wrist.addButton("delete", VrPanel::tr("Delete selected"), !operateMode,
-                      VrPanel::tr("Editing is disabled in Operate mode"));
     m_wrist.addToggle("left_handed", VrPanel::tr("Left-handed controls"), settings.leftHanded);
     m_wrist.addToggle("vignette", VrPanel::tr("Comfort vignette"), settings.comfortVignette);
     m_wrist.addToggle("seated", VrPanel::tr("Seated mode"), settings.seatedMode);
     m_wrist.addToggle("haptics", VrPanel::tr("Controller haptics"), settings.haptics);
+    m_wrist.addToggle("free_look", VrPanel::tr("Free look (yaw + pitch)"), settings.freeLook);
     QStringList gridItems{ VrPanel::tr("0.1 m"), VrPanel::tr("0.25 m"), VrPanel::tr("0.5 m") };
     int gridSel = settings.gridSnap < 0.2 ? 0 : (settings.gridSnap < 0.4 ? 1 : 2);
-    m_wrist.addList("snap_grid", VrPanel::tr("Grid snap"), gridItems, gridSel);
-    QStringList angleItems{ VrPanel::tr("5 degrees"), VrPanel::tr("15 degrees"), VrPanel::tr("45 degrees") };
+    m_wrist.addSelector("snap_grid", VrPanel::tr("Grid snap"), gridItems, gridSel);
+    QStringList angleItems{ VrPanel::tr("5°"), VrPanel::tr("15°"), VrPanel::tr("45°") };
     int angleSel = settings.angleSnap <= 5 ? 0 : (settings.angleSnap <= 15 ? 1 : 2);
-    m_wrist.addList("snap_angle", VrPanel::tr("Angle snap"), angleItems, angleSel);
+    m_wrist.addSelector("snap_angle", VrPanel::tr("Angle snap"), angleItems, angleSel);
     QStringList tierItems{ VrPanel::tr("Auto"), QStringLiteral("RT-HW"),
                            QStringLiteral("RT-Reduced"), QStringLiteral("Raster") };
     int tierSel = settings.qualityTier == QStringLiteral("rt-hw") ? 1 :
                   (settings.qualityTier == QStringLiteral("rt-reduced") ? 2 :
                    (settings.qualityTier == QStringLiteral("raster") ? 3 : 0));
-    m_wrist.addList("quality_tier", VrPanel::tr("Quality tier"), tierItems, tierSel);
-    m_wrist.addToggle("free_look", VrPanel::tr("Free look (yaw + pitch)"), settings.freeLook);
+    m_wrist.addSelector("quality_tier", VrPanel::tr("Quality tier"), tierItems, tierSel);
 
     m_radial.clear();
     m_radial.addLabel(VrPanel::tr("Mode: %1").arg(m_modeBadge));
+    m_radial.addButton("toggle_settings", VrPanel::tr("VR settings"));
     QStringList typeItems;
     for (TrussType type : trussTypes())
         typeItems << trussTypeName(type);

@@ -259,6 +259,8 @@ void HostMain::handleWelcome(const QByteArray &payload)
     m_lastPongMs = nowMs();
     m_pongSeen = false;
     m_mainWatchdogTimer->start();
+    if (m_renderThread != nullptr)
+        m_renderThread->setSettings(VrSettings::fromVariantMap(m_hostSettings), m_sessionMode);
     if (m_mockMode || m_mockFailure == QStringLiteral("hang-startup"))
     {
         startRenderThread();

@@ -33,7 +33,8 @@ enum class VrWidgetType
     List,
     ColorSwatch,
     IconButton,
-    ModeButton
+    ModeButton,
+    Selector
 };
 
 enum class VrIconType
@@ -116,6 +117,9 @@ public:
                       const QString &disabledReason = QString());
     int addModeButton(const QString &id, const QString &label, VrIconType icon,
                       bool active);
+    int addSelector(const QString &id, const QString &label, const QStringList &items,
+                    int selected, bool enabled = true,
+                    const QString &disabledReason = QString());
 
     void setHorizontal(bool horizontal);
     void setHorizontalLayout(int cellWidth, int cellHeight, int pad, int gap);

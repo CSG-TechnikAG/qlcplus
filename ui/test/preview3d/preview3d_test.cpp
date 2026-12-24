@@ -2054,8 +2054,9 @@ void Preview3D_Test::vrModeEventSwitchesDocMode()
         QSKIP("VR build gate is off on this target");
     QTemporaryDir dir;
     QVERIFY(dir.isValid());
+    const QString reportPath = dir.filePath("mode.json");
     qputenv("QLC_VR_FAKE_MODE", "ui-mode");
-    qputenv("QLC_VR_FAKE_REPORT", dir.filePath("mode.json").toUtf8());
+    qputenv("QLC_VR_FAKE_REPORT", reportPath.toUtf8());
     QSettings settings;
     settings.remove("preview3d/vr");
     settings.sync();
@@ -2065,6 +2066,9 @@ void Preview3D_Test::vrModeEventSwitchesDocMode()
         Preview3D page(NULL, &doc);
         preview3d::vr::VrSettings enabled;
         enabled.enabled = true;
+        enabled.passthroughBlend = 0.5;
+        enabled.leftHanded = true;
+        enabled.comfortVignette = true;
         page.applyVrSettings(enabled);
         page.vrSupervisor()->setHostExecutable(QString::fromUtf8(QLC_VR_FAKE_HOST));
         page.vrSupervisor()->setStartupTimeout(4000);
@@ -2072,8 +2076,26 @@ void Preview3D_Test::vrModeEventSwitchesDocMode()
         QTRY_COMPARE_WITH_TIMEOUT(page.vrSupervisor()->state(),
                                   preview3d::vr::VrState::Running, 5000);
         QTRY_COMPARE_WITH_TIMEOUT(doc.mode(), Doc::Operate, 3000);
+        QCOMPARE(page.vrSupervisor()->sessionContext().mode, 1);
+        QTRY_VERIFY_WITH_TIMEOUT(!page.vrSettings().comfortVignette, 3000);
+        QCOMPARE(page.vrSupervisor()->sessionContext().mode, 1);
+        doc.setMode(Doc::Design);
+        QCOMPARE(doc.mode(), Doc::Design);
+        QCOMPARE(page.vrSupervisor()->sessionContext().mode, 0);
+        QTest::qWait(150);
         page.vrSupervisor()->stopAndWait(1500);
     }
+    QTest::qWait(80);
+    QFile reportFile(reportPath);
+    QVERIFY(reportFile.open(QIODevice::ReadOnly));
+    const QJsonObject report = QJsonDocument::fromJson(reportFile.readAll()).object();
+    const QJsonArray modes = report.value("modeHistory").toArray();
+    QVERIFY(!modes.isEmpty());
+    QCOMPARE(modes.last().toInt(), 0);
+    for (int i = 0; i < modes.size() - 1; ++i)
+        QCOMPARE(modes.at(i).toInt(), 1);
+    QCOMPARE(report.value("lastPassthroughBlend").toDouble(), 0.5);
+    QCOMPARE(report.value("lastLeftHanded").toBool(), true);
     qunsetenv("QLC_VR_FAKE_MODE");
     qunsetenv("QLC_VR_FAKE_REPORT");
     settings.remove("preview3d/vr");

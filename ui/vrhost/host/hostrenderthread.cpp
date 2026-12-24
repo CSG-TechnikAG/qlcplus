@@ -314,9 +314,11 @@ void HostRenderThread::runOpenXr()
             renderer.setQualityTier(Preview3DVulkanRenderer::Tier::Auto);
     };
     VrSettings settings;
+    int currentMode = 0;
     {
         QMutexLocker locker(&m_mutex);
         settings = m_settings;
+        currentMode = m_mode;
     }
     applyTier(settings.qualityTier);
     xr.setPassthroughBlend(settings.passthroughBlend);
@@ -327,7 +329,7 @@ void HostRenderThread::runOpenXr()
     VrOriginRig rig;
     rig.setConfig(VrRigConfig::fromSettings(settings));
     interaction.setConfig(VrInteractionConfig{ settings.gridSnap, settings.angleSnap, 0.25, settings.haptics });
-    interaction.setOperateMode(m_mode == 1);
+    interaction.setOperateMode(currentMode == 1);
     interaction.setEnvironmentRaycastCallback([&translator](const QVector3D &origin,
                                                             const QVector3D &dir,
                                                             QVector3D &worldHit,
@@ -379,6 +381,8 @@ void HostRenderThread::runOpenXr()
     QByteArray sceneBytes, liveBytes;
     bool sceneDirty = false, liveDirty = false;
     bool settingsDirty = false;
+    int appliedMode = currentMode;
+    bool modeDirty = false;
     QElapsedTimer heartbeatTimer;
     heartbeatTimer.start();
     QElapsedTimer frameTimer;
@@ -408,6 +412,11 @@ void HostRenderThread::runOpenXr()
             {
                 settings = m_settings;
                 settingsDirty = true;
+            }
+            if (currentMode != m_mode)
+            {
+                currentMode = m_mode;
+                modeDirty = true;
             }
         }
         if (sceneDirty)
@@ -452,10 +461,31 @@ void HostRenderThread::runOpenXr()
                                        float(settings.passthroughBlend), ptAvailableEffective));
             interaction.setConfig(VrInteractionConfig{ settings.gridSnap, settings.angleSnap,
                                                       0.25, settings.haptics });
-            interaction.setOperateMode(m_mode == 1);
             rig.setConfig(VrRigConfig::fromSettings(settings));
             panelsDirty = true;
             settingsDirty = false;
+        }
+        if (modeDirty || appliedMode != currentMode)
+        {
+            appliedMode = currentMode;
+            modeDirty = false;
+            interaction.setOperateMode(currentMode == 1);
+            if (currentMode == 1)
+            {
+                interaction.setTool(VrTool::Select);
+                radialVisible = false;
+                settingsVisible = false;
+                for (int hand = 0; hand < 2; ++hand)
+                {
+                    if (panelHeld[hand] && activePanel[hand] >= 0 &&
+                        activePanel[hand] < hostUi.panels().size())
+                        hostUi.panels().at(activePanel[hand])->pointerCancel();
+                    panelHeld[hand] = false;
+                    activePanel[hand] = -1;
+                }
+            }
+            panelsDirty = true;
+            panelsRenderDirty = true;
         }
         {
             QList<EditResultMessage> results;
@@ -577,7 +607,7 @@ void HostRenderThread::runOpenXr()
             // UI update (cheap change detection).
             const VrSelection currentSelection = interaction.preview().selected;
             if (panelsDirty || currentSelection != lastUiSelection ||
-                scene.revision != lastUiSceneRevision || ((m_mode == 1) != lastUiOperate) ||
+                scene.revision != lastUiSceneRevision || ((currentMode == 1) != lastUiOperate) ||
                 scene.livePreview != lastUiLivePreview ||
                 !qFuzzyCompare(scene.lighting.ambientLevel + 1.0, lastUiAmbient + 1.0) ||
                 interaction.tool() != lastUiTool ||
@@ -594,7 +624,7 @@ void HostRenderThread::runOpenXr()
                         unplacedNames << (p.name.isEmpty() ? QString::number(p.key.fixtureId) : p.name);
                     }
                 }
-                hostUi.update(settings, m_mode == 1, scene.livePreview,
+                hostUi.update(settings, currentMode == 1, scene.livePreview,
                               scene.lighting.ambientLevel, currentSelection, scene,
                               unplacedIds, unplacedNames, ptAvailableEffective, ptExplanation,
                               interaction.tool(), settingsVisible);
@@ -602,7 +632,7 @@ void HostRenderThread::runOpenXr()
                 panelsRenderDirty = true;
                 lastUiSelection = currentSelection;
                 lastUiSceneRevision = scene.revision;
-                lastUiOperate = (m_mode == 1);
+                lastUiOperate = (currentMode == 1);
                 lastUiLivePreview = scene.livePreview;
                 lastUiAmbient = scene.lighting.ambientLevel;
                 lastUiTool = interaction.tool();
@@ -778,7 +808,8 @@ void HostRenderThread::runOpenXr()
             bool uiConsumed[2] = { false, false };
             struct VisiblePanel { int index; VrPanel *panel; const VrPanelTransform *transform; };
             QList<VisiblePanel> visiblePanels;
-            visiblePanels << VisiblePanel{ 3, &hostUi.bottomBar(), &bottomBarTransform };
+            if (currentMode != 1)
+                visiblePanels << VisiblePanel{ 3, &hostUi.bottomBar(), &bottomBarTransform };
             visiblePanels << VisiblePanel{ 4, &hostUi.modeSwitchPanel(), &modeSwitchTransform };
             if (settingsVisible)
                 visiblePanels << VisiblePanel{ 0, &hostUi.wristPanel(), &wristTransform };
@@ -1333,7 +1364,8 @@ void HostRenderThread::runOpenXr()
                         op.transform = tr;
                         overlay.panels << op;
                     };
-                    addPanel(bottomBarImage, bottomBarTransform);
+                    if (currentMode != 1)
+                        addPanel(bottomBarImage, bottomBarTransform);
                     addPanel(modeSwitchImage, modeSwitchTransform);
                     if (settingsVisible)
                         addPanel(wristImage, wristTransform);
