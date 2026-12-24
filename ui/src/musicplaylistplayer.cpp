@@ -21,6 +21,7 @@
 #include <QDebug>
 #include <QDir>
 #include <QUrl>
+#include <QSet>
 #include <cmath>
 
 #if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
@@ -102,12 +103,152 @@ QStringList MusicPlaylistPlayer::paths() const
 {
     QStringList out;
     for (const MusicMode::SongPackage &p : m_items)
-        out << p.path;
+        out << (m_upgrades.contains(p.path) ? m_upgrades.value(p.path).path : p.path);
     return out;
+}
+
+int MusicPlaylistPlayer::indexOf(const QString &path) const
+{
+    for (int i = 0; i < m_items.size(); i++)
+        if (m_items.at(i).path == path)
+            return i;
+    return -1;
+}
+
+QString MusicPlaylistPlayer::AddReport::text() const
+{
+    QStringList parts;
+    if (cleaned > 0)
+        parts << tr("%n double song(s) removed from the saved playlist", "", cleaned);
+    if (added > 0)
+        parts << tr("%n song(s) added", "", added);
+    if (replaced > 0)
+        parts << tr("%n song(s) got a newer analysis", "", replaced);
+    if (skipped > 0)
+        parts << tr("%n song(s) already in the playlist", "", skipped);
+    if (similar.isEmpty() == false)
+        parts << tr("another version is in the playlist: %1").arg(similar.mid(0, 3).join(QStringLiteral(", "))
+                                                                  + (similar.size() > 3 ? QStringLiteral(" ...") : QString()));
+    return parts.join(QStringLiteral(" \u00b7 "));
+}
+
+bool MusicPlaylistPlayer::deckUses(int index) const
+{
+    return m_decks[0].index == index || m_decks[1].index == index;
+}
+
+void MusicPlaylistPlayer::insertPackage(const MusicMode::SongPackage &pkg)
+{
+    bool similar = false;
+    for (int i = 0; i < m_items.size(); i++)
+    {
+        const bool samePath = m_items.at(i).path == pkg.path;
+        const MusicMode::SongPackage &old = m_upgrades.contains(m_items.at(i).path) ? m_upgrades[m_items.at(i).path] : m_items.at(i);
+        const MusicMode::SongPackage::Relation relation = samePath ? MusicMode::SongPackage::Same
+                : (pkg.valid && old.valid ? MusicMode::SongPackage::compare(pkg, old) : MusicMode::SongPackage::Different);
+        if (relation == MusicMode::SongPackage::Similar)
+            similar = true;
+        if (relation != MusicMode::SongPackage::Same)
+            continue;
+        // the higher analysis stays, at the place the song already has
+        if (MusicMode::SongPackage::compareAnalysis(pkg, old) <= 0)
+        {
+            if (samePath && pkg.valid && deckUses(i) == false && m_upgrades.contains(pkg.path) == false)
+            {
+                // the same file, maybe exported again
+                MusicDataServer::instance()->libraryAdd(pkg);
+                m_items[i] = pkg;
+                m_mixFiles.remove(pkg.path);
+            }
+            m_report.skipped++;
+            return;
+        }
+        m_report.replaced++;
+        if (deckUses(i))
+        {
+            // never change the show of a song while it plays
+            m_upgrades.insert(m_items.at(i).path, pkg);
+            return;
+        }
+        MusicDataServer::instance()->libraryRemove(m_items.at(i).path);
+        if (pkg.valid)
+            MusicDataServer::instance()->libraryAdd(pkg);
+        m_upgrades.remove(m_items.at(i).path);
+        m_items[i] = pkg;
+        return;
+    }
+    if (similar)
+        m_report.similar << (pkg.title.isEmpty() ? QFileInfo(pkg.path).completeBaseName() : pkg.title);
+    if (pkg.valid)
+        MusicDataServer::instance()->libraryAdd(pkg);
+    m_items.append(pkg);
+    m_report.added++;
+}
+
+void MusicPlaylistPlayer::applyUpgrades()
+{
+    bool changed = false;
+    for (int i = 0; i < m_items.size() && m_upgrades.isEmpty() == false; i++)
+    {
+        const QString path = m_items.at(i).path;
+        if (m_upgrades.contains(path) == false || deckUses(i))
+            continue;
+        const MusicMode::SongPackage pkg = m_upgrades.take(path);
+        MusicDataServer::instance()->libraryRemove(path);
+        MusicDataServer::instance()->libraryAdd(pkg);
+        m_items[i] = pkg;
+        changed = true;
+    }
+    if (changed)
+    {
+        m_similar.clear();
+        emit itemsChanged();
+    }
+}
+
+bool MusicPlaylistPlayer::upgradeWaiting(int index) const
+{
+    return index >= 0 && index < m_items.size() && m_upgrades.contains(m_items.at(index).path);
+}
+
+QList<int> MusicPlaylistPlayer::similarTo(int index) const
+{
+    if (index < 0 || index >= m_items.size())
+        return QList<int>();
+    if (m_similar.size() != m_items.size())
+    {
+        m_similar.fill(QList<int>(), m_items.size());
+        // only songs with the same basic title can be versions of each other
+        QHash<QString, QList<int> > titles;
+        for (int i = 0; i < m_items.size(); i++)
+            if (m_items.at(i).valid)
+                titles[MusicMode::SongPackage::baseTitle(m_items.at(i).title)] << i;
+        for (const QList<int> &group : titles)
+            for (int a : group)
+                for (int b : group)
+                    if (a != b && MusicMode::SongPackage::compare(m_items.at(a), m_items.at(b)) != MusicMode::SongPackage::Different)
+                        m_similar[a] << b;
+    }
+    return m_similar.at(index);
+}
+
+void MusicPlaylistPlayer::playNext(int index)
+{
+    const int cur = currentIndex();
+    if (index < 0 || index >= m_items.size() || index == cur)
+        return;
+    // the next song may already fade in: then it is the one after that
+    const int after = m_fading ? other().index : cur;
+    if (index == after)
+        return;
+    move(index, index > after ? after + 1 : after);
+    if (after >= 0)
+        prepareMix(currentIndex() + (m_fading ? 2 : 1));
 }
 
 int MusicPlaylistPlayer::addPaths(const QStringList &paths)
 {
+    m_report = AddReport();
     const QStringList found = MusicMode::SongPackage::collect(paths);
     int added = 0;
     for (const QString &p : found)
@@ -115,9 +256,7 @@ int MusicPlaylistPlayer::addPaths(const QStringList &paths)
         MusicMode::SongPackage pkg = MusicMode::SongPackage::load(p);
         if (pkg.valid == false)
             qWarning() << "[Playlist]" << p << pkg.error;
-        else
-            MusicDataServer::instance()->libraryAdd(pkg);
-        m_items.append(pkg);
+        insertPackage(pkg);
         added++;
     }
     // files that are not packages at all (e.g. a stale path from a workspace)
@@ -129,10 +268,11 @@ int MusicPlaylistPlayer::addPaths(const QStringList &paths)
             missing.path = p;
             missing.title = QFileInfo(p).completeBaseName();
             missing.error = QStringLiteral("file not found");
-            m_items.append(missing);
+            insertPackage(missing);
             added++;
         }
     }
+    m_similar.clear();
     if (added > 0)
     {
         if (m_state == Stopped && m_items.isEmpty() == false)
@@ -148,8 +288,24 @@ void MusicPlaylistPlayer::setPaths(const QStringList &paths)
     for (const MusicMode::SongPackage &p : m_items)
         MusicDataServer::instance()->libraryRemove(p.path);
     m_items.clear();
+    m_upgrades.clear();
+    // one after the other: files that are gone keep their place as an error
+    AddReport all;
+    QSet<QString> known;
     for (const QString &p : paths)
+    {
+        if (known.contains(p))
+        {
+            all.cleaned++;
+            continue;
+        }
+        known.insert(p);
+        const bool quiet = blockSignals(true);
         addPaths(QStringList() << p);
+        blockSignals(quiet);
+        all.cleaned += m_report.replaced + m_report.skipped;
+    }
+    m_report = all;
     emit itemsChanged();
 }
 
@@ -166,7 +322,9 @@ void MusicPlaylistPlayer::removeAt(int index)
         }
     }
     MusicDataServer::instance()->libraryRemove(m_items.at(index).path);
+    m_upgrades.remove(m_items.at(index).path);
     m_items.removeAt(index);
+    m_similar.clear();
     for (Deck &d : m_decks)
     {
         if (d.index > index)
@@ -180,6 +338,7 @@ void MusicPlaylistPlayer::move(int from, int to)
     if (from < 0 || from >= m_items.size() || to < 0 || to >= m_items.size() || from == to)
         return;
     m_items.move(from, to);
+    m_similar.clear();
     for (Deck &d : m_decks)
     {
         if (d.index == from)
@@ -199,6 +358,8 @@ void MusicPlaylistPlayer::clear()
     for (const MusicMode::SongPackage &p : m_items)
         MusicDataServer::instance()->libraryRemove(p.path);
     m_items.clear();
+    m_upgrades.clear();
+    m_similar.clear();
     emit itemsChanged();
 }
 
@@ -211,6 +372,8 @@ void MusicPlaylistPlayer::reload(int index)
     if (pkg.valid)
         MusicDataServer::instance()->libraryAdd(pkg);
     m_items[index] = pkg;
+    m_upgrades.remove(path);
+    m_similar.clear();
     m_mixFiles.remove(path);
     emit itemsChanged();
 }
@@ -334,6 +497,7 @@ void MusicPlaylistPlayer::stop()
         emit stateChanged();
         emit currentChanged(-1);
     }
+    applyUpgrades();
 }
 
 void MusicPlaylistPlayer::next()
@@ -602,6 +766,8 @@ void MusicPlaylistPlayer::slotTick()
         }
     }
     feedRegistry();
+    if (m_upgrades.isEmpty() == false)
+        applyUpgrades();
 }
 
 void MusicPlaylistPlayer::feedRegistry()
@@ -731,10 +897,10 @@ bool MusicPlaylistPlayer::saveXML(QXmlStreamWriter *doc) const
     doc->writeAttribute(QStringLiteral("Volume"), QString::number(m_volume));
     if (m_device.isEmpty() == false)
         doc->writeAttribute(QStringLiteral("Device"), QString::fromUtf8(m_device));
-    for (const MusicMode::SongPackage &p : m_items)
+    for (const QString &path : paths())
     {
         doc->writeStartElement(KXMLQLCMusicPlaylistSong);
-        doc->writeAttribute(QStringLiteral("Path"), p.path);
+        doc->writeAttribute(QStringLiteral("Path"), path);
         doc->writeEndElement();
     }
     doc->writeEndElement();

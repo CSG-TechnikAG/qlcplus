@@ -102,6 +102,13 @@ public:
     void setSelectedFixture(int id);
     int selectedFixture() const { return m_selectedFixture; }
 
+    /** The DJ booth: middle of its front edge in metres. The DJ behind it looks
+     *  to +y (\a audienceSign 1) or -y (-1). It can always be dragged. */
+    void setBooth(const QPointF &front, double audienceSign, const QString &label = QString());
+    void hideBooth();
+    bool hasBooth() const { return m_boothVisible; }
+    QPointF booth() const { return m_booth; }
+
     /** Project a world point to widget coordinates (false if behind the camera). */
     bool worldToScreen(const QVector3D &world, QPointF &screen) const;
 
@@ -122,6 +129,8 @@ signals:
     void trussSelected(int id);
     /** Emitted when the selected fixture changes (click in the viewport). */
     void fixtureSelected(int id);
+    /** Emitted when the user has put the DJ booth somewhere else. */
+    void boothMoved(double x, double y);
 
 protected:
     void paintEvent(QPaintEvent *event) override;
@@ -133,7 +142,7 @@ protected:
     void wheelEvent(QWheelEvent *event) override;
 
 private:
-    enum DragMode { DragNone, DragOrbit, DragPan, DragMove, DragLink };
+    enum DragMode { DragNone, DragOrbit, DragPan, DragMove, DragLink, DragBooth };
 
     void updateCamera();
     QVector3D toCamera(const QVector3D &world) const;
@@ -214,6 +223,13 @@ private:
     void rasterBarnDoors(SoftwareRaster &r, const QVector3D &center, const QQuaternion &rot,
                          double radius, double length, double tilt) const;
     bool pickFixture(const QPoint &screen, int &id, double &dist) const;
+    /** Booth, equipment and DJ as simple bodies. */
+    QList<Preview3DPropSnapshot> boothProps() const;
+    /** Height of the ground the booth stands on: stage or floor of the room. */
+    double boothGround(const QPointF &front) const;
+    bool pickBooth(const QPoint &screen) const;
+    void rasterProps(SoftwareRaster &r) const;
+    void renderBoothLabel(QPainter &p);
     void renderTrussGizmos(QPainter &p);
     void renderOverlay(QPainter &p);
 
@@ -253,6 +269,14 @@ private:
     bool m_fixtureInteractive;
     int m_selectedFixture;
     bool m_dragFixture;
+
+    // DJ booth
+    bool m_boothVisible;
+    bool m_boothHover;
+    QPointF m_booth;
+    QPointF m_boothGrab;        //!< from the mouse to the booth while dragging
+    double m_boothSign;
+    QString m_boothLabel;
 
     // palette
     QColor m_bgTop, m_bgBottom;

@@ -12,6 +12,7 @@
 #include <QtMath>
 #include <QSize>
 #include <QTimer>
+#include <QSet>
 #include <QQuaternion>
 #include <QRandomGenerator>
 #include <QFileInfo>
@@ -236,6 +237,14 @@ void FixtureScene::updateModel(FixtureInstance &fi, Fixture *fx)
     if (genericDimmer)
         ph = QLCPhysical();
 
+    // a strobe panel is often filed as an LED bar: its white bar between the rows tells
+    fi.whiteBar = false;
+    for (quint32 c = 0; c < fx->channels() && (fi.model == FixtureModel::Bar || fi.model == FixtureModel::Strobe); ++c)
+        fi.whiteBar = fi.whiteBar || (fx->channel(c) != NULL
+                && fx->channel(c)->name().contains(QLatin1String("white bar"), Qt::CaseInsensitive));
+    if (fi.model == FixtureModel::Bar && fi.whiteBar && ph.layoutSize().height() == 2)
+        fi.model = FixtureModel::Strobe;
+
     if (!ph.isEmpty() && ph.width() > 0 && ph.height() > 0 && ph.depth() > 0)
     {
         fi.size = QVector3D(qMax(0.05, ph.width() / 1000.0),
@@ -283,6 +292,16 @@ void FixtureScene::updateModel(FixtureInstance &fi, Fixture *fx)
     // LED bar / matrix layout: columns x rows from the physical <Layout>.
     fi.ledCols = 1;
     fi.ledRows = 1;
+    if (fi.model == FixtureModel::Strobe && fx->heads() > 1)
+    {
+        // a strobe panel with segments, e.g. 2 rows of 6
+        const QSize layout = ph.layoutSize();
+        if (layout.width() * layout.height() == fx->heads())
+        {
+            fi.ledCols = layout.width();
+            fi.ledRows = layout.height();
+        }
+    }
     if (fi.model == FixtureModel::Bar)
     {
         const QSize layout = ph.layoutSize();
@@ -1007,6 +1026,7 @@ void FixtureScene::updateLive()
         // A real fixture only emits when its shutter is open. Strobe
         // capabilities gate the beam at their own frequency.
         const ShutterState shutter = shutterStateFor(fx, v, lc.shutter);
+        double gate = shutter.mode == ShutterClosed ? 0.0 : 1.0;
         if (shutter.mode == ShutterClosed)
         {
             inten = 0.0;
@@ -1017,7 +1037,7 @@ void FixtureScene::updateLive()
             double phase = nowSec * shutter.frequency;
             phase -= qFloor(phase);
             if (phase >= 0.5)
-                inten = 0.0;
+                inten = gate = 0.0;
         }
 
         // Pan / tilt (absolute, centred).
@@ -1169,6 +1189,40 @@ void FixtureScene::updateLive()
                 fi.liveHeads << hout.color;
                 fi.liveHeadIntensity << hi;
             }
+        }
+
+        if (fi.model == FixtureModel::Strobe && fi.ledCols * fi.ledRows > 1)
+        {
+            // the segments have their own dimmers below the one for all of them
+            QSet<quint32> own;
+            for (int h = 0; h < fx->heads(); ++h)
+                for (quint32 c : fx->head(h).channels())
+                    own.insert(c);
+            fi.liveBar = 0.0;
+            for (quint32 c = 0; c < fx->channels() && int(c) < v.size(); ++c)
+            {
+                const QLCChannel *ch = fx->channel(c);
+                if (ch == NULL || ch->group() != QLCChannel::Intensity || ch->controlByte() == QLCChannel::LSB || own.contains(c))
+                    continue;
+                if (ch->name().contains(QLatin1String("white bar"), Qt::CaseInsensitive))
+                    fi.liveBar = qMax(fi.liveBar, uchar(v.at(c)) / 255.0);
+                else
+                    gate *= uchar(v.at(c)) / 255.0;
+            }
+            // the light in the room is the mix of all of them
+            double red = fi.liveBar, green = fi.liveBar, blue = fi.liveBar;
+            for (int h = 0; h < fi.liveHeads.size(); ++h)
+            {
+                fi.liveHeadIntensity[h] *= gate;
+                const double share = fi.liveHeadIntensity.at(h) / fi.liveHeads.size();
+                red += fi.liveHeads.at(h).redF() * share;
+                green += fi.liveHeads.at(h).greenF() * share;
+                blue += fi.liveHeads.at(h).blueF() * share;
+            }
+            const double top = qMax(red, qMax(green, blue));
+            fi.liveIntensity = qMin(1.0, top);
+            if (top > 0.001)
+                fi.liveColor = QColor::fromRgbF(red / top, green / top, blue / top);
         }
     }
 

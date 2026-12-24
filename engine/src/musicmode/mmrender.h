@@ -56,6 +56,12 @@ public:
     int suppressedFlashes() const { return m_suppressed; }
     /** A target on the stage whose beam would go on at eye height into the crowd is moved to the floor. */
     Vec3 clearOfCrowd(const RigFixture &rf, const Vec3 &target, const Rig &rig) const;
+    /** Direction of the beam at these DMX values (length 1, concept coordinates). */
+    static Vec3 beamDirection(const RigFixture &rf, double pan, double tilt, const Rig &rig);
+    /** 1 = the beam stays clear of the face of the DJ, 0 = it hits it. */
+    static double clearOfFace(const RigFixture &rf, const Vec3 &direction, const Rig &rig);
+    /** Throw distance of the head in the focus test, -1 = no test. */
+    double focusTestDistance() const { return m_focusTestDistance; }
 
 private:
     struct EmitterOut
@@ -95,6 +101,7 @@ private:
         double panVel, tiltVel;         //!< degrees per second
         Vec3 aimed;
         QVector<double> heads;
+        double focus = -1.0;            //!< value of the focus channel now
         QVector<double> bulbs;          //!< level of every bulb, they follow slowly
         QVector<EmitterOut> row;        //!< pictures of the LED rows, slowed down a little
     };
@@ -108,6 +115,9 @@ private:
     void applyPixelShow(const ShowPlan &p, const RoleCard &c, const Emitter &e, EmitterOut &out) const;
     /** 0..1: does the hook light this lamp now? */
     double hookLevel(const ShowPlan &p, const MusicalState &s, int lamp, int count) const;
+    /** Gobo wheels, prism and a focus that keeps the picture sharp. */
+    void renderGobos(const ShowPlan &plan, const MusicalState &s, const RigFixture &rf, const Rig &rig, double light,
+                     double dt, FixtureState &st, DmxFrame &frame);
     void renderBulbs(const ShowPlan &p, const MusicalState &s, const RigFixture &rf, const Rig &rig, double dt, DmxFrame &frame);
     bool alternationMatch(int alt, int index, const Emitter &e, int head, const Rig &rig) const;
     double pixelValue(const ShowPlan &p, const RoleCard &c, double u, int count, int head, quint32 key,
@@ -167,6 +177,7 @@ private:
     double m_lastCycleRate;                         //!< movement cycles per beat
     QList<qint64> m_globalFlashes;
     int m_suppressed;
+    double m_focusTestDistance = -1.0;
     QHash<quint32, FixtureState> m_state;
     QList<FixtureOutput> m_outputs;
 };

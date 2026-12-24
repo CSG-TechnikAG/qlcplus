@@ -60,6 +60,9 @@ public:
     /** Start from scratch. */
     void clearContents();
 
+    /** Show the DJ booth where the current Live Music preset has it. */
+    void refreshBooth();
+
     /*********************************************************************
      * Load & Save
      *********************************************************************/
@@ -74,6 +77,7 @@ private slots:
     void slotBeamPreviewToggled(bool on);
     void slotTrussToggled(bool on);
     void slotFixtureToggled(bool on);
+    void slotBoothMoved(double x, double y);
     void slotTrussSceneChanged();
     void slotFixtureSceneChanged();
     void slotRendererChanged(int index);
@@ -105,6 +109,7 @@ private:
     QAction *m_beamPreviewAction;
     QAction *m_trussAction;
     QAction *m_fixtureAction;
+    QAction *m_boothAction;
     QAction *m_settingsAction;
     QComboBox *m_rendererCombo;
     Preview3DRenderSettings m_renderSettings;

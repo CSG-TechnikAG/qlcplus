@@ -47,10 +47,11 @@ void Rig::clear()
     m_fixtures.clear();
     m_layoutLevel = LayoutL0;
     m_roles = 0;
-    m_djWorldX = 0;
-    m_djWorldY = 0;
+    m_originX = 0;
+    m_originY = 0;
     m_sign = 1.0;
-    m_djPoint = Vec3(0, -0.5, 1.7);
+    m_djPoint = Vec3(0, -0.85, 1.7);
+    m_booth = Vec3();
     m_floorCenter = Vec3(0, 3.0, 0);
     m_roomMin = Vec3(-4, -2, 0);
     m_roomMax = Vec3(4, 8, 4);
@@ -108,14 +109,84 @@ bool Rig::onBothSides(int role) const
     return left && right;
 }
 
+bool Rig::hasPanels() const
+{
+    for (const PixelField &f : m_fields)
+        if (f.panel)
+            return true;
+    return false;
+}
+
+bool Rig::hasRows() const
+{
+    for (const PixelField &f : m_fields)
+        if (f.panel == false)
+            return true;
+    return false;
+}
+
+double Rig::throwDistance(const Vec3 &from, const Vec3 &dirIn) const
+{
+    const double length = dirIn.length();
+    if (length < 1e-6)
+        return 5.0;
+    const Vec3 dir = dirIn * (1.0 / length);
+    double best = 50.0;
+    auto wall = [&](double p, double d, double low, double high)
+    {
+        if (qAbs(d) > 1e-6)
+            best = qMin(best, qMax(0.3, ((d > 0.0 ? high : low) - p) / d));
+    };
+    wall(from.x, dir.x, m_roomMin.x, m_roomMax.x);
+    wall(from.y, dir.y, m_roomMin.y, m_roomMax.y);
+    wall(from.z, dir.z, qMin(0.0, m_roomMin.z), m_roomMax.z);
+    // the stage lies above the floor of the room
+    if (dir.z < -1e-6 && from.z > 0.0)
+    {
+        const double t = -from.z / dir.z;
+        const Vec3 hit = from + dir * t;
+        if (qAbs(hit.x) <= m_stageWidth / 2.0 && hit.y <= 0.0 && hit.y >= -m_stageDepth)
+            best = qMin(best, qMax(0.3, t));
+    }
+    return best;
+}
+
+QVector<Vec3> Rig::focusSpots(const RigFixture &rf) const
+{
+    const Vec3 P = rf.emitter.pos;
+    const double side = P.x > 0.0 ? -1.0 : 1.0;
+    const double halfStage = qMax(1.0, m_stageWidth / 2.0), depth = qMax(1.0, m_stageDepth);
+    const double wall = side > 0.0 ? m_roomMax.x : m_roomMin.x;
+    const QList<Vec3> places = QList<Vec3>()
+            << Vec3(P.x + 0.4 * side, P.y - 0.2, 0.0)                               // the floor below it
+            << Vec3(side * 0.85 * halfStage, P.y < -0.5 * depth ? -0.15 * depth : -0.85 * depth, 0.0)   // across the stage
+            << Vec3(wall, P.y + 1.0, 1.4)                                           // the opposite wall
+            << Vec3(0.3 * m_roomMax.x * side, m_roomMax.y, 2.0);                    // the far end of the room
+    QVector<QPair<double, Vec3> > found;
+    for (const Vec3 &place : places)
+    {
+        const double distance = throwDistance(P, place - P);
+        bool fresh = distance > 0.8;
+        for (const QPair<double, Vec3> &other : found)
+            fresh = fresh && qAbs(other.first - distance) > 0.6;
+        if (fresh)
+            found << qMakePair(distance, place);
+    }
+    std::sort(found.begin(), found.end(), [](const QPair<double, Vec3> &a, const QPair<double, Vec3> &b) { return a.first < b.first; });
+    QVector<Vec3> spots;
+    for (const QPair<double, Vec3> &f : found)
+        spots << f.second;
+    return spots;
+}
+
 Vec3 Rig::toWorld(const Vec3 &c) const
 {
-    return Vec3(c.x + m_djWorldX, c.y * m_sign + m_djWorldY, c.z);
+    return Vec3(c.x + m_originX, c.y * m_sign + m_originY, c.z);
 }
 
 Vec3 Rig::toConcept(const Vec3 &w) const
 {
-    return Vec3(w.x - m_djWorldX, (w.y - m_djWorldY) * m_sign, w.z);
+    return Vec3(w.x - m_originX, (w.y - m_originY) * m_sign, w.z);
 }
 
 /*****************************************************************************
@@ -557,6 +628,12 @@ void Rig::classifyChannels(RigFixture &rf)
                         || cap->preset() == QLCCapability::RotationCounterClockwiseFastToSlow)
                     rotation = true;
             }
+            // a wheel that can also scroll through its pictures is still a wheel
+            int pictures = 0;
+            for (QLCCapability *cap : ch->capabilities())
+                pictures += cap->preset() == QLCCapability::GoboMacro ? 1 : 0;
+            if (pictures >= 2)
+                rotation = false;
             if (rotation)
                 rf.goboRotation << i;
             else
@@ -834,12 +911,21 @@ void Rig::applyModelPolicy(RigFixture &rf)
         rf.gobo2Slots.clear();
         rf.gobo1Open = 2;
         rf.gobo2Open = 3;
-        const int g1[] = { 13, 29, 45, 61, 77, 93, 109, 125 };
-        for (int i = 0; i < 8; i++)
-            rf.gobo1Slots << GoboSlot(g1[i], (i % 2) == 0 ? GoboBreakup : GoboGeometric);
-        const int g2[] = { 18, 39, 60, 81, 102, 123 };
-        for (int i = 0; i < 6; i++)
-            rf.gobo2Slots << GoboSlot(g2[i], GoboRotating);
+        // what the pictures really show
+        rf.gobo1Slots << GoboSlot(13, GoboGeometric, GoboSurface | GoboEdgy)                // swirl of dashes
+                      << GoboSlot(29, GoboBreakup, GoboSurface | GoboSoft | GoboFlames)     // flames
+                      << GoboSlot(45, GoboGeometric, GoboSurface | GoboAir | GoboEdgy)      // star with sharp rays
+                      << GoboSlot(61, GoboBreakup, GoboSurface | GoboAir | GoboSoft)        // bubbles
+                      << GoboSlot(77, GoboGeometric, GoboSurface | GoboEdgy)                // twisted pentagons
+                      << GoboSlot(93, GoboBreakup, GoboSurface | GoboSoft)                  // flower
+                      << GoboSlot(109, GoboGeometric, GoboAir | GoboEdgy)                   // fine rays
+                      << GoboSlot(125, GoboGeometric, GoboSurface | GoboAir | GoboEdgy);    // triangle
+        rf.gobo2Slots << GoboSlot(18, GoboRotating, GoboAir | GoboEdgy)                     // three dots: three beams
+                      << GoboSlot(39, GoboRotating, GoboAir | GoboSurface | GoboSoft)       // ring of dots
+                      << GoboSlot(60, GoboRotating, GoboAir | GoboSurface | GoboSoft)       // propeller
+                      << GoboSlot(81, GoboRotating, GoboSurface | GoboSoft | GoboEdgy)      // star
+                      << GoboSlot(102, GoboRotating, GoboSurface | GoboAir | GoboEdgy)      // three arcs of lines
+                      << GoboSlot(123, GoboRotating, GoboAir | GoboSurface | GoboEdgy);     // triangle
         rf.prismOff = 3;
         rf.prismOn = 70;
         rf.moveSpeedDegPerSec = 300;
@@ -903,13 +989,13 @@ void Rig::buildSpatial(Doc *doc, const QList<LayoutInput> &layout, const RoomInp
 
     MonitorProperties *monitor = doc != NULL ? doc->monitorProperties() : NULL;
 
-    // world placement of the DJ (booth front edge)
+    // the picture is built around the middle of the front edge of the stage,
+    // that is where the audience stands. The booth has a place of its own
     if (room.valid)
     {
-        m_djWorldX = room.djX > -1e8 ? room.djX : room.stageWidth / 2.0;
+        m_originX = room.stageWidth / 2.0;
         m_sign = room.audienceSign >= 0 ? 1.0 : -1.0;
-        // the front edge of the stage is where the audience stands
-        m_djWorldY = room.djY > -1e8 ? room.djY : (m_sign > 0 ? room.stageDepth : 0.0);
+        m_originY = m_sign > 0 ? room.stageDepth : 0.0;
         m_stageWidth = room.stageWidth;
         m_stageDepth = room.stageDepth;
         m_eyeLow = room.eyeLow;
@@ -1048,7 +1134,16 @@ void Rig::buildSpatial(Doc *doc, const QList<LayoutInput> &layout, const RoomInp
         m_roomMax = Vec3(mx.x + 1, qMax(mx.y + 4.0, 4.0), qMax(mx.z + 0.5, 3.0));
     }
     m_floorCenter = Vec3(0.0, qMax(1.5, (qMax(m_roomMax.y, 2.0)) * 0.45), 0.0);
-    m_djPoint = Vec3(0.0, -0.5, 1.7);
+    m_booth = Vec3();
+    if (room.valid && room.djX > -1e8 && room.djY > -1e8)
+    {
+        m_booth = toConcept(Vec3(room.djX, room.djY, 0.0));
+        // next to the stage it stands on the floor of the room
+        const bool onStage = qAbs(m_booth.x) <= m_stageWidth / 2.0 + 0.3 && m_booth.y <= 0.3
+                && m_booth.y >= -m_stageDepth - 0.3;
+        m_booth.z = onStage ? 0.0 : qMin(0.0, m_roomMin.z);
+    }
+    m_djPoint = m_booth + Vec3(0.0, -0.85, 1.7);     // a table 0.7 m deep in front of the DJ
 
     // head positions (bars / segments) along the fixture's local x axis
     for (RigFixture &rf : m_fixtures)
@@ -1065,12 +1160,16 @@ void Rig::buildSpatial(Doc *doc, const QList<LayoutInput> &layout, const RoomInp
         {
             // panels: the heads run line by line from the top left
             const QSize cells = mode->physical().layoutSize();
-            if (cells.height() > 1 && cells.width() > 1 && cells.width() * cells.height() == hc)
+            int rows = cells.height();
+            // older definitions of the NerveStrobe name one of its two lines only
+            if (rf.model == ModelNerveStrobe && rows == 1 && cells.width() > 1 && hc == 2 * cells.width())
+                rows = 2;
+            if (rows > 1 && cells.width() > 1 && cells.width() * rows == hc)
             {
                 rf.headColumns = cells.width();
-                rf.headRows = cells.height();
+                rf.headRows = rows;
                 height = mode->physical().height() > 0 ? mode->physical().height() / 1000.0
-                                                       : width * cells.height() / cells.width();
+                                                       : width * rows / cells.width();
             }
         }
         rf.width = width;
@@ -1430,6 +1529,10 @@ void Rig::joinBars()
             field.centerX += m_fixtures.at(i).emitter.pos.x / group.size();
         }
         field.bars = group;
+        field.panel = group.size() == 1 && field.lines > 1 && field.cells <= 16;
+        for (int i : group)
+            for (RigHead &h : m_fixtures[i].heads)
+                h.emitter.panel = field.panel;
         m_fields << field;
     }
 
@@ -1439,6 +1542,12 @@ void Rig::joinBars()
             if (m_fields.at(a).centerX > 0.3 && qAbs(m_fields.at(a).centerX + m_fields.at(b).centerX) < 0.5
                     && m_fields.at(a).cells == m_fields.at(b).cells)
                 m_fields[a].flip = true;
+    // two strobes always show a mirrored picture, also when they do not stand symmetrically
+    for (PixelField &a : m_fields)
+        for (const PixelField &b : m_fields)
+            if (a.panel && b.panel && a.centerX > b.centerX + 0.5 && a.centerX > 0.0 && b.centerX < 0.0
+                    && m_fixtures.at(a.bars.first()).modelName == m_fixtures.at(b.bars.first()).modelName)
+                a.flip = true;
     for (RigFixture &rf : m_fixtures)
         for (RigHead &h : rf.heads)
             if (h.emitter.field >= 0 && m_fields.at(h.emitter.field).flip)
@@ -1454,8 +1563,8 @@ void Rig::numberLamps()
         rf.moverIndex = rf.lampIndex = -1;
         if (rf.isMover)
             heads << i;
-        else if (rf.joined)
-            continue;           // these bars show one picture of their own
+        else if (rf.joined || (rf.heads.isEmpty() == false && rf.heads.first().emitter.panel))
+            continue;           // these bars and panels show pictures of their own
         else if (rf.role != RoleAtmos && rf.role != RoleWarm && rf.role != RoleBlinder && rf.role != RoleFx
                  && rf.role != RoleFocus && (rf.role != RoleStrobe || rf.headRole() == RolePixel))
             lamps << i;
@@ -1535,6 +1644,17 @@ void Rig::rankEmitters()
             list[i]->u = (i + 0.5) / list.size();
         }
     }
+    // two strobes do the same, mirrored: neither of them is "the left one"
+    for (RigFixture &rf : m_fixtures)
+    {
+        for (RigHead &h : rf.heads)
+        {
+            if (h.emitter.panel == false)
+                continue;
+            h.emitter.u = h.emitter.fx;
+            h.emitter.side = 0;
+        }
+    }
     for (RigFixture &rf : m_fixtures)
     {
         if (rf.heads.isEmpty())
@@ -1584,6 +1704,7 @@ void Rig::build(Doc *doc, const QList<RigFixtureConfig> &configs,
         rf.id = fx->id();
         rf.fixture = fx;
         rf.config = cfg.config;
+        rf.focusCurve = cfg.focus;
         rf.name = fx->name();
         if (fx->fixtureDef() != NULL)
         {

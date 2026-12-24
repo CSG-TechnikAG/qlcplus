@@ -23,7 +23,7 @@ QString pathName(int path)
 
 QString zoneName(int zone)
 {
-    static const char *names[] = { "STAGE", "AUDIENCE", "SKY", "ROOM", "SIDES", "SPLIT", "CROWD" };
+    static const char *names[] = { "STAGE", "AUDIENCE", "SKY", "ROOM", "SIDES", "SPLIT", "CROWD", "DJ", "CROWN" };
     return zone >= 0 && zone < ZoneCount ? QString::fromLatin1(names[zone]) : QString();
 }
 

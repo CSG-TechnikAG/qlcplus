@@ -103,7 +103,7 @@ static bool partyGenre(int g)
     return g == GenreParty || g == GenrePop || g == GenreLatinAfro;
 }
 
-static int effectiveGenre(const DirectorSettings &st, const MusicalState &s, int moment,
+int effectiveGenre(const DirectorSettings &st, const MusicalState &s, int moment,
                           double *confidence)
 {
     if (moment == MomentSlowSong || moment == MomentFirstDance)
@@ -161,6 +161,7 @@ void ShowDirector::reset()
     m_schemes.clear();
     m_schemeSection = SecUnknown;
     m_show = m_showBefore = PixelCard();
+    m_panel = PanelState();
     m_showKey = 0;
     m_showSinceBeat = -1e9;
     m_showFade = 0.0;
@@ -231,6 +232,9 @@ void ShowDirector::reset()
     m_safeMode = false;
     m_colorLock = false;
     m_djSpot = false;
+    m_djButton = false;
+    m_focusTest = FocusTest();
+    m_trackSinceBeat = 0.0;
     m_headTest = false;
     m_riserHitBeat = -1e9;
     m_riserPlanCap = 0.0;
@@ -328,6 +332,19 @@ bool ShowDirector::applyControl(const QString &actionIn, const QJsonValue &value
     if (action == "safe_mode") { m_safeMode = jsonBool(value); return true; }
     if (action == "color_lock") { m_colorLock = jsonBool(value); return true; }
     if (action == "dj_spot") { m_djSpot = jsonBool(value); return true; }
+    if (action == "dj_moment") { m_djButton = jsonBool(value); return true; }
+    if (action == "focus_test")
+    {
+        // {"fixture":38,"wheel":1,"spot":0,"value":120}; anything else ends it
+        const QJsonObject o = value.toObject();
+        m_focusTest = FocusTest();
+        m_focusTest.on = o.contains("fixture");
+        m_focusTest.fixture = quint32(o.value("fixture").toDouble());
+        m_focusTest.wheel = qBound(1, o.value("wheel").toInt(1), 2);
+        m_focusTest.spot = qMax(0, o.value("spot").toInt());
+        m_focusTest.value = qBound(0, o.value("value").toInt(127), 255);
+        return true;
+    }
     if (action == "head_test") { m_headTest = jsonBool(value); return true; }
     if (action == "head_speed") { m_settings.headSpeed = qBound(10.0, value.toDouble(80), 300.0); return true; }
     if (action == "controls_auto")
@@ -495,8 +512,12 @@ void ShowDirector::onTrackChange(const MusicalState &s)
                 m_recentVariants.removeLast();
         }
     }
+    // the analysis of a running song may arrive later: that is no new song
+    if (m_trackId.isEmpty() == false || s.trackChanged || m_trackTier < 0)
+        m_trackSinceBeat = s.beat;
     m_trackId = s.trackId;
     m_trackTier = s.tier;
+    m_panel.memory.clear();
     // deterministic per track at T2+ (unless variety mode), else seeded by time
     m_seed = hashString(s.trackId.isEmpty() ? QStringLiteral("live") : s.trackId);
     if (s.tier < T2 || m_settings.variety)
@@ -3344,8 +3365,6 @@ void ShowDirector::handleAtmosphere(const MusicalState &s, const Rig &rig)
             if (p.move.steps[i] == PosSky) p.move.steps[i] = PosCeiling;
             if (p.move.steps[i] == PosCrowdCenter) p.move.steps[i] = PosFloor;
         }
-        if (p.move.gobo == GoboOpen && p.look != LookDrop)
-            p.move.gobo = GoboGeometric;
     }
 }
 
@@ -3358,6 +3377,7 @@ const ShowPlan &ShowDirector::update(const MusicalState &s, const Rig &rig)
     ShowPlan &p = m_plan;
     p.accents.clear();
     p.notes.clear();
+    p.djMoment = DjNone;
     p.lookChanged = false;
     p.paletteChanged = false;
     if (m_engineStartMs < 0)
@@ -3468,8 +3488,8 @@ const ShowPlan &ShowDirector::update(const MusicalState &s, const Rig &rig)
     {
         buildCard(look, s, rig);
         p.lampAnim = p.headAnim = p.pixelAnim = AnimCard();
-        p.pixelShow = p.pixelFrom = PixelCard();
-        p.pixelBlend = 1.0;
+        p.pixelShow = p.pixelFrom = p.panelShow = p.panelFrom = PixelCard();
+        p.pixelBlend = p.panelBlend = 1.0;
         p.hook = HookCard();
         applyGenreVenue(s);
         bool contrast = false;
@@ -3492,10 +3512,17 @@ const ShowPlan &ShowDirector::update(const MusicalState &s, const Rig &rig)
             applyAnimations(s, rig);
             applyHook(s, rig);
             applyPixelShow(s, rig);
+            applyPanelShow(s, rig);
         }
         if (contrast)
             applyContrast(s);   // last: the energy is the ceiling of everything before
         applyRests(s, rig);
+        if (look != LookStopped && look != LookPaused && m_djButton == false)
+        {
+            double progress = 0.0;
+            const int moment = chooseDjMoment(s, rig, &progress);
+            applyDjMoment(moment, progress, s, rig);
+        }
         applyBulbs(s, rig);
         if (p.lookChanged && p.blendBeats > 0.0 && isPeakSection(s.section) && s.sectionChanged)
             p.blendBeats = 0.0; // peak entries snap
@@ -3524,14 +3551,20 @@ const ShowPlan &ShowDirector::update(const MusicalState &s, const Rig &rig)
         p.move.prism = true;
     }
 
+    if (m_djButton && look != LookStopped && look != LookPaused && rig.layoutLevel() >= LayoutL2)
+        applyDjMoment(DjButton, 1.0, s, rig);
+
     if (look != LookStopped && look != LookPaused)
         handleEvents(s, rig);
     handleOverrides(s, rig);
     routeAccents(rig);
     handleAtmosphere(s, rig);
+    if (m_houseLights == false)
+        applyGobos(s, rig);
 
     p.headSpeed = m_settings.headSpeed;
     p.headTest = m_headTest;
+    p.focusTest = m_focusTest;
 
     p.lookLabel = lookName(p.look);
     if (p.look == LookDrop && p.variant >= 0 && s.beat < m_hitMoveUntilBeat)
@@ -3568,6 +3601,7 @@ QJsonObject ShowDirector::showStateJson(const MusicalState &s) const
     o.insert("moment", momentName(m_moment));
     o.insert("blackout", m_blackout);
     o.insert("safeMode", m_safeMode);
+    o.insert("djMoment", djMomentName(m_plan.djMoment));
     QJsonObject controls;
     for (int c = 0; c < CtlCount; c++)
     {

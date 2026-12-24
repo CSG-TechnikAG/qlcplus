@@ -20,7 +20,8 @@ QString pixelShowName(int show)
                                    "COMET", "CROSSING", "SCANNER", "BLOCKS", "THEATRE", "RIPPLE", "METER", "STEMS", "STACK",
                                    "PISTON", "STEPS", "BURST", "METEORS", "WARP", "GLITCH", "DISSOLVE", "FIRE", "RAINBOW",
                                    "NOTES", "CANDLES", "DUET", "TIDE",
-                                   "RISE", "SWARM" };
+                                   "RISE", "SWARM", "P_FADE", "P_SINE", "P_ORBIT", "P_SEESAW", "P_CHECKER", "P_TURN", "P_ZIGZAG",
+                                   "P_DIAGONAL", "P_RAIN", "P_HEART", "P_DRUMS", "P_COLUMNS", "P_PINCH" };
     return show >= 0 && show < ShowCount ? QString::fromLatin1(names[show]) : QString();
 }
 
@@ -34,6 +35,9 @@ double pixelShowMinSec(int show)
     case ShowComet: case ShowCrossing: case ShowPiston: case ShowWarp: case ShowMeteors: return 0.45;
     case ShowWipe: case ShowCurtain: case ShowDissolve: return 0.7;
     case ShowSteps: case ShowStack: return 1.4;
+    case PanelSeesaw: case PanelChecker: case PanelTurn: return 0.22;
+    case PanelOrbit: case PanelZigzag: case PanelDiagonal: case PanelRain: return 0.6;
+    case PanelPinch: return 0.9;
     default: return 0.35;
     }
 }
@@ -85,6 +89,15 @@ void add(PixelLight &light, double level, double colour, double white)
     light.level = level;
     light.colour = colour;
     light.white = white;
+}
+
+/** Place on the way around the edge, clockwise from the top left: 0..1. */
+double around(double x, double y, int cells, int lines)
+{
+    const int column = qBound(0, int(x * cells), cells - 1);
+    if (lines == 2)
+        return (y > 0.5 ? column : 2 * cells - 1 - column) / (2.0 * cells);
+    return frac(0.5 + std::atan2(0.5 - y, 0.5 - x) / (2.0 * M_PI));
 }
 
 } // namespace
@@ -547,6 +560,134 @@ PixelLight pixelShow(const PixelCard &card, const PixelPlace &place, const Pixel
         out.level = h < share ? 0.15 + 0.85 * glow : 0.15;
         out.colour = h < share * card.progress ? 1.0 : 0.0;
         out.white = h < 0.10 + 0.25 * card.progress ? glow : 0.0;
+        break;
+    }
+    case PanelFade:
+    {
+        const double wave = 0.5 + 0.5 * std::sin(2.0 * M_PI * (run + 0.5 * place.y + 0.12 * x));
+        out.level = 0.18 + 0.82 * smooth01(wave);
+        out.colour = 2.0 * place.y * (0.5 + 0.5 * std::sin(2.0 * M_PI * 0.37 * run));
+        break;
+    }
+    case PanelSine:
+    {
+        const double crest = 0.5 + 0.5 * std::sin(2.0 * M_PI * (x - run));
+        out.level = 0.10 + 0.90 * smooth01(1.15 - 1.3 * qAbs(place.y - crest));
+        out.colour = crest;
+        break;
+    }
+    case PanelOrbit:
+    {
+        const double at = around(x, place.y, cells, place.lines);
+        const int count = card.density > 0.5 ? 2 : 1;
+        const double length = count == 2 ? 0.34 : 0.55;
+        out.level = 0.06;
+        for (int k = 0; k < count; k++)
+        {
+            const double behind = frac(run + double(k) / count - at);
+            add(out, 0.06 + 0.94 * comet(behind, length, 0.04), k, 0.7 * bump(behind, 0.07));
+        }
+        break;
+    }
+    case PanelSeesaw:
+    {
+        const bool on = ((cycle + row) & 1) == 0;
+        out.level = on ? 1.0 - 0.35 * ph : 0.10;
+        out.colour = row & 1;
+        out.white = on ? 0.5 * std::exp(-8.0 * ph) : 0.0;
+        break;
+    }
+    case PanelChecker:
+    {
+        // two columns wide on long panels, or nobody sees a pattern
+        const int size = cells >= 10 ? 2 : 1;
+        const bool on = ((cell / size + row + cycle) & 1) == 0;
+        out.level = on ? 1.0 - 0.30 * ph : 0.08;
+        out.colour = on ? cycle & 1 : 1;
+        out.white = on ? 0.4 * std::exp(-9.0 * ph) : 0.0;
+        break;
+    }
+    case PanelTurn:
+    {
+        const int quarter = place.y > 0.5 ? (x < 0.5 ? 0 : 1) : (x < 0.5 ? 3 : 2);
+        const int behind = ((cycle - quarter) % 4 + 4) % 4;
+        out.level = behind == 0 ? 1.0 : (behind == 1 ? 0.10 + 0.45 * (1.0 - ph) : 0.08);
+        out.colour = quarter & 1;
+        out.white = behind == 0 ? 0.6 * std::exp(-7.0 * ph) : 0.0;
+        break;
+    }
+    case PanelZigzag:
+    {
+        const double length = 0.55;
+        const double behind = ph * (1.0 + length) - x;
+        const bool own = ((cell + cycle) & 1) == (row & 1);
+        out.level = 0.06;
+        if (own)
+            add(out, 0.06 + 0.94 * comet(behind, length, px), 1.3 * clamp01(behind / length), 0.7 * bump(behind, px));
+        break;
+    }
+    case PanelDiagonal:
+    {
+        const double stripe = frac(1.5 * x + 0.35 * place.y - run);
+        const double lit = clamp01(0.5 + (0.25 - qAbs(stripe - 0.5)) / 0.12);
+        out.level = lerp(card.black > 0.15 ? 0.05 : 0.30, 1.0, lit);
+        out.colour = lit > 0.5 ? 0.0 : 1.0;
+        break;
+    }
+    case PanelRain:
+    {
+        const double own = run * (0.75 + 0.5 * noise(seed, cell, 1)) + noise(seed, cell, 2);
+        const int drop = int(std::floor(own));
+        out.level = 0.06;
+        if (noise(seed + 11, cell, drop) < 0.35 + 0.55 * card.density)
+        {
+            const double high = 1.25 - 1.6 * (own - drop);
+            add(out, bump(place.y - high, 0.32), noise(seed + 12, cell, drop) < 0.5 ? 0.0 : 1.0,
+                place.y > 0.5 ? 0.0 : 0.5 * bump(place.y - high, 0.18));
+        }
+        break;
+    }
+    case PanelHeart:
+    {
+        const double since = qMax(0.0, music.kick) - 0.30 * middle;
+        out.level = 0.08 + 0.92 * (since >= 0.0 ? std::exp(-2.4 * since) : 0.0);
+        out.colour = middle > 0.45 ? 1.0 : 0.0;
+        out.white = since >= 0.0 ? 0.7 * std::exp(-8.0 * since) * (1.0 - middle) : 0.0;
+        break;
+    }
+    case PanelDrums:
+    {
+        // kick in the lower middle, hats above it, the snare at both ends
+        const bool outer = middle > 0.6;
+        const double since = qMax(0.0, outer ? music.snare : (place.y > 0.5 ? music.hat : music.kick));
+        out.level = 0.08 + 0.92 * std::exp(-(outer ? 2.2 : (place.y > 0.5 ? 4.5 : 2.2)) * since);
+        out.colour = outer ? 1.0 : (place.y > 0.5 ? 2.0 : 0.0);
+        out.white = outer ? 0.5 * std::exp(-6.0 * since) : 0.0;
+        break;
+    }
+    case PanelColumns:
+    {
+        const double snare = std::exp(-2.5 * qMax(0.0, music.snare)), hat = std::exp(-5.0 * qMax(0.0, music.hat));
+        const double bands[] = { kick, music.bass, 0.5 * (music.bass + qMax(0.0, music.melody)), qMax(0.0, music.melody), snare, hat };
+        const double at = 6.0 * x - 0.5;
+        const int k = qBound(0, int(std::floor(at)), 4);
+        const double height = clamp01(1.1 * lerp(bands[k], bands[k + 1], clamp01(at - k)));
+        out.level = 0.06 + 0.94 * clamp01((height - (place.y - 0.5 / place.lines)) * place.lines);
+        out.colour = 1.5 * place.y;
+        break;
+    }
+    case PanelPinch:
+    {
+        const double closing = smooth01(ph / 0.7);
+        const double edge = 1.0 - closing;
+        out.level = 0.07 + 0.85 * inside(middle - edge, pxm) * (ph < 0.7 ? 1.0 : 0.0);
+        out.colour = 0.0;
+        if (ph >= 0.7)
+        {
+            const double t = (ph - 0.7) / 0.3;
+            const double burst = inside(1.2 * easeOut(t) - middle, pxm) * std::exp(-1.6 * t);
+            add(out, burst, 1.0, 0.8 * std::exp(-5.0 * t));
+        }
         break;
     }
     default:

@@ -48,6 +48,16 @@ private slots:
     void propertiesLayout();
     void lockedChannels();
     void lockedChannelsInDialog();
+    void sameAndSimilarSongs();
+    void doubleSongs();
+    void doubleSongsOnLoad();
+    void playNext();
+    void showList();
+    void showListDrag();
+    void djBooth();
+    void focusAssistant();
+    void strobeSegmentsIn3D();
+    void realProject();
 
 private:
     Fixture *addFixture(const QString &model, int type, int channels);

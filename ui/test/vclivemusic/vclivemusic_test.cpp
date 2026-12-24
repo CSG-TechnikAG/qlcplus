@@ -12,6 +12,10 @@
 #include <QPushButton>
 #include <QSignalSpy>
 #include <QTreeWidget>
+#include <QLineEdit>
+#include <QMenu>
+#include <QMimeData>
+#include <QDropEvent>
 #include <QRegularExpression>
 #include <QToolButton>
 #include <QSlider>
@@ -57,10 +61,17 @@
 #include "preview3d/fixturescene.h"
 #include "musicplaylistplayer.h"
 #include "musicplaylistdialog.h"
+#include "musicplaylistview.h"
+#include "musicshowlist.h"
+#include "musicfocusdialog.h"
+#include "preview3d/preview3d.h"
+#include "preview3d/preview3dview.h"
+#include "mastertimer.h"
 #include "musicdataserver.h"
 #include "mmzip.h"
 #undef private
 #undef protected
+#include "../../../engine/test/common/resource_paths.h"
 
 void VCLiveMusic_Test::initTestCase()
 {
@@ -1596,6 +1607,612 @@ void VCLiveMusic_Test::strobeMigration()
     QXmlStreamWriter writer(&data);
     QVERIFY(preset.saveXML(&writer));
     QVERIFY(data.contains("Strobe=\"False\""));
+}
+
+/** A song that needs no file. */
+static MusicMode::SongPackage makeSong(const QString &title, const QString &artist, const QString &id,
+                                       const QString &version = "4.14", double seconds = 200.0)
+{
+    MusicMode::SongPackage p;
+    p.valid = true;
+    p.path = QString("/songs/%1/%2 - %3.smpkg").arg(version, artist, title);
+    p.title = title;
+    p.artist = artist;
+    p.mixFile = "mix.flac";
+    p.durationSec = seconds;
+    p.hasLightshow = true;
+    p.analyzerVersion = version;
+    p.track.id = id;
+    p.track.title = title;
+    p.track.artist = artist;
+    p.ids << id;
+    return p;
+}
+
+static QStringList titles()
+{
+    QStringList out;
+    const MusicPlaylistPlayer *player = MusicPlaylistPlayer::instance();
+    for (int i = 0; i < player->count(); i++)
+        out << player->item(i).title;
+    return out;
+}
+
+static void fillPlaylist(const QStringList &names)
+{
+    MusicPlaylistPlayer *player = MusicPlaylistPlayer::instance();
+    player->clear();
+    for (const QString &name : names)
+        player->insertPackage(makeSong(name, "Artist " + name, "id-" + name));
+    player->m_similar.clear();
+    emit player->itemsChanged();
+}
+
+void VCLiveMusic_Test::sameAndSimilarSongs()
+{
+    using MusicMode::SongPackage;
+    QCOMPARE(SongPackage::baseTitle("Cola (Club Mix)"), QString("cola"));
+    QCOMPARE(SongPackage::baseTitle("Smoke On The Water (Remastered 2012)"), QString("smoke on the water"));
+    QCOMPARE(SongPackage::baseTitle("Hello - Radio Edit"), QString("hello"));
+    QCOMPARE(SongPackage::baseTitle("Sweet Dreams (Are Made of This) (2005 Remaster)"), QString("sweet dreams are made of this"));
+    QCOMPARE(SongPackage::baseTitle("Titanium feat. Sia"), QString("titanium"));
+    QCOMPARE(SongPackage::baseTitle("Take on Me"), QString("take on me"));
+    QCOMPARE(SongPackage::baseTitle("Dancing - With Somebody"), QString("dancing with somebody"));
+
+    const SongPackage cola = makeSong("Cola", "CamelPhat, Elderbrook", "a");
+    QCOMPARE(SongPackage::compare(cola, makeSong("Other name", "Nobody", "a")), SongPackage::Same);         // same audio
+    QCOMPARE(SongPackage::compare(cola, makeSong("COLA", "Elderbrook, CamelPhat", "b", "4.12", 201.0)), SongPackage::Same);
+    QCOMPARE(SongPackage::compare(cola, makeSong("Cola", "CamelPhat, Elderbrook", "b", "4.14", 260.0)), SongPackage::Similar);
+    QCOMPARE(SongPackage::compare(cola, makeSong("Cola (Club Mix)", "CamelPhat", "c")), SongPackage::Similar);
+    QCOMPARE(SongPackage::compare(cola, makeSong("Cola (Somebody Remix)", "Somebody, CamelPhat", "c")), SongPackage::Similar);
+    QCOMPARE(SongPackage::compare(cola, makeSong("Cola", "Lana Del Rey", "d")), SongPackage::Different);     // another song
+    QCOMPARE(SongPackage::compare(cola, makeSong("Breathe", "CamelPhat", "e")), SongPackage::Different);
+
+    // 4.14 is newer than 4.9, and a file without music never wins
+    QVERIFY(SongPackage::compareAnalysis(makeSong("A", "B", "x", "4.14"), makeSong("A", "B", "x", "4.9")) > 0);
+    QCOMPARE(SongPackage::compareAnalysis(makeSong("A", "B", "x", "4.14"), makeSong("A", "B", "x", "4.14")), 0);
+    SongPackage silent = makeSong("A", "B", "x", "5.0");
+    silent.mixFile.clear();
+    QVERIFY(SongPackage::compareAnalysis(silent, makeSong("A", "B", "x", "4.1")) < 0);
+}
+
+void VCLiveMusic_Test::doubleSongs()
+{
+    MusicPlaylistPlayer *player = MusicPlaylistPlayer::instance();
+    fillPlaylist(QStringList() << "One" << "Two" << "Three");
+    player->m_report = MusicPlaylistPlayer::AddReport();
+
+    // a higher analysis takes the place, a lower or equal one stays out
+    player->insertPackage(makeSong("Two", "Artist Two", "id-Two", "4.15"));
+    QCOMPARE(titles(), QStringList() << "One" << "Two" << "Three");
+    QCOMPARE(player->item(1).analyzerVersion, QString("4.15"));
+    player->insertPackage(makeSong("Two", "Artist Two", "id-Two", "4.9"));
+    player->insertPackage(makeSong("Two", "Artist Two", "id-Two", "4.15"));
+    QCOMPARE(player->count(), 3);
+    QCOMPARE(player->item(1).analyzerVersion, QString("4.15"));
+    QCOMPARE(player->lastReport().replaced, 1);
+    QCOMPARE(player->lastReport().skipped, 2);
+    QCOMPARE(player->lastReport().added, 0);
+
+    // a remix joins, and both songs know each other
+    player->insertPackage(makeSong("Two (Night Remix)", "Artist Two, DJ Night", "id-remix"));
+    player->m_similar.clear();
+    QCOMPARE(player->count(), 4);
+    QCOMPARE(player->lastReport().similar, QStringList() << "Two (Night Remix)");
+    QVERIFY(player->lastReport().text().contains("Two (Night Remix)"));
+    QCOMPARE(player->similarTo(1), QList<int>() << 3);
+    QCOMPARE(player->similarTo(3), QList<int>() << 1);
+    QVERIFY(player->similarTo(0).isEmpty());
+
+    // the song that plays keeps its show until it has ended
+    player->m_decks[0].index = 0;
+    player->insertPackage(makeSong("One", "Artist One", "id-One", "4.20"));
+    QCOMPARE(player->item(0).analyzerVersion, QString("4.14"));
+    QVERIFY(player->upgradeWaiting(0));
+    QVERIFY(player->paths().first().contains("4.20"));      // but the new one is saved
+    player->applyUpgrades();
+    QVERIFY(player->upgradeWaiting(0));
+    player->m_decks[0].index = 1;
+    player->applyUpgrades();
+    QCOMPARE(player->item(0).analyzerVersion, QString("4.20"));
+    QVERIFY(player->upgradeWaiting(0) == false);
+    QCOMPARE(player->count(), 4);
+    player->m_decks[0].index = -1;
+    player->clear();
+}
+
+void VCLiveMusic_Test::doubleSongsOnLoad()
+{
+    // the same file twice, as older versions saved it
+    MusicPlaylistPlayer *player = MusicPlaylistPlayer::instance();
+    QSignalSpy spy(player, SIGNAL(itemsChanged()));
+    player->setPaths(QStringList() << "/gone/a.smpkg" << "/gone/b.smpkg" << "/gone/a.smpkg" << "/gone/b.smpkg");
+    QCOMPARE(player->paths(), QStringList() << "/gone/a.smpkg" << "/gone/b.smpkg");
+    QCOMPARE(player->lastReport().cleaned, 2);
+    QVERIFY(spy.count() >= 1);
+
+    QByteArray data;
+    QXmlStreamWriter writer(&data);
+    QVERIFY(player->saveXML(&writer));
+    QCOMPARE(data.count("<Song"), 2);
+    player->clear();
+}
+
+void VCLiveMusic_Test::playNext()
+{
+    MusicPlaylistPlayer *player = MusicPlaylistPlayer::instance();
+    fillPlaylist(QStringList() << "A" << "B" << "C" << "D" << "E");
+    player->m_decks[0].index = 1;       // B plays
+    player->m_cur = 0;
+    player->playNext(4);
+    QCOMPARE(titles(), QStringList() << "A" << "B" << "E" << "C" << "D");
+    player->playNext(0);                // from above: B moves up and keeps playing
+    QCOMPARE(titles(), QStringList() << "B" << "A" << "E" << "C" << "D");
+    QCOMPARE(player->currentIndex(), 0);
+    player->playNext(0);                // the running song itself: nothing happens
+    QCOMPARE(titles().first(), QString("B"));
+
+    // while A fades in already, the wish comes after A
+    player->m_decks[1].index = 1;
+    player->m_fading = true;
+    player->playNext(4);
+    QCOMPARE(titles(), QStringList() << "B" << "A" << "D" << "E" << "C");
+    QCOMPARE(player->m_decks[0].index, 0);
+    QCOMPARE(player->m_decks[1].index, 1);
+    player->playNext(1);
+    QCOMPARE(titles().at(1), QString("A"));
+    player->m_fading = false;
+    player->m_decks[0].index = player->m_decks[1].index = -1;
+    player->clear();
+}
+
+void VCLiveMusic_Test::showList()
+{
+    MusicPlaylistPlayer *player = MusicPlaylistPlayer::instance();
+    fillPlaylist(QStringList() << "One" << "Two" << "Beyonc\u00e9" << "Four");
+    player->insertPackage(makeSong("Two (Extended Mix)", "Artist Two", "id-long"));
+    player->m_similar.clear();
+    emit player->itemsChanged();
+
+    // the button is there for the running show only
+    QWidget parent;
+    VCLiveMusic live(&parent, m_doc);
+    QToolButton *button = live.findChild<QToolButton *>("showListButton");
+    QVERIFY(button != NULL);
+    QVERIFY(button->isVisibleTo(&live) == false);
+    m_doc->setMode(Doc::Operate);
+    live.slotModeChanged(Doc::Operate);
+    QVERIFY(button->isVisibleTo(&live));
+    QVERIFY(button->isEnabledTo(&live));
+    button->click();
+    QVERIFY(MusicShowList::isOpen());
+    MusicShowList *window = MusicShowList::s_window;
+    MusicPlaylistView *view = window->findChild<MusicPlaylistView *>();
+    QLineEdit *search = window->findChild<QLineEdit *>("playlistSearch");
+    QVERIFY(view != NULL && search != NULL);
+    QCOMPARE(view->topLevelItemCount(), 5);
+
+    // search: parts of words, accents do not matter
+    search->setText("beyon");
+    QCOMPARE(view->visibleSongs(), 1);
+    QVERIFY(view->topLevelItem(2)->isHidden() == false);
+    search->setText("art two");
+    QCOMPARE(view->visibleSongs(), 2);
+    search->setText("nothing like this");
+    QCOMPARE(view->visibleSongs(), 0);
+    search->setText("two");
+
+    // similar songs are marked
+    QVERIFY(view->topLevelItem(1)->icon(MusicPlaylistView::ColTitle).isNull() == false);
+    QVERIFY(view->topLevelItem(1)->toolTip(MusicPlaylistView::ColTitle).contains("Two (Extended Mix)"));
+    QVERIFY(view->topLevelItem(0)->icon(MusicPlaylistView::ColTitle).isNull());
+
+    // the menu works while the list is filtered
+    player->m_decks[0].index = 0;
+    QScopedPointer<QMenu> menu(view->createMenu(4));
+    QAction *next = menu->findChild<QAction *>("playNext");
+    QVERIFY(next != NULL && next->isEnabled());
+    next->trigger();
+    QCOMPARE(titles(), QStringList() << "One" << "Two (Extended Mix)" << "Two" << "Beyonc\u00e9" << "Four");
+    QCOMPARE(view->visibleSongs(), 2);
+    menu.reset(view->createMenu(3));
+    menu->findChild<QAction *>("moveTop")->trigger();
+    QCOMPARE(titles().first(), QString("Beyonc\u00e9"));
+    QCOMPARE(player->currentIndex(), 1);
+
+    // the running song cannot be removed by accident
+    menu.reset(view->createMenu(1));
+    QVERIFY(menu->findChild<QAction *>("remove")->isEnabled() == false);
+    QVERIFY(menu->findChild<QAction *>("playNext")->isEnabled() == false);
+    view->removeSong(1);
+    QCOMPARE(player->count(), 5);
+    menu.reset(view->createMenu(4));
+    menu->findChild<QAction *>("remove")->trigger();
+    QCOMPARE(player->count(), 4);
+
+    button->click();
+    QVERIFY(MusicShowList::isOpen() == false);
+    player->m_decks[0].index = -1;
+    player->clear();
+    m_doc->setMode(Doc::Design);
+}
+
+void VCLiveMusic_Test::showListDrag()
+{
+    fillPlaylist(QStringList() << "A" << "B1" << "C" << "B2" << "D" << "B3");
+    MusicPlaylistView view(true);
+    view.resize(400, 300);
+    view.show();
+    view.moveSong(0, 3);
+    QCOMPARE(titles(), QStringList() << "B1" << "C" << "A" << "B2" << "D" << "B3");
+    QCOMPARE(view.selectedSong(), 2);
+    view.moveSong(5, 0);
+    QCOMPARE(titles(), QStringList() << "B3" << "B1" << "C" << "A" << "B2" << "D");
+    view.moveSong(0, 6);
+    view.moveSong(2, 2);                // dropped where it was
+    view.moveSong(2, 3);
+    QCOMPARE(titles(), QStringList() << "B1" << "C" << "A" << "B2" << "D" << "B3");
+
+    // a real drop below the last line, while only the B songs are shown
+    view.setFilter("b");
+    QCOMPARE(view.visibleSongs(), 3);
+    view.selectSong(0);
+    const QRect last = view.visualItemRect(view.topLevelItem(5));
+    QScopedPointer<QMimeData> mime(view.model()->mimeData(QModelIndexList() << view.model()->index(0, 0)));
+    QDropEvent drop(QPointF(last.center().x(), last.bottom() + 20), Qt::MoveAction, mime.data(), Qt::LeftButton, Qt::NoModifier);
+    QVERIFY(view.model()->rowCount() == 6);
+    view.dropEvent(&drop);              // not from this list: refused
+    QCoreApplication::processEvents();
+    QCOMPARE(titles().first(), QString("B1"));
+    view.moveSong(view.selectedSong(), 6);
+    QCOMPARE(titles(), QStringList() << "C" << "A" << "B2" << "D" << "B3" << "B1");
+    QCOMPARE(view.visibleSongs(), 3);
+    MusicPlaylistPlayer::instance()->clear();
+}
+
+void VCLiveMusic_Test::djBooth()
+{
+    StageGeometry geometry(NULL, m_doc);
+    geometry.setStageSize(4.0, 4.0);
+    Preview3D preview(NULL, m_doc);
+    preview.resize(900, 600);
+    Preview3DView *view = preview.m_view;
+    QVERIFY(view->hasBooth() == false);
+
+    QWidget parent;
+    QScopedPointer<VCLiveMusic> live(new VCLiveMusic(&parent, m_doc));
+    live->addPreset(makePreset(1, "Club"));
+    live->addPreset(makePreset(2, "Wedding"));
+    live->setCurrentPresetIndex(0);
+    live->slotTick();
+    QVERIFY(view->hasBooth());
+    QCOMPARE(view->booth(), QPointF(2.0, 4.0));         // middle of the front edge, audience at +y
+
+    // every preset has its own place, and the view follows the preset
+    live->currentPreset()->m_concept.audienceSign = -1.0;
+    live->applyConceptPreset();
+    live->slotTick();
+    QCOMPARE(view->booth(), QPointF(2.0, 0.0));
+
+    // drag it with the mouse
+    preview.show();
+    view->fitToRoom();
+    view->grab();
+    QPointF from, to;
+    QVERIFY(view->worldToScreen(QVector3D(2.0f, 0.35f, 0.98f), from));
+    QTest::mousePress(view, Qt::LeftButton, Qt::NoModifier, from.toPoint());
+    QCOMPARE(int(view->m_dragMode), int(Preview3DView::DragBooth));
+    for (int i = 1; i <= 10; i++)
+        QTest::mouseMove(view, from.toPoint() + QPoint(6 * i, -4 * i));
+    QTest::mouseRelease(view, Qt::LeftButton, Qt::NoModifier, from.toPoint() + QPoint(60, -40));
+    const LiveMusicConceptSettings &club = live->presets().at(0)->m_concept;
+    QVERIFY(club.customDj);
+    QCOMPARE(QPointF(club.djX, club.djY), view->booth());
+    QVERIFY((view->booth() - QPointF(2.0, 0.0)).manhattanLength() > 0.2);
+    live->slotTick();
+    const MusicMode::Vec3 booth = live->conceptEngine()->rig().toWorld(live->conceptEngine()->rig().boothPoint());
+    QVERIFY(qAbs(booth.x - club.djX) < 0.001 && qAbs(booth.y - club.djY) < 0.001);
+
+    live->setCurrentPresetIndex(1);
+    live->slotTick();
+    QCOMPARE(view->booth(), QPointF(2.0, 4.0));
+    QVERIFY(live->presets().at(1)->m_concept.customDj == false);
+
+    // in front of the stage it stands on the floor of the room
+    QCOMPARE(view->boothGround(QPointF(2.0, 2.0)), 0.0);
+    QCOMPARE(view->boothGround(QPointF(2.0, -1.0)), view->m_zFloor);
+    QVERIFY(view->sceneFrame().props.size() > 10);
+    preview.m_boothAction->setChecked(false);
+    QVERIFY(view->sceneFrame().props.isEmpty());
+    preview.m_boothAction->setChecked(true);
+    QVERIFY(view->hasBooth());
+    live.reset();
+    QVERIFY(view->hasBooth() == false);
+}
+
+void VCLiveMusic_Test::focusAssistant()
+{
+    const QString file = QString(INTERNAL_FIXTUREDIR) + "Varytec/Varytec-Hero-Spot-90.qxf";
+    QVERIFY2(m_doc->fixtureDefCache()->loadQXF(file), qPrintable(file));
+    QLCFixtureDef *def = m_doc->fixtureDefCache()->fixtureDef("Varytec", "Hero Spot 90");
+    QVERIFY(def != NULL && def->mode("16 Channel") != NULL);
+    QList<quint32> ids;
+    for (int i = 0; i < 2; i++)
+    {
+        Fixture *f = new Fixture(m_doc);
+        f->setName(QString("Spot %1").arg(i + 1));
+        f->setFixtureDefinition(def, def->mode("16 Channel"));
+        f->setAddress(quint32(i * 16));
+        QVERIFY(m_doc->addFixture(f));
+        ids << f->id();
+    }
+    StageGeometry geometry(NULL, m_doc);
+    geometry.setStageSize(4.0, 4.0);
+    QWidget parent;
+    VCLiveMusic live(&parent, m_doc);
+    m_doc->setMode(Doc::Operate);
+    live.slotModeChanged(Doc::Operate);
+    live.slotTick();
+    live.m_concept->control("head_speed", 300);
+    QToolButton *button = live.findChild<QToolButton *>("focusButton");
+    QVERIFY(button != NULL && button->isVisibleTo(live.m_headBar));
+    QVERIFY(button->toolTip().contains("not measured"));
+
+    button->click();
+    MusicFocusDialog *dialog = live.m_focusDialog;
+    QVERIFY(dialog != NULL);
+    QVERIFY2(dialog->steps() >= 6, qPrintable(QString::number(dialog->steps())));   // two wheels, three places or more
+    QPushButton *sharp = dialog->findChild<QPushButton *>("focusSharpButton");
+    QSlider *slider = dialog->findChild<QSlider *>("focusSlider");
+    QCOMPARE(dialog->findChild<QComboBox *>("focusLampCombo")->count(), 2);
+    int value = 200;
+    while (dialog->step() < dialog->steps())
+    {
+        const int before = dialog->step();
+        slider->setValue(value);
+        live.slotTick();
+        dialog->slotRefresh();
+        QVERIFY(sharp->isEnabled() == false);       // the head is on its way
+        for (int i = 0; i < 200 && sharp->isEnabled() == false; i++)
+        {
+            QTest::qWait(15);
+            live.slotTick();
+            dialog->slotRefresh();
+        }
+        QVERIFY(sharp->isEnabled());
+        // output although the show itself is off, with exactly this focus value
+        QCOMPARE(live.liveEnabled(), false);
+        QVERIFY(live.m_outputActive);
+        QCOMPARE(int(live.conceptEngine()->plan().focusTest.value), value);
+        sharp->click();
+        QCOMPARE(dialog->step(), before + 1);
+        value -= 10;
+    }
+    dialog->accept();
+    live.slotTick();
+    QVERIFY(live.conceptEngine()->director().focusTest().on == false);
+    const MusicMode::FocusCurve curve = live.focusCurve("Varytec Hero Spot 90");
+    QString measured;
+    for (const MusicMode::FocusPoint &p : curve)
+        measured += QString(" %1:%2m=%3").arg(p.wheel).arg(p.distance, 0, 'f', 2).arg(p.value);
+    QVERIFY2(curve.size() >= 6, qPrintable(measured));
+    live.slotTick();
+    // both lamps use what was measured with one of them
+    for (const MusicMode::RigFixture &rf : live.conceptEngine()->rig().fixtures())
+        QCOMPARE(rf.focusCurve.size(), curve.size());
+    QVERIFY(button->toolTip().contains("stay sharp"));
+
+    // project file
+    QByteArray data;
+    QXmlStreamWriter writer(&data);
+    QVERIFY(live.saveXML(&writer));
+    VCLiveMusic loaded(&parent, m_doc);
+    QBuffer buffer(&data);
+    QVERIFY(buffer.open(QIODevice::ReadOnly));
+    QXmlStreamReader reader(&buffer);
+    QVERIFY(reader.readNextStartElement());
+    QVERIFY(loaded.loadXML(reader));
+    QVERIFY2(loaded.focusCurve("Varytec Hero Spot 90").size() == curve.size(), data.mid(data.indexOf("<GoboFocus"), 600).constData());
+    QCOMPARE(loaded.focusCurve("Varytec Hero Spot 90").first().value, curve.first().value);
+
+    // closed without saving, or by leaving Operate mode: nothing changes, the test ends
+    live.showFocusDialog();
+    QVERIFY(live.conceptEngine()->director().focusTest().on);
+    m_doc->setMode(Doc::Design);
+    live.slotModeChanged(Doc::Design);
+    QVERIFY(live.m_focusDialog.isNull());
+    QVERIFY(live.conceptEngine()->director().focusTest().on == false);
+    QCOMPARE(live.focusCurve("Varytec Hero Spot 90").size(), curve.size());
+}
+
+void VCLiveMusic_Test::strobeSegmentsIn3D()
+{
+    QVERIFY(m_doc->fixtureDefCache()->loadQXF(QString(INTERNAL_FIXTUREDIR) + "Varytec/Varytec-Colors-NerveStrobe-HP.qxf"));
+    QLCFixtureDef *def = m_doc->fixtureDefCache()->fixtureDef("Varytec", "Colors NerveStrobe HP");
+    QVERIFY(def != NULL);
+    Fixture *f = new Fixture(m_doc);
+    f->setFixtureDefinition(def, def->mode("68 Channel"));
+    f->setAddress(0);
+    QVERIFY(m_doc->addFixture(f));
+    FixtureScene scene(m_doc);
+    scene.rebuild();
+    const FixtureInstance *fi = scene.instance(f->id());
+    QVERIFY(fi != NULL);
+    QCOMPARE(int(fi->model), int(FixtureModel::Strobe));
+    QCOMPARE(fi->ledCols, 6);
+    QCOMPARE(fi->ledRows, 2);
+
+    // segment 2 (top row) red, the white bar at half
+    QByteArray values(512, 0);
+    values[0] = char(128);
+    values[3] = char(255);
+    values[13] = values[14] = char(255);
+    scene.setLive(true);
+    f->setChannelValues(values);
+    scene.updateLive();
+    fi = scene.instance(f->id());
+    const QList<Preview3DPropSnapshot> segments = strobeSegments(*fi, QQuaternion());
+    QCOMPARE(segments.size(), 13);
+    QCOMPARE(segments.at(1).color, QColor(255, 0, 0));
+    QVERIFY(segments.at(0).color.red() < 60 && segments.at(7).color.red() < 60);
+    QVERIFY(segments.at(1).pos.z() > segments.at(7).pos.z());               // 1-6 above 7-12
+    QVERIFY(segments.at(0).pos.x() < segments.at(1).pos.x());
+    QVERIFY(segments.at(12).color.green() > 120 && segments.at(12).color.green() < 220);
+    QVERIFY(qAbs(segments.at(12).pos.z() - fi->pos.z()) < 0.001);           // the bar is in between
+
+    values[3] = 0;                                                          // dimmer of all segments
+    f->setChannelValues(values);
+    scene.updateLive();
+    QVERIFY(strobeSegments(*scene.instance(f->id()), QQuaternion()).at(1).color.red() < 60);
+}
+
+/** Pictures of a real project: LIVEMUSIC_PROJECT = the .qxw (only read), LIVEMUSIC_PICTURES = folder. */
+void VCLiveMusic_Test::realProject()
+{
+    const QString project = qEnvironmentVariable("LIVEMUSIC_PROJECT"), pictures = qEnvironmentVariable("LIVEMUSIC_PICTURES");
+    if (project.isEmpty() || pictures.isEmpty())
+        QSKIP("LIVEMUSIC_PROJECT and LIVEMUSIC_PICTURES are not set");
+    QVERIFY(m_doc->fixtureDefCache()->loadMap(QDir(INTERNAL_FIXTUREDIR)));
+    if (qEnvironmentVariableIsSet("MUSICMODE_FIXTURES"))
+        QVERIFY(m_doc->fixtureDefCache()->load(QDir(qEnvironmentVariable("MUSICMODE_FIXTURES"))));
+    StageGeometry geometry(NULL, m_doc);
+    Preview3D preview(NULL, m_doc);
+    preview.setAttribute(Qt::WA_DontShowOnScreen);
+    preview.resize(1500, 900);
+    QFile file(project);
+    QVERIFY(file.open(QIODevice::ReadOnly));
+    QXmlStreamReader xml(&file);
+    QVERIFY(xml.readNextStartElement());
+    QElapsedTimer clock;
+    clock.start();
+    while (xml.readNextStartElement())
+    {
+        if (xml.name() == QLatin1String("Engine"))
+            m_doc->loadXML(xml);
+        else if (xml.name() == QLatin1String("VirtualConsole"))
+            VirtualConsole::instance()->loadXML(xml);
+        else if (xml.name() == QLatin1String("StageGeometry"))
+            geometry.loadXML(xml);
+        else if (xml.name() == QLatin1String("Preview3D"))
+            preview.loadXML(xml);
+        else
+            xml.skipCurrentElement();
+    }
+    VirtualConsole::instance()->postLoad();
+    MusicPlaylistPlayer *player = MusicPlaylistPlayer::instance();
+    qDebug() << "loaded in" << clock.elapsed() << "ms, songs" << player->count() << player->lastReport().text();
+    QVERIFY(player->count() > 0);
+    for (int i = 0; i < player->count(); i++)
+        for (int other : player->similarTo(i))
+            qDebug() << "similar:" << player->item(i).title << "/" << player->item(other).title;
+
+    VCLiveMusic *live = VCLiveMusic::showWidget();
+    QVERIFY(live != NULL);
+    live->slotTick();
+    preview.show();
+    Preview3DView *view = preview.m_view;
+    auto shoot = [&](const QString &name, double yaw, double pitch, double dist, const QVector3D &target)
+    {
+        view->setCamera(yaw, pitch, dist, target);
+        QCoreApplication::processEvents();
+        view->grab().save(QString("%1/%2.png").arg(pictures, name));
+    };
+    double yaw, pitch, dist;
+    QVector3D target;
+    view->camera(yaw, pitch, dist, target);
+    shoot("booth_saved_view", yaw, pitch, dist, target);
+    view->m_boothHover = true;
+    shoot("booth_near", yaw, 0.35, 5.5, QVector3D(2.0f, 0.4f, 0.9f));
+    view->m_boothHover = false;
+
+    // the show runs, but nothing reaches a real lamp: no output plugin is loaded
+    connect(m_doc->inputOutputMap(), &InputOutputMap::universeWritten, this, [this](quint32 universe, const QByteArray &values)
+    {
+        for (Fixture *f : m_doc->fixtures())
+            if (f->universe() == universe)
+                f->setChannelValues(values);
+    });
+    m_doc->masterTimer()->start();
+    m_doc->inputOutputMap()->startUniverses();
+    live->currentPreset()->m_concept.localAudio = false;    // the room of the test is silent
+    m_doc->setMode(Doc::Operate);
+    live->setLiveEnabled(true);
+    int song = 0;
+    for (int i = 0; i < player->count(); i++)
+        if (player->item(i).title.contains("Losing It"))
+            song = i;
+    player->m_decks[0].index = song;
+    MusicDataServer *hub = MusicDataServer::instance();
+    hub->registry().registerSource("picture", "Picture", "player", 200, hub->nowMs());
+    hub->registry().setTrackLoaded("picture", 1, player->item(song).track, hub->nowMs());
+    auto run = [&](double from, double seconds)
+    {
+        QElapsedTimer t;
+        t.start();
+        while (t.elapsed() < seconds * 1000.0)
+        {
+            MusicMode::DeckState d;
+            d.deck = 1;
+            d.trackId = player->item(song).trackId();
+            d.playing = d.onAir = d.isMaster = d.gridValid = true;
+            d.positionSec = from + t.elapsed() / 1000.0;
+            d.bpm = d.originalBpm = player->item(song).analysis.grid.bpm;
+            d.localMs = hub->nowMs();
+            hub->registry().setDeckState("picture", d, d.localMs);
+            live->slotTick();
+            QTest::qWait(20);
+        }
+    };
+    live->conceptControl("dj_moment", true);
+    run(80.0, 3.5);
+    shoot("dj_moment", yaw, pitch, dist, target);
+    int values = 0;
+    for (Fixture *f : m_doc->fixtures())
+        for (char v : f->channelValues())
+            values += v != 0 ? 1 : 0;
+    qDebug() << "camera" << yaw << pitch << "live" << preview.fixtureScene()->isLive() << "output" << live->m_outputActive
+             << "frame" << live->m_lastFrameKeys.size() << "values" << values << "enabled" << live->isEnabled() << live->isDisabled();
+    shoot("dj_moment_front", 0.0, 0.12, 8.5, QVector3D(2.0f, 1.0f, 1.4f));
+    shoot("dj_moment_back", 3.1416, 0.25, 8.0, QVector3D(2.0f, 1.0f, 1.4f));
+    live->grab().save(pictures + "/widget_operate.png");
+    live->conceptControl("dj_moment", false);
+    run(220.0, 1.0);
+    for (int i = 0; i < 3; i++)
+    {
+        run(221.0 + 1.3 * i, 0.4);
+        qDebug() << "look" << MusicMode::lookName(live->conceptEngine()->plan().look) << "panel" << live->conceptEngine()->plan().panelShow.type
+                 << "position" << live->conceptEngine()->state().positionSec;
+        for (const FixtureInstance &fi : preview.fixtureScene()->fixtures())
+        {
+            if (fi.model != FixtureModel::Strobe)
+                continue;
+            // look into the lamp
+            const QVector3D out = QQuaternion::fromAxisAndAngle(QVector3D(0, 0, 1), fi.yaw)
+                    .rotatedVector(QQuaternion::fromAxisAndAngle(QVector3D(1, 0, 0), fi.pitch).rotatedVector(QVector3D(0, 1, 0)));
+            shoot(QString("strobe_%1_%2").arg(fi.id).arg(i), std::atan2(out.x(), -out.y()), std::asin(out.z()), 1.1, fi.pos);
+        }
+    }
+
+    MusicShowList::toggle(live);
+    MusicShowList::s_window->grab().save(pictures + "/showlist.png");
+    MusicShowList::s_window->findChild<QLineEdit *>("playlistSearch")->setText("mix");
+    MusicShowList::s_window->grab().save(pictures + "/showlist_search.png");
+    MusicShowList::toggle(live);
+    MusicPlaylistDialog dialog;
+    dialog.show();
+    dialog.grab().save(pictures + "/playlist.png");
+    live->setLiveEnabled(false);
+    live->showFocusDialog();
+    run(0.0, 4.0);
+    live->m_focusDialog->grab().save(pictures + "/focus.png");
+    shoot("focus_view", yaw, pitch, dist, target);
+    delete live->m_focusDialog;
+
+    m_doc->setMode(Doc::Design);
+    m_doc->masterTimer()->stop();
+    player->m_decks[0].index = -1;
+    hub->registry().removeSource("picture");
+    player->clear();
 }
 
 QTEST_MAIN(VCLiveMusic_Test)

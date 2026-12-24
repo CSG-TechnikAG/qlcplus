@@ -1067,6 +1067,14 @@ bool Preview3DOpenGLRenderer::prepareGeometry(const Preview3DSceneFrame &frame, 
                     connector.length, connector.color);
     }
 
+    for (const Preview3DPropSnapshot &prop : frame.props)
+    {
+        if (prop.cylinder)
+            addCylinder(vertices, prop.pos, prop.rotation, prop.size.x() * 0.5, prop.size.y(), prop.color);
+        else
+            addBox(vertices, prop.pos, prop.rotation, prop.size, prop.color);
+    }
+
     quint64 staticSig = 1469598103934665603ULL;
     staticSig = hashValue(staticSig, frame.showGrid ? 1 : 0);
     staticSig = hashDouble(staticSig, frame.roomX0);
@@ -1099,6 +1107,13 @@ bool Preview3DOpenGLRenderer::prepareGeometry(const Preview3DSceneFrame &frame, 
         staticSig = hashDouble(staticSig, connector.radius);
         staticSig = hashDouble(staticSig, connector.length);
         staticSig = hashColor(staticSig, connector.color);
+    }
+    for (const Preview3DPropSnapshot &prop : frame.props)
+    {
+        staticSig = hashDouble(staticSig, prop.pos.x());
+        staticSig = hashDouble(staticSig, prop.pos.y());
+        staticSig = hashDouble(staticSig, prop.pos.z());
+        staticSig = hashColor(staticSig, prop.color);
     }
 
     QVector<GLVertex> fixtureVertices;
@@ -1257,6 +1272,11 @@ bool Preview3DOpenGLRenderer::prepareGeometry(const Preview3DSceneFrame &frame, 
         case FixtureModel::Strobe:
         {
             addBox(fixtureVertices, fi.pos, rot, fi.size, shell);
+            const QList<Preview3DPropSnapshot> segments = strobeSegments(fi, rot);
+            for (const Preview3DPropSnapshot &segment : segments)
+                addBox(fixtureVertices, segment.pos, segment.rotation, segment.size, segment.color);
+            if (segments.isEmpty() == false)
+                break;
             addBox(fixtureVertices, fi.pos + rot.rotatedVector(QVector3D(0, fi.size.y() * 0.5 + 0.004, 0)),
                    rot, QVector3D(fi.size.x() * 0.88, 0.008, fi.size.z() * 0.62), shell.darker(155));
             addCylinder(fixtureVertices, fi.pos + rot.rotatedVector(QVector3D(0, fi.size.y() * 0.5 + 0.018, 0)),
@@ -1319,6 +1339,7 @@ bool Preview3DOpenGLRenderer::prepareGeometry(const Preview3DSceneFrame &frame, 
         fixtureSig = hashColor(fixtureSig, fi.color);
         fixtureSig = hashValue(fixtureSig, fi.live ? 1 : 0);
         fixtureSig = hashDouble(fixtureSig, fi.liveIntensity);
+        fixtureSig = hashDouble(fixtureSig, fi.liveBar);
         fixtureSig = hashColor(fixtureSig, fi.liveColor);
         fixtureSig = hashValue(fixtureSig, fi.hasLight ? 1 : 0);
         fixtureSig = hashColor(fixtureSig, fi.lightColor);

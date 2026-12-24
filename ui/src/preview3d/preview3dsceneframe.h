@@ -17,6 +17,7 @@
 #include <QList>
 #include <QSize>
 #include <QVector3D>
+#include <cmath>
 #include <QQuaternion>
 
 #include "fixturescene.h"
@@ -53,6 +54,51 @@ struct Preview3DTrussConnectorSnapshot
     double length = 0.09;
     QColor color = QColor(110, 120, 132);
 };
+
+/** A plain solid body, e.g. a part of the DJ booth. */
+struct Preview3DPropSnapshot
+{
+    QVector3D pos;                      // middle
+    QQuaternion rotation = QQuaternion();
+    QVector3D size;                     // box: x, y, z. Cylinder: diameter, length, -
+    QColor color = QColor(60, 64, 72);
+    bool cylinder = false;              // axis = rotated local +Y
+};
+
+/** The segments of a strobe panel, the first row on top, and its white bar. */
+inline QList<Preview3DPropSnapshot> strobeSegments(const FixtureInstance &fi, const QQuaternion &rot)
+{
+    QList<Preview3DPropSnapshot> out;
+    if (fi.model != FixtureModel::Strobe || fi.ledCols * fi.ledRows <= 1)
+        return out;
+    auto add = [&](double x, double z, double w, double h, const QColor &color, double level)
+    {
+        // also a dark segment can be seen, and little light looks brighter than its value
+        const double k = std::sqrt(qBound(0.0, level, 1.0));
+        Preview3DPropSnapshot prop;
+        prop.pos = fi.pos + rot.rotatedVector(QVector3D(x, fi.size.y() * 0.5 + 0.006, z));
+        prop.rotation = rot;
+        prop.size = QVector3D(w, 0.012, h);
+        prop.color = QColor(int(26 + (color.red() - 26) * k), int(27 + (color.green() - 27) * k), int(31 + (color.blue() - 31) * k));
+        out << prop;
+    };
+    const double gap = fi.whiteBar ? fi.size.z() * 0.14 : 0.0;
+    const double dx = fi.size.x() * 0.94 / fi.ledCols, dz = (fi.size.z() * 0.92 - gap) / fi.ledRows;
+    for (int row = 0; row < fi.ledRows; ++row)
+    {
+        for (int col = 0; col < fi.ledCols; ++col)
+        {
+            const int i = row * fi.ledCols + col;
+            const bool lit = fi.live && i < fi.liveHeads.size() && i < fi.liveHeadIntensity.size();
+            const double z = (fi.ledRows * 0.5 - row - 0.5) * dz + (row < (fi.ledRows + 1) / 2 ? 0.5 : -0.5) * gap;
+            add((col + 0.5 - fi.ledCols * 0.5) * dx, z, dx * 0.88, dz * 0.88, lit ? fi.liveHeads.at(i) : QColor(26, 27, 31),
+                lit ? fi.liveHeadIntensity.at(i) : 0.0);
+        }
+    }
+    if (fi.whiteBar)
+        add(0.0, 0.0, fi.size.x() * 0.93, gap * 0.6, QColor(255, 255, 255), fi.live ? fi.liveBar : 0.0);
+    return out;
+}
 
 struct Preview3DBeamSnapshot
 {
@@ -120,6 +166,7 @@ struct Preview3DSceneFrame
     QList<Preview3DBeamSnapshot> beams;
     QList<Preview3DSmokeSnapshot> smoke;
     QList<Preview3DTrussConnectorSnapshot> trussConnectors;
+    QList<Preview3DPropSnapshot> props;
 };
 
 #endif // PREVIEW3DSCENEFRAME_H

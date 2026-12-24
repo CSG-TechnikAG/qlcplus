@@ -67,6 +67,15 @@ private slots:
     void ledBarsFormOneRow();
     void pixelShowsUseEveryLed();
     void ledRowPlaysTheSong();
+    void strobePanelsMirror();
+    void panelPicturesUseBothLines();
+    void boothHasItsOwnPlace();
+    void headsSurroundTheDj_data();
+    void headsSurroundTheDj();
+    void djMomentsNeedTheRightSong();
+    void focusCurves();
+    void gobosStaySharp();
+    void focusTestLightsOneHead();
     void sectionColours();
     void audienceBehindTheOrigin();
     void riserStrobe_data();

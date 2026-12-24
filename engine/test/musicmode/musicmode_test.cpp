@@ -2959,6 +2959,13 @@ void MusicMode_Test::showReport()
         room.minY = r.value("minY").toDouble();
         room.maxY = r.value("maxY").toDouble();
         room.maxZ = r.value("maxZ").toDouble();
+        room.minZ = r.value("minZ").toDouble();
+        room.audienceSign = r.value("audienceSign").toDouble(1.0);
+        if (r.contains("djX"))
+        {
+            room.djX = r.value("djX").toDouble();
+            room.djY = r.value("djY").toDouble();
+        }
         engine.setLayout(layout, room);
         ds.headSpeed = set.value("headSpeed").toDouble(ds.headSpeed);
         ds.excitement = set.value("excitement").toDouble(ds.excitement);
@@ -2976,7 +2983,7 @@ void MusicMode_Test::showReport()
     out << "sec,beat,section,band,energy,look,flashes,suppressed,lampAnim,pixelShow,palette,style,power,headAnim,path,zone,hook,bulb,bulbs,aim";
     for (int i = 0; i < lamps.size(); i++)
         out << ",f" << i << ",c" << i << ",w" << i;
-    out << ",leds\n";
+    out << ",leds,dj,gobo,goboUse,panel,segments,focus\n";
 
     SourceRegistry reg;
     reg.registerSource("qlc-playlist", "QLC+ Playlist", "player", 120, 0);
@@ -3019,11 +3026,446 @@ void MusicMode_Test::showReport()
         for (quint32 id : bars)
             for (quint32 ch = 0; ch < 54; ch++)
                 out << QString::number(frame.value(qMakePair(id, ch)), 16).rightJustified(2, '0');
+        out << ',' << djMomentName(p.djMoment) << ',' << p.move.gobo << ',' << p.move.goboUse << ',' << pixelShowName(p.panelShow.type) << ',';
+        for (const RigFixture &rf : engine.rig().fixtures())
+            if (rf.model == ModelNerveStrobe)
+                for (quint32 ch = 8; ch < 68; ch++)
+                    out << QString::number(frame.value(qMakePair(rf.id, ch)), 16).rightJustified(2, '0');
+        out << ',';
+        for (const RigFixture &rf : engine.rig().fixtures())
+            if (rf.isMover && rf.focus.isEmpty() == false)
+                out << int(frame.value(qMakePair(rf.id, rf.focus.first()))) << ' ';
         out << "\n";
     }
     if (real)
         qInfo().noquote() << engine.rigSummary().join("\n") << engine.rigWarnings().join("\n");
     QVERIFY2(most <= (ds.riserFlashLimit ? 3 : 10), qPrintable(QString("%1 flashes per second").arg(most)));
+}
+
+/** Two strobes and four calibrated heads above a stage of 4 x 4 m, the crowd at -y. */
+static RoomInput smallStage()
+{
+    RoomInput room;
+    room.valid = true;
+    room.stageWidth = room.stageDepth = 4.0;
+    room.minX = -1.2;
+    room.maxX = 5.3;
+    room.minY = -5.0;
+    room.maxY = 5.0;
+    room.minZ = -0.5;
+    room.maxZ = 4.0;
+    room.audienceSign = -1.0;
+    return room;
+}
+
+static QList<LayoutInput> headLayout(const QList<quint32> &ids, bool calibrated)
+{
+    // measured at the real stage
+    static const double heads[4][7] = {
+        { -0.750210, 1.044629, 2.190489, -0.037203567873, -6.15911046407, -0.0147491529201, 1.80922942486 },
+        { 0.543723, 0.395811, 2.697280, -0.0369199496551, -1.49197260621, -0.0153237483103, -4.35239302008 },
+        { 3.166745, 0.138667, 2.113582, -0.0368448641614, -1.65238843885, -0.0153218039806, -4.37817434559 },
+        { 4.159523, 1.177935, 2.493350, -0.0368471813027, 0.0893519450089, -0.0150259252571, -4.36988415778 } };
+    QList<LayoutInput> layout;
+    for (int i = 0; i < ids.size(); i++)
+    {
+        LayoutInput li;
+        li.fixtureId = ids.at(i);
+        li.hasPosition = li.hasHeight = true;
+        li.x = heads[i][0]; li.y = heads[i][1]; li.z = heads[i][2];
+        li.pitch = -90.0;
+        li.calibrated = calibrated;
+        li.panK = heads[i][3]; li.panT = heads[i][4]; li.tiltK = heads[i][5]; li.tiltT = heads[i][6];
+        layout << li;
+    }
+    return layout;
+}
+
+void MusicMode_Test::strobePanelsMirror()
+{
+    MusicModeEngine engine;
+    QList<RigFixtureConfig> configs;
+    QList<LayoutInput> layout;
+    for (int i = 0; i < 2; i++)
+    {
+        RigFixtureConfig c;
+        c.config.fixtureId = addFixture("Varytec", "Colors NerveStrobe HP", "68 Channel", quint32(i * 68))->id();
+        c.config.allChannels = true;
+        configs << c;
+        LayoutInput li;
+        li.fixtureId = c.config.fixtureId;
+        li.hasPosition = li.hasHeight = true;
+        li.x = i == 0 ? 0.2 : 3.8;
+        li.y = 0.4;
+        li.z = 2.6;
+        li.yaw = i == 0 ? 45.0 : -45.0;
+        layout << li;
+    }
+    engine.setFixtures(configs);
+    engine.setLayout(layout, smallStage());
+    SourceRegistry reg;
+    QString error;
+    QVERIFY(reg.ingest(hello("dj"), QString(), 0, &error));
+    QVERIFY2(reg.ingest(analysisMessage(), "dj", 0, &error), qPrintable(error));
+
+    QSet<int> shows;
+    int uneven = 0, lines = 0;
+    for (double pos = 0.5; pos < kDropEnd; pos += 0.05)
+    {
+        const DmxFrame frame = step(engine, reg, m_doc, qint64(pos * 1000.0), "sha1:test", pos);
+        if (pos < 1.0)
+        {
+            QCOMPARE(engine.rig().pixelFields().size(), 2);
+            for (const PixelField &field : engine.rig().pixelFields())
+            {
+                QCOMPARE(field.cells, 6);
+                QCOMPARE(field.lines, 2);
+                QVERIFY(field.panel);
+            }
+        }
+        shows.insert(engine.plan().panelShow.type);
+        for (int line = 0; line < 2; line++)
+        {
+            for (int c = 0; c < 6; c++)
+            {
+                // segment dimmer of the left lamp and of its mirrored partner on the right
+                const uchar a = frame.value(qMakePair(configs.at(0).config.fixtureId, quint32(8 + 5 * (6 * line + c))));
+                const uchar b = frame.value(qMakePair(configs.at(1).config.fixtureId, quint32(8 + 5 * (6 * line + 5 - c))));
+                uneven += qAbs(int(a) - int(b)) > 40 ? 1 : 0;
+            }
+        }
+        const quint32 id = configs.first().config.fixtureId;
+        lines += frame.value(qMakePair(id, quint32(8))) != frame.value(qMakePair(id, quint32(38))) ? 1 : 0;
+    }
+    QVERIFY2(uneven < 200, qPrintable(QString::number(uneven)));    // of 25000
+    QVERIFY2(lines > 400, qPrintable(QString::number(lines)));      // top and bottom differ
+    QVERIFY2(shows.size() >= 7, qPrintable(QString::number(shows.size())));
+}
+
+void MusicMode_Test::panelPicturesUseBothLines()
+{
+    for (int type = PanelFade; type <= PanelPinch; type++)
+    {
+        double high[2][6] = { }, low[2][6];
+        for (auto &line : low)
+            for (double &v : line)
+                v = 1.0;
+        PixelCard card;
+        card.type = type;
+        card.beats = 2.0;
+        card.density = 0.7;
+        card.seed = 5;
+        for (double beat = 0.0; beat < 64.0; beat += 0.05)
+        {
+            PixelMusic music;
+            music.beat = beat;
+            music.energy = music.level = 0.8;
+            music.bass = 0.5 + 0.5 * std::sin(beat);
+            music.melody = 0.5 + 0.5 * std::cos(0.7 * beat);
+            music.kick = beat - std::floor(beat);
+            music.snare = std::fmod(beat + 1.0, 2.0);
+            music.hat = std::fmod(beat + 0.5, 1.0);
+            for (int line = 0; line < 2; line++)
+            {
+                for (int c = 0; c < 6; c++)
+                {
+                    PixelPlace place((c + 0.5) / 6.0, 6);
+                    place.y = (line + 0.5) / 2.0;
+                    place.line = line;
+                    place.lines = 2;
+                    const PixelLight light = pixelShow(card, place, music);
+                    QVERIFY(light.level >= 0.0 && light.level <= 1.0);
+                    high[line][c] = qMax(high[line][c], light.level);
+                    low[line][c] = qMin(low[line][c], light.level);
+                }
+            }
+        }
+        for (int line = 0; line < 2; line++)
+            for (int c = 0; c < 6; c++)
+                QVERIFY2(high[line][c] > 0.6 && low[line][c] < 0.45,
+                         qPrintable(QString("%1 %2/%3: %4..%5").arg(pixelShowName(type)).arg(line).arg(c).arg(low[line][c]).arg(high[line][c])));
+    }
+}
+
+void MusicMode_Test::boothHasItsOwnPlace()
+{
+    Fixture *f = addFixture("Varytec", "Hero Spot 90", "16 Channel", 0);
+    QVERIFY(f != NULL);
+    RigFixtureConfig c;
+    c.config.fixtureId = f->id();
+    RoomInput room = smallStage();
+    Rig rig;
+    rig.build(m_doc, QList<RigFixtureConfig>() << c, headLayout(QList<quint32>() << f->id(), true), room);
+    QCOMPARE(rig.boothPoint().x, 0.0);
+    QCOMPARE(rig.boothPoint().y, 0.0);
+    const Vec3 head = rig.fixtures().first().emitter.pos;
+
+    // at the back left of the stage: the picture on the stage stays where it is
+    room.djX = 1.0;
+    room.djY = 3.0;
+    rig.build(m_doc, QList<RigFixtureConfig>() << c, headLayout(QList<quint32>() << f->id(), true), room);
+    QCOMPARE(rig.fixtures().first().emitter.pos.x, head.x);
+    QCOMPARE(rig.fixtures().first().emitter.pos.y, head.y);
+    QCOMPARE(rig.boothPoint().x, -1.0);
+    QCOMPARE(rig.boothPoint().y, -3.0);
+    QCOMPARE(rig.boothPoint().z, 0.0);
+    QCOMPARE(rig.djPoint().y, -3.85);
+
+    // in front of the stage it stands on the floor of the room
+    room.djX = 2.0;
+    room.djY = -1.5;
+    rig.build(m_doc, QList<RigFixtureConfig>() << c, headLayout(QList<quint32>() << f->id(), true), room);
+    QCOMPARE(rig.boothPoint().z, -0.5);
+    QCOMPARE(rig.djPoint().z, 1.2);
+}
+
+void MusicMode_Test::headsSurroundTheDj_data()
+{
+    QTest::addColumn<double>("x");
+    QTest::addColumn<double>("y");
+    QTest::addColumn<bool>("calibrated");
+    QTest::newRow("front edge") << 2.0 << 0.0 << true;
+    QTest::newRow("centre of the stage") << 2.0 << 2.0 << true;
+    QTest::newRow("back left") << 1.0 << 3.2 << true;
+    QTest::newRow("on the floor") << 2.0 << -1.2 << true;
+    QTest::newRow("without calibration") << 2.0 << 0.0 << false;
+}
+
+void MusicMode_Test::headsSurroundTheDj()
+{
+    QFETCH(double, x);
+    QFETCH(double, y);
+    QFETCH(bool, calibrated);
+    MusicModeEngine engine;
+    QList<RigFixtureConfig> configs;
+    QList<quint32> ids;
+    for (int i = 0; i < 4; i++)
+    {
+        RigFixtureConfig c;
+        c.config.fixtureId = addFixture("Varytec", "Hero Spot 90", "16 Channel", quint32(i * 16))->id();
+        c.config.allChannels = true;
+        configs << c;
+        ids << c.config.fixtureId;
+    }
+    RoomInput room = smallStage();
+    room.djX = x;
+    room.djY = y;
+    engine.setFixtures(configs);
+    engine.setLayout(headLayout(ids, calibrated), room);
+    DirectorSettings ds = engine.settings();
+    ds.headSpeed = 133;
+    engine.setSettings(ds);
+    SourceRegistry reg;
+    QString error;
+    QVERIFY(reg.ingest(hello("dj"), QString(), 0, &error));
+    QVERIFY2(reg.ingest(analysisMessage(), "dj", 0, &error), qPrintable(error));
+    QVERIFY(engine.control("dj_moment", true));
+
+    double light = 0.0;
+    int frames = 0, close = 0, crown = 0;
+    for (double pos = kBuildEnd + 2.0; pos < kBuildEnd + 34.0; pos += 0.025)
+    {
+        step(engine, reg, m_doc, qint64(pos * 1000.0), "sha1:test", pos);
+        QCOMPARE(engine.plan().djMoment, int(DjButton));
+        const Rig &rig = engine.rig();
+        crown += engine.plan().move.zone == ZoneCrown ? 1 : 0;
+        for (const RigFixture &rf : rig.fixtures())
+        {
+            for (const FixtureOutput &fo : engine.renderer().outputs())
+            {
+                if (fo.fixtureId != rf.id)
+                    continue;
+                const Vec3 dir = Renderer::beamDirection(rf, fo.pan, fo.tilt, rig);
+                QVERIFY(qAbs(dir.length() - 1.0) < 1e-6);
+                const double clear = Renderer::clearOfFace(rf, dir, rig);
+                QVERIFY2(fo.intensity <= clear + 1e-6, qPrintable(QString("%1 s: %2 into the face").arg(pos).arg(fo.intensity)));
+                light += fo.intensity;
+                frames++;
+                // how far away from the DJ does the beam pass?
+                const Vec3 way = rig.djPoint() - rf.emitter.pos;
+                const double along = way.x * dir.x + way.y * dir.y + way.z * dir.z;
+                close += pos > kBuildEnd + 5.0 && (way - dir * along).length() < 3.0 ? 1 : 0;
+            }
+        }
+    }
+    QVERIFY2(light / frames > 0.35, qPrintable(QString::number(light / frames)));
+    QVERIFY2(close > 0.75 * frames, qPrintable(QString("%1 of %2").arg(close).arg(frames)));
+    QVERIFY(crown > 300);
+    QVERIFY(engine.control("dj_moment", false));
+    step(engine, reg, m_doc, qint64((kBuildEnd + 34.1) * 1000.0), "sha1:test", kBuildEnd + 34.1);
+    QVERIFY(engine.plan().djMoment != DjButton);
+}
+
+void MusicMode_Test::djMomentsNeedTheRightSong()
+{
+    QMap<QString, QSet<int> > moments;
+    for (const char *genre : { "techno", "ballad" })
+    {
+        MusicModeEngine engine;
+        QList<RigFixtureConfig> configs;
+        QList<quint32> ids;
+        for (int i = 0; i < 4; i++)
+        {
+            RigFixtureConfig c;
+            c.config.fixtureId = addFixture("Varytec", "Hero Spot 90", "16 Channel", quint32(i * 16))->id();
+            c.config.allChannels = true;
+            configs << c;
+            ids << c.config.fixtureId;
+        }
+        engine.setFixtures(configs);
+        engine.setLayout(headLayout(ids, true), smallStage());
+        DirectorSettings ds = engine.settings();
+        ds.genreOverride = genreFromText(genre);
+        engine.setSettings(ds);
+        SourceRegistry reg;
+        QString error;
+        QVERIFY(reg.ingest(hello("dj"), QString(), 0, &error));
+        QVERIFY2(reg.ingest(analysisMessage(), "dj", 0, &error), qPrintable(error));
+        double start = -1.0;
+        for (double pos = 0.5; pos < kDropEnd; pos += 0.05)
+        {
+            step(engine, reg, m_doc, qint64(pos * 1000.0), "sha1:test", pos);
+            const int moment = engine.plan().djMoment;
+            moments[genre].insert(moment);
+            if (moment == DjGather && start < 0.0)
+                start = pos;
+        }
+        // it is a moment, not half of the song
+        if (start >= 0.0)
+            QVERIFY2(start > kBuildEnd - 8.5 * kBarSec, qPrintable(QString::number(start)));
+        m_doc->clearContents();
+    }
+    QVERIFY(moments["techno"].contains(DjGather));
+    QVERIFY(moments["techno"].contains(DjCrown));
+    QCOMPARE(moments["ballad"], QSet<int>() << int(DjNone));
+}
+
+void MusicMode_Test::focusCurves()
+{
+    FocusCurve curve;
+    QCOMPARE(focusValue(curve, 1, 3.0), -1.0);
+    addFocusPoint(curve, FocusPoint(1, 2.0, 200));
+    QCOMPARE(focusValue(curve, 1, 7.0), 200.0);
+    addFocusPoint(curve, FocusPoint(1, 4.0, 120));
+    addFocusPoint(curve, FocusPoint(1, 8.0, 80));
+    QCOMPARE(qRound(focusValue(curve, 1, 2.0)), 200);
+    QCOMPARE(qRound(focusValue(curve, 1, 4.0)), 120);
+    QCOMPARE(qRound(focusValue(curve, 1, 8.0)), 80);
+    // a lens follows 1 / distance: half way between 2 m and 4 m is 2.67 m
+    QCOMPARE(qRound(focusValue(curve, 1, 8.0 / 3.0)), 160);
+    double before = 256.0;
+    for (double d = 0.5; d < 30.0; d += 0.1)
+    {
+        const double v = focusValue(curve, 1, d);
+        QVERIFY(v >= 0.0 && v <= 255.0 && v <= before + 1e-9);
+        before = v;
+    }
+    // the other wheel borrows the values until it has its own ones
+    QCOMPARE(qRound(focusValue(curve, 2, 4.0)), 120);
+    addFocusPoint(curve, FocusPoint(2, 4.0, 60));
+    QCOMPARE(qRound(focusValue(curve, 2, 4.0)), 60);
+    QCOMPARE(qRound(focusValue(curve, 1, 4.0)), 120);
+    // measured again: the new value counts
+    addFocusPoint(curve, FocusPoint(1, 4.1, 110));
+    QCOMPARE(curve.size(), 4);
+}
+
+void MusicMode_Test::gobosStaySharp()
+{
+    MusicModeEngine engine;
+    QList<RigFixtureConfig> configs;
+    QList<quint32> ids;
+    FocusCurve curve;
+    for (double d : { 2.0, 4.0, 8.0 })
+    {
+        addFocusPoint(curve, FocusPoint(1, d, int(20 + 400 / d)));
+        addFocusPoint(curve, FocusPoint(2, d, int(40 + 400 / d)));
+    }
+    for (int i = 0; i < 4; i++)
+    {
+        RigFixtureConfig c;
+        c.config.fixtureId = addFixture("Varytec", "Hero Spot 90", "16 Channel", quint32(i * 16))->id();
+        c.config.allChannels = true;
+        c.focus = curve;
+        configs << c;
+        ids << c.config.fixtureId;
+    }
+    engine.setFixtures(configs);
+    engine.setLayout(headLayout(ids, true), smallStage());
+    SourceRegistry reg;
+    QString error;
+    QVERIFY(reg.ingest(hello("dj"), QString(), 0, &error));
+    QVERIFY2(reg.ingest(analysisMessage(), "dj", 0, &error), qPrintable(error));
+    int lit = 0, blurred = 0, both = 0, used[3] = { 0, 0, 0 };
+    QSet<int> values;
+    for (double pos = 0.5; pos < kDropEnd; pos += 0.025)
+    {
+        const DmxFrame frame = step(engine, reg, m_doc, qint64(pos * 1000.0), "sha1:test", pos);
+        const MoveCard &mv = engine.plan().move;
+        used[mv.goboUse]++;
+        for (const RigFixture &rf : engine.rig().fixtures())
+        {
+            const int g1 = frame.value(qMakePair(rf.id, 8u)), g2 = frame.value(qMakePair(rf.id, 9u));
+            const int focus = frame.value(qMakePair(rf.id, 11u));
+            both += g1 > 5 && g2 > 7 ? 1 : 0;
+            if ((g1 <= 5 && g2 <= 7) || mv.goboUse != GoboSurface)
+                continue;
+            for (const FixtureOutput &fo : engine.renderer().outputs())
+            {
+                if (fo.fixtureId != rf.id || fo.intensity < 0.1)
+                    continue;
+                const double d = engine.rig().throwDistance(rf.emitter.pos, Renderer::beamDirection(rf, fo.pan, fo.tilt, engine.rig()));
+                const double sharp = focusValue(curve, g2 > 7 ? 2 : 1, d);
+                lit++;
+                blurred += qAbs(sharp - focus) > 14.0 ? 1 : 0;
+                values.insert(focus);
+            }
+        }
+    }
+    QCOMPARE(both, 0);          // only one wheel at a time can be sharp
+    QVERIFY2(lit > 500, qPrintable(QString::number(lit)));
+    QVERIFY2(blurred < 0.05 * lit, qPrintable(QString("%1 of %2").arg(blurred).arg(lit)));
+    QVERIFY(values.size() > 8); // it really follows the head
+    QVERIFY(used[GoboNoUse] > 0 && used[GoboSurface] > 0);
+}
+
+void MusicMode_Test::focusTestLightsOneHead()
+{
+    MusicModeEngine engine;
+    QList<RigFixtureConfig> configs;
+    QList<quint32> ids;
+    for (int i = 0; i < 4; i++)
+    {
+        RigFixtureConfig c;
+        c.config.fixtureId = addFixture("Varytec", "Hero Spot 90", "16 Channel", quint32(i * 16))->id();
+        c.config.allChannels = true;
+        configs << c;
+        ids << c.config.fixtureId;
+    }
+    engine.setFixtures(configs);
+    engine.setLayout(headLayout(ids, true), smallStage());
+    SourceRegistry reg;
+    double before = 0.0;
+    for (int spot = 0; spot < 3; spot++)
+    {
+        // nothing plays: the test has to work anyway
+        DmxFrame frame;
+        for (int i = 0; i < 160; i++)
+        {
+            engine.control("focus_test", QJsonObject{ { "fixture", int(ids.at(1)) }, { "wheel", 1 + spot % 2 }, { "spot", spot }, { "value", 90 + spot } });
+            frame = step(engine, reg, m_doc, 1000 + (spot * 160 + i) * 33, QString(), 0.0);
+        }
+        for (const FixtureOutput &fo : engine.renderer().outputs())
+            QCOMPARE(fo.intensity > 0.5, fo.fixtureId == ids.at(1));
+        QCOMPARE(int(frame.value(qMakePair(ids.at(1), 11u))), 90 + spot);
+        QCOMPARE(frame.value(qMakePair(ids.at(1), 8u)) > 5, spot % 2 == 0);
+        QCOMPARE(frame.value(qMakePair(ids.at(1), 9u)) > 7, spot % 2 == 1);
+        QVERIFY(engine.renderer().focusTestDistance() > before + 0.4);
+        before = engine.renderer().focusTestDistance();
+    }
+    engine.control("focus_test", false);
+    step(engine, reg, m_doc, 30000, QString(), 0.0);
+    QCOMPARE(engine.renderer().focusTestDistance(), -1.0);
 }
 
 void MusicMode_Test::libraryMatching()

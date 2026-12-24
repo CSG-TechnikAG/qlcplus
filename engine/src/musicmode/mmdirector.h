@@ -94,6 +94,11 @@ struct MoveCard
     bool prism;
     double zoom;            //!< 0 narrow .. 1 wide
     double tiltBias;        //!< -1..1 lowers / raises beams
+    int goboUse = GoboNoUse;    //!< GoboSurface or GoboAir: pick a picture that suits it
+    int goboMood = 0;           //!< GoboSoft, GoboEdgy, GoboFlames
+    double goboSpeed = 0.2;     //!< 0..1 of the rotating wheel
+    quint32 goboPick = 0;       //!< which of the suitable ones
+    bool goboPairs = false;     //!< neighbours show different pictures
     bool freeze;
     bool surface;           //!< no atmosphere: aim at surfaces, not into the air
 };
@@ -168,9 +173,32 @@ struct DirectorSettings
     double controls[CtlCount];  //!< live controls set by the operator, -1 = automatic
 };
 
+/** Why the moving heads leave the picture and gather around the DJ. */
+enum DjMoment
+{
+    DjNone = 0,
+    DjGather,           //!< the last bars before a big drop
+    DjEntry,            //!< a new song takes over
+    DjCrown,            //!< in the middle of the final drop
+    DjButton            //!< the operator wants it
+};
+QString djMomentName(int moment);
+
+/** One head shows a gobo while somebody looks for its sharp focus value. */
+struct FocusTest
+{
+    FocusTest() : on(false), fixture(0), wheel(1), spot(0), value(127) { }
+    bool on;
+    quint32 fixture;
+    int wheel;
+    int spot;           //!< index of Rig::focusSpots()
+    int value;
+};
+
 struct ShowPlan
 {
     ShowPlan();
+    FocusTest focusTest;
     int look;
     int variant;                //!< DROP_HIT variant 0..3 (A..D) of the last hit
     int escalation;             //!< 1..3
@@ -185,6 +213,9 @@ struct ShowPlan
     PixelCard pixelShow;        //!< effect of the LED rows and matrices
     PixelCard pixelFrom;        //!< the effect before, while it fades out
     double pixelBlend;          //!< 0 = pixelFrom .. 1 = pixelShow
+    PixelCard panelShow, panelFrom;     //!< the same for small matrices (segments of the strobes)
+    double panelBlend = 1.0;
+    int djMoment = DjNone;      //!< the heads are with the DJ now
     double pixelAttack, pixelDecay; //!< seconds an LED of a row takes to follow its picture
     double pixelWhite;          //!< how much of the white tips of the pictures is left
     double rowPulse;            //!< how much the LED rows take part in the pulse
@@ -233,6 +264,9 @@ struct ShowPlan
     QStringList notes;
 };
 
+/** The genre that counts: chosen by hand, by the moment, or from the song. */
+int effectiveGenre(const DirectorSettings &st, const MusicalState &s, int moment, double *confidence);
+
 class ShowDirector
 {
 public:
@@ -267,6 +301,8 @@ public:
     bool safeMode() const { return m_safeMode; }
     bool movementFreeze() const { return m_freeze; }
     bool djSpot() const { return m_djSpot; }
+    bool djButton() const { return m_djButton; }
+    const FocusTest &focusTest() const { return m_focusTest; }
     bool m_headTest;
     double m_riserHitBeat;              //!< drop the flashes were planned for
     double m_riserPlanCap;
@@ -374,6 +410,13 @@ private:
     /** Choose the effect of the LED rows: another one every few bars. */
     void applyPixelShow(const MusicalState &s, const Rig &rig);
     void applyStagePaths(const MusicalState &s, const Rig &rig);
+    /** The pictures of the small matrices. */
+    void applyPanelShow(const MusicalState &s, const Rig &rig);
+    /** Is this the time for the heads to show the DJ? */
+    int chooseDjMoment(const MusicalState &s, const Rig &rig, double *progress) const;
+    void applyDjMoment(int moment, double progress, const MusicalState &s, const Rig &rig);
+    /** Which gobos suit the song and the place the beams go to. */
+    void applyGobos(const MusicalState &s, const Rig &rig);
     /** The repeating melody or voice takes over the lamps for a while. */
     void applyHook(const MusicalState &s, const Rig &rig);
     void applyBulbs(const MusicalState &s, const Rig &rig);
@@ -426,6 +469,21 @@ private:
     QHash<int, int> m_showUsed;     //!< when an effect ran last
     int m_showCount;
     QHash<quint32, PixelCard> m_showMemory;     //!< pictures this song has already seen
+    /** The running picture of the small matrices. */
+    struct PanelState
+    {
+        PanelState() : key(0), sinceBeat(0), fade(0), count(0) { }
+        PixelCard now, before;
+        quint32 key;
+        double sinceBeat, fade;
+        int count;
+        QHash<int, int> used;
+        QHash<quint32, PixelCard> memory;
+    };
+    PanelState m_panel;
+    double m_trackSinceBeat = 0.0;  //!< beat on which this song took over
+    bool m_djButton = false;
+    FocusTest m_focusTest;
     enum ChoiceKind { ChooseLamps = 0, ChooseHeads, ChooseMoves, ChoiceKindCount };
     struct Choice
     {

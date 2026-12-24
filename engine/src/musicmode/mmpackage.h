@@ -47,6 +47,7 @@ struct SongPackage
     TrackInfo track;
     TrackAnalysis analysis;
     QStringList ids;        //!< every id this song may be known by (track.id first)
+    QString analyzerVersion;    //!< of the program that made the light show analysis, e.g. "4.14"
 
     QString mixFile;        //!< path of the mixdown inside the package ("" = none)
     QString mixCodec;
@@ -57,6 +58,20 @@ struct SongPackage
     bool hasMix() const { return mixFile.isEmpty() == false; }
     /** Short status for the UI ("Light show T3", "Basic T2", "no mixdown"). */
     QString qualityLabel() const;
+
+    enum Relation
+    {
+        Different = 0,
+        Similar,            //!< a remix or another version of the same song
+        Same                //!< the same recording, maybe with another analysis
+    };
+    static Relation compare(const SongPackage &a, const SongPackage &b);
+    /** < 0: the analysis of \a a is worse than the one of \a b, 0: as good, > 0: better. */
+    static int compareAnalysis(const SongPackage &a, const SongPackage &b);
+    /** Title without "(Club Mix)", "[Radio Edit]", "- Remastered 2012", "(feat. ...)" as comparable words. */
+    static QString baseTitle(const QString &title);
+    /** Lower case without accents and punctuation: for searching. */
+    static QString folded(const QString &text);
 
     /** Read a package. Never throws; check `valid` and `error`. */
     static SongPackage load(const QString &path);
