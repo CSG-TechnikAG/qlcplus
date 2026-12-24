@@ -79,6 +79,7 @@ struct FixtureInstance
     int ledRows = 1;                    // LED bar / matrix rows (layout height)
     bool hazer = false;                 // true for a hazer (vs a fog machine)
     bool hasLight = true;               // smoke/hazer units may also contain a light
+    double lightPowerScale = 1.0;       // brightness scale from fixture wattage
     QColor lightColor = QColor(255, 255, 255);
     double lightIntensity = 1.0;
     double smokeIntensity = 1.0;        // fog/haze output channel, independent of the light

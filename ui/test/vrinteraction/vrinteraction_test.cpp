@@ -1019,6 +1019,7 @@ void VrInteraction_Test::hostSceneZeroDmxStaysDarkAndBeamToggle()
     desc.size = placement.size;
     desc.lensMinDeg = desc.lensMaxDeg = 25.0;
     desc.headCount = 1;
+    desc.powerWatts = 250.0;
     ChannelDescriptor dim;
     dim.name = "Dimmer";
     dim.group = ChannelGroup::Intensity;
@@ -1067,6 +1068,7 @@ void VrInteraction_Test::hostSceneZeroDmxStaysDarkAndBeamToggle()
     QVERIFY(frame.fixtures[0].live);
     QCOMPARE(frame.fixtures[0].liveIntensity, 0.0);
     QCOMPARE(frame.fixtures[0].liveColor, frame.fixtures[0].color);
+    QCOMPARE(frame.fixtures[0].lightPowerScale, 2.5);
     QVERIFY(frame.beams.isEmpty());
 
     // Lit fixture renders beams normally, and the VR Show beams toggle only

@@ -796,6 +796,7 @@ void Preview3D_Test::fixtureDescriptorAdapterCoversLibrary()
     QSet<int> seenTypes;
     QSet<int> solvedTypes;
     int fallbackEffects = 0;
+    bool sawPower = false;
 
     for (const QString &manufacturer : doc.fixtureDefCache()->manufacturers())
     {
@@ -819,6 +820,8 @@ void Preview3D_Test::fixtureDescriptorAdapterCoversLibrary()
                 QCOMPARE(d.channels.size(), mode->channels().size());
                 QVERIFY(d.heads.isEmpty() == false);
                 QVERIFY(d.size.x() > 0.0f && d.size.y() > 0.0f && d.size.z() > 0.0f);
+                if (d.powerWatts > 0.0)
+                    sawPower = true;
                 seenTypes.insert(int(def->type()));
 
                 if (def->type() == QLCFixtureDef::Effect)
@@ -882,6 +885,7 @@ void Preview3D_Test::fixtureDescriptorAdapterCoversLibrary()
         Q_UNUSED(type);
     }
     QVERIFY(!seenTypes.isEmpty());
+    QVERIFY(sawPower);
     QVERIFY(bodies > 0);
     Q_UNUSED(fallbackEffects);
 }
@@ -1666,6 +1670,136 @@ void Preview3D_Test::vulkanFixtureLightDimmingAndColor()
     }
     QVERIFY2(redPixels > 5, qPrintable(QString("redPixels=%1").arg(redPixels)));
     QVERIFY2(bluePixels > 5, qPrintable(QString("bluePixels=%1").arg(bluePixels)));
+    backend.shutdown();
+}
+
+void Preview3D_Test::vulkanCuboidWallsWattageAndSoftBorder()
+{
+    if (!Preview3DRenderBackendFactory::vulkanBackendAvailable())
+        QSKIP("Vulkan renderer is not available on this host");
+    VulkanPreview3DRenderBackend backend;
+    QString error;
+    if (!backend.initialize(&error))
+        QSKIP(qPrintable(QString("Vulkan backend unavailable on this host: %1").arg(error)));
+    backend.setQualityTier(QStringLiteral("raster"));
+
+    Preview3DSceneFrame base;
+    base.viewport = QSize(160, 120);
+    base.eye = QVector3D(0.0f, -1.0f, 1.5f);
+    base.target = QVector3D(0.0f, 2.0f, 1.5f);
+    base.up = QVector3D(0, 0, 1);
+    base.fovY = qDegreesToRadians(60.0);
+    base.roomX0 = -2; base.roomX1 = 2;
+    base.roomY0 = -2; base.roomY1 = 2;
+    base.zFloor = 0.0; base.zTop = 3.0;
+    base.stageX = 0.0; base.stageY = 0.0;
+    base.showGrid = false;
+    base.haze = false;
+    base.ambient = 0.35;
+    base.hazeColor = QColor(0, 0, 0);
+    base.resolutionScale = 1.0;
+
+    FixtureInstance source;
+    source.id = 3;
+    source.pos = QVector3D(0.0f, -1.5f, 1.5f);
+    source.pitch = 0.0;
+    source.yaw = 0.0;
+    source.size = QVector3D(0.25f, 0.25f, 0.25f);
+    source.color = QColor(255, 255, 255);
+    source.model = FixtureModel::Par;
+    source.beamDeg = 30.0;
+    source.live = true;
+    source.liveDirValid = true;
+    source.liveDir = QVector3D(0, 1, 0);
+    source.liveColor = QColor(255, 40, 40);
+    source.liveIntensity = 1.0;
+    base.fixtures << source;
+
+    auto litPixels = [&](const QImage &img, int &redPixels) {
+        redPixels = 0;
+        double sum = 0.0;
+        int count = 0;
+        for (int y = 20; y < 85; ++y)
+        {
+            for (int x = 20; x < 140; ++x)
+            {
+                const QColor c = img.pixelColor(x, y);
+                sum += c.red() + c.green() + c.blue();
+                ++count;
+                if (c.red() > 35 && c.red() > c.blue() + 15)
+                    ++redPixels;
+            }
+        }
+        return sum / qMax(1, count);
+    };
+
+    QImage image;
+    QVERIFY2(backend.renderFrame(base, image, &error), qPrintable(error));
+    int redOn = 0;
+    litPixels(image, redOn);
+    QVERIFY2(redOn > 30, qPrintable(QString("wall lit red pixels=%1").arg(redOn)));
+
+    // Unlit cuboid walls stay invisible even with ambient light enabled.
+    Preview3DSceneFrame dark = base;
+    dark.fixtures[0].liveIntensity = 0.0;
+    QImage darkImage;
+    QVERIFY2(backend.renderFrame(dark, darkImage, &error), qPrintable(error));
+    int redOff = 0;
+    const double darkAvg = litPixels(darkImage, redOff);
+    QVERIFY2(redOff == 0, qPrintable(QString("dark wall red pixels=%1").arg(redOff)));
+    QVERIFY2(darkAvg < 2.0, qPrintable(QString("dark wall avg=%1").arg(darkAvg)));
+
+    // Wattage scales emitter brightness.
+    Preview3DSceneFrame weak = base;
+    weak.fixtures[0].lightPowerScale = 0.25;
+    Preview3DSceneFrame strong = base;
+    strong.fixtures[0].lightPowerScale = 2.0;
+    QImage weakImg, strongImg;
+    QVERIFY2(backend.renderFrame(weak, weakImg, &error), qPrintable(error));
+    QVERIFY2(backend.renderFrame(strong, strongImg, &error), qPrintable(error));
+    int weakRed = 0, strongRed = 0;
+    litPixels(weakImg, weakRed);
+    litPixels(strongImg, strongRed);
+    QVERIFY2(strongRed > weakRed, qPrintable(QString("weak=%1 strong=%2")
+                                             .arg(weakRed).arg(strongRed)));
+
+    // Non-spot emitters have a softer border than spot moving heads.
+    Preview3DSceneFrame floorFrame = base;
+    floorFrame.eye = QVector3D(0.0f, -3.0f, 2.0f);
+    floorFrame.target = QVector3D(0.0f, 0.0f, 0.3f);
+    floorFrame.fovY = qDegreesToRadians(50.0);
+    floorFrame.roomX0 = -3; floorFrame.roomX1 = 3;
+    floorFrame.roomY0 = -3; floorFrame.roomY1 = 3;
+    floorFrame.ambient = 0.0;
+    FixtureInstance washer = source;
+    washer.pos = QVector3D(0.0f, 0.0f, 1.8f);
+    washer.liveDir = QVector3D(0, 0, -1);
+    washer.beamDeg = 15.0;
+    floorFrame.fixtures.clear();
+    floorFrame.fixtures << washer;
+    auto floorRedPixels = [&](FixtureModel model) {
+        Preview3DSceneFrame f = floorFrame;
+        f.fixtures[0].model = model;
+        QImage img;
+        if (!backend.renderFrame(f, img, &error))
+            return -1;
+        int countPixels = 0;
+        for (int y = 40; y < 105; ++y)
+        {
+            for (int x = 20; x < 140; ++x)
+            {
+                const QColor c = img.pixelColor(x, y);
+                if (c.red() > 12 && c.red() > c.blue() + 5)
+                    ++countPixels;
+            }
+        }
+        return countPixels;
+    };
+    const int parPixels = floorRedPixels(FixtureModel::Par);
+    const int spotPixels = floorRedPixels(FixtureModel::MovingHead);
+    QVERIFY2(parPixels >= 0 && spotPixels >= 0, qPrintable(error));
+    QVERIFY2(parPixels > spotPixels,
+             qPrintable(QString("par=%1 spot=%2").arg(parPixels).arg(spotPixels)));
     backend.shutdown();
 }
 

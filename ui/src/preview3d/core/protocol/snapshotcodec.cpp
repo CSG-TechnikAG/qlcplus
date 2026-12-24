@@ -330,7 +330,7 @@ void writeDescriptor(QDataStream &s, const FixtureDescriptor &d)
     }
     s << qint32(d.masterMsb) << qint32(d.masterLsb)
       << d.panMaxDeg << d.tiltMaxDeg << d.panInvert << d.tiltInvert
-      << d.panSwap << d.tiltSwap;
+      << d.panSwap << d.tiltSwap << d.powerWatts;
     writeIntVector(s, d.smokeOutputChannels);
     s << d.calibration.valid << d.calibration.panK << d.calibration.panT
       << d.calibration.tiltK << d.calibration.tiltT
@@ -446,6 +446,10 @@ bool readDescriptor(QDataStream &s, FixtureDescriptor &d, QString *error)
       >> out.panInvert >> out.tiltInvert >> out.panSwap >> out.tiltSwap;
     out.masterMsb = int(masterMsb);
     out.masterLsb = int(masterLsb);
+    if (!readDouble(s, out.powerWatts, error))
+        return false;
+    if (out.powerWatts < 0.0 || out.powerWatts > 100000.0)
+        return fail(QStringLiteral("invalid fixture power"));
     if (s.status() != QDataStream::Ok ||
         !readIntVector(s, out.smokeOutputChannels, 64, error))
         return fail(QStringLiteral("truncated fixture descriptor"));

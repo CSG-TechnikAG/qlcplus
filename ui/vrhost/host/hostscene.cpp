@@ -351,6 +351,7 @@ Preview3DSceneFrame HostSceneTranslator::buildFrame(
         fi.model = modelForVisual(desc.visualType);
         fi.ledCols = qMax(1, desc.ledCols);
         fi.ledRows = qMax(1, desc.ledRows);
+        fi.lightPowerScale = preview3d::fixturePowerScale(desc);
         fi.hazer = desc.isHazer;
         fi.hasLight = desc.hasLight;
         fi.smokeIntensity = placement.smokeIntensity;

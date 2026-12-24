@@ -159,6 +159,7 @@ preview3d::FixtureDescriptor build(Fixture *fx, quint32 monitorFlags)
         fx->fixtureDef()->model() == KXMLFixtureGeneric);
     if (genericDimmer)
         ph = QLCPhysical();
+    d.powerWatts = double(qMax(0, ph.powerConsumption()));
 
     d.hasPhysical = !ph.isEmpty() && ph.width() > 0 && ph.height() > 0 && ph.depth() > 0;
     if (d.hasPhysical)

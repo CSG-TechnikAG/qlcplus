@@ -100,14 +100,18 @@ float ambientOcclusion(vec3 pos, vec3 normal, vec2 fragCoord)
 }
 
 vec3 shade(vec3 pos, vec3 normal, vec3 albedo, vec3 viewDir, vec2 fragCoord,
-           float metallic, float roughness, bool legacySpecular, float envOpacity)
+           float metallic, float roughness, bool legacySpecular, float envOpacity,
+           bool lightOnlyWall)
 {
     vec3 result = vec3(0.0);
     float ambientLevel = ambient.x;
-    float ao = ambientOcclusion(pos, normal, fragCoord);
-    vec3 hemi = mix(vec3(0.12, 0.13, 0.15), vec3(0.35, 0.38, 0.42),
-                    normal.z * 0.5 + 0.5);
-    result += albedo * hemi * ambientLevel * ao * envOpacity;
+    if (!lightOnlyWall)
+    {
+        float ao = ambientOcclusion(pos, normal, fragCoord);
+        vec3 hemi = mix(vec3(0.12, 0.13, 0.15), vec3(0.35, 0.38, 0.42),
+                        normal.z * 0.5 + 0.5);
+        result += albedo * hemi * ambientLevel * ao * envOpacity;
+    }
 
     uint count = uint(params.y);
     for (uint i = 0u; i < count && i < 128u; ++i)
@@ -156,7 +160,7 @@ vec3 shade(vec3 pos, vec3 normal, vec3 albedo, vec3 viewDir, vec2 fragCoord,
     }
 
 #ifdef P3D_RAY_QUERY
-    if (params.w > 0.5 && ambientLevel > 0.001)
+    if (!lightOnlyWall && params.w > 0.5 && ambientLevel > 0.001)
     {
         vec3 R = reflect(-viewDir, normal);
         rayQueryEXT rq;
@@ -193,11 +197,15 @@ void main()
     vec3 albedo = base.rgb;
     bool legacySpecular = (vMaterial.x < -0.5);
     bool isEnvironment = (vEnvMask > 0.5);
+    bool lightOnlyWall = (vEnvMask > 1.5);
     float envOpacity = isEnvironment ? clamp(params.z, 0.0, 1.0) : 1.0;
     if (isEnvironment && envOpacity <= 0.001)
         discard;
     vec3 color = shade(vWorldPos, N, albedo, V, gl_FragCoord.xy,
-                       vMaterial.y, vMaterial.z, legacySpecular, envOpacity);
+                       vMaterial.y, vMaterial.z, legacySpecular, envOpacity,
+                       lightOnlyWall);
+    if (lightOnlyWall && max(color.r, max(color.g, color.b)) < 0.0005)
+        discard;
     if (emissive)
         color = albedo * 1.5;
     float outAlpha = blended ? clamp(alpha * envOpacity, 0.0, 1.0)

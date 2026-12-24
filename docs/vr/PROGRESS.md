@@ -141,6 +141,10 @@ Post-M8 real-hardware fixes:
 - Host live-state conversion now resets fixture live colour/intensity to dark
   before applying solver emitters, so zero-DMX fixtures stay dark in Operate
   mode (no phantom lenses/surface lights).
+- Cuboid room walls/ceiling are light-only surfaces (invisible unless hit by
+  fixture light); fixture `powerConsumption` (watts, split per head, 100 W
+  nominal) scales surface emitter brightness; non-spot emitters use a soft
+  cone border while moving heads/scanners/lasers keep a tight spot edge.
 
 M8 release checklist status:
 - Default-off and rollback: VR settings default `enabled=false`; disabling VR stops the host; deleting the helper leaves normal QLC+ 4 and projects working.

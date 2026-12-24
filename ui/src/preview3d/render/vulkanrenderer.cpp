@@ -1757,6 +1757,27 @@ void Preview3DVulkanRenderer::Impl::buildStaticGeometry(
                    QVector3D(float(frame.roomX1), float(frame.roomY1), z),
                    QVector3D(float(frame.roomX0), float(frame.roomY1), z),
                    QVector3D(0, 0, 1), srgbToLinear(QColor(40, 49, 61)), 1.0f);
+        // Invisible cuboid walls/ceiling: black/transparent unless hit by
+        // fixture light (marked with envMask 2 so ambient/sky is skipped).
+        const float x0 = float(frame.roomX0), x1 = float(frame.roomX1);
+        const float y0 = float(frame.roomY0), y1 = float(frame.roomY1);
+        const float z0 = float(frame.zFloor), z1 = float(frame.zTop);
+        const QVector4D wall = srgbToLinear(QColor(172, 176, 182));
+        appendQuad(*envTarget, QVector3D(x0, y1, z0), QVector3D(x1, y1, z0),
+                   QVector3D(x1, y1, z1), QVector3D(x0, y1, z1),
+                   QVector3D(0, -1, 0), wall, 2.0f);
+        appendQuad(*envTarget, QVector3D(x0, y0, z0), QVector3D(x1, y0, z0),
+                   QVector3D(x1, y0, z1), QVector3D(x0, y0, z1),
+                   QVector3D(0, 1, 0), wall, 2.0f);
+        appendQuad(*envTarget, QVector3D(x0, y0, z0), QVector3D(x0, y1, z0),
+                   QVector3D(x0, y1, z1), QVector3D(x0, y0, z1),
+                   QVector3D(1, 0, 0), wall, 2.0f);
+        appendQuad(*envTarget, QVector3D(x1, y0, z0), QVector3D(x1, y1, z0),
+                   QVector3D(x1, y1, z1), QVector3D(x1, y0, z1),
+                   QVector3D(-1, 0, 0), wall, 2.0f);
+        appendQuad(*envTarget, QVector3D(x0, y0, z1), QVector3D(x1, y0, z1),
+                   QVector3D(x1, y1, z1), QVector3D(x0, y1, z1),
+                   QVector3D(0, 0, -1), wall, 2.0f);
     }
     if (frame.stageX > 0.0 && frame.stageY > 0.0)
     {
@@ -2026,11 +2047,25 @@ void Preview3DVulkanRenderer::Impl::buildLights(
     const bool castShadows = (activeTier != Tier::Raster);
     auto appendLight = [&](const QVector3D &origin, const QVector3D &forward,
                            const QVector3D &linearColor, double intensity,
-                           double beamDeg) {
-        if (intensity <= 0.005 || linearColor.lengthSquared() <= 1e-12f ||
+                           double beamDeg, bool hardEdge) {
+        if (intensity <= 0.001 || linearColor.lengthSquared() <= 1e-12f ||
             out.size() >= P3D_MAX_LIGHTS)
             return;
-        const float halfAngle = qDegreesToRadians(qBound(2.0, beamDeg, 170.0) * 0.5f);
+        const double halfDeg = qBound(1.0, beamDeg * 0.5, 85.0);
+        double outerDeg, innerDeg;
+        if (hardEdge)
+        {
+            outerDeg = qMin(89.0, halfDeg * 1.05);
+            innerDeg = halfDeg * 0.75;
+        }
+        else
+        {
+            // Washes/PARs/bars/strobes fade out gradually; only spot moving
+            // heads and lasers keep a tight beam border.
+            innerDeg = qMax(0.5, halfDeg * 0.20);
+            outerDeg = qMin(88.0, halfDeg * 1.7 + 5.0);
+        }
+        outerDeg = qMax(outerDeg, innerDeg + 0.25);
         P3DLight light{};
         light.origin[0] = origin.x(); light.origin[1] = origin.y();
         light.origin[2] = origin.z(); light.origin[3] = 0.0f; // spot
@@ -2041,8 +2076,8 @@ void Preview3DVulkanRenderer::Impl::buildLights(
         light.colorIntensity[1] = linearColor.y();
         light.colorIntensity[2] = linearColor.z();
         light.colorIntensity[3] = float(intensity);
-        light.params[0] = qCos(halfAngle * 1.05f);
-        light.params[1] = qCos(halfAngle * 0.75f);
+        light.params[0] = float(qCos(qDegreesToRadians(outerDeg)));
+        light.params[1] = float(qCos(qDegreesToRadians(innerDeg)));
         light.params[2] = 0.05f;
         light.params[3] = castShadows ? 1.0f : 0.0f;
         out.push_back(light);
@@ -2062,6 +2097,10 @@ void Preview3DVulkanRenderer::Impl::buildLights(
         if (fi.live && fi.liveDirValid)
             forward = fi.liveDir.normalized();
         const double forwardOffset = qMax(0.05f, fi.size.y()) * 0.5 + 0.02;
+        const bool hardEdge = (fi.model == FixtureModel::MovingHead ||
+                               fi.model == FixtureModel::Scanner ||
+                               fi.model == FixtureModel::Laser);
+        const double powerScale = qBound(0.05, double(fi.lightPowerScale), 4.0);
 
         if (fi.live)
         {
@@ -2069,7 +2108,7 @@ void Preview3DVulkanRenderer::Impl::buildLights(
             {
                 appendLight(fi.pos + forward * float(forwardOffset), forward,
                             srgbToLinear(fi.lightColor).toVector3D(),
-                            fi.lightIntensity, fi.beamDeg);
+                            fi.lightIntensity * powerScale, fi.beamDeg, hardEdge);
             }
             else if (!fi.liveHeads.isEmpty())
             {
@@ -2112,20 +2151,22 @@ void Preview3DVulkanRenderer::Impl::buildLights(
                             : 0.0f;
                     const QVector3D origin = fi.pos + rot.rotatedVector(QVector3D(lx, 0.0f, lz))
                             + forward * float(forwardOffset);
-                    appendLight(origin, forward, linear, headIntensity, fi.beamDeg);
+                    appendLight(origin, forward, linear, headIntensity * powerScale,
+                                fi.beamDeg, hardEdge);
                 }
             }
             else
             {
                 appendLight(fi.pos + forward * float(forwardOffset), forward,
                             srgbToLinear(fi.liveColor).toVector3D(),
-                            fi.liveIntensity, fi.beamDeg);
+                            fi.liveIntensity * powerScale, fi.beamDeg, hardEdge);
             }
         }
         else if (frame.beamPreview)
         {
             appendLight(fi.pos + forward * float(forwardOffset), forward,
-                        srgbToLinear(fi.color).toVector3D(), 1.0, fi.beamDeg);
+                        srgbToLinear(fi.color).toVector3D(),
+                            powerScale, fi.beamDeg, hardEdge);
         }
     }
 }

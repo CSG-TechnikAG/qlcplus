@@ -148,6 +148,7 @@ void Preview3DCore_Test::sceneSnapshotRoundTrip()
     cap.resources << QColor(255, 0, 0) << 5 << QStringLiteral("x");
     channel.capabilities << cap;
     desc.channels << channel;
+    desc.powerWatts = 250.0;
     desc.calibration.valid = true;
     desc.calibration.panK = 1.25;
     desc.calibration.position = QVector3D(1, 2, 3);
@@ -225,6 +226,8 @@ void Preview3DCore_Test::sceneSnapshotRoundTrip()
     QCOMPARE(p.calibration.valid, true);
     QCOMPARE(p.calibration.panK, 1.5);
     QCOMPARE(p.calibration.dimmerChannel, 0);
+    QCOMPARE(decoded.descriptors.size(), 1);
+    QCOMPARE(decoded.descriptors.at(0).powerWatts, 250.0);
     QCOMPARE(decoded.assetHashes, scene.assetHashes);
 
     // Re-encoding the decoded snapshot must be deterministic.

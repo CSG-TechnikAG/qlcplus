@@ -301,9 +301,18 @@ struct FixtureDescriptor
     bool tiltInvert = false;
     bool panSwap = false;
     bool tiltSwap = false;
+    double powerWatts = 0.0;           // fixture/mode power consumption, 0 = unknown
     QVector<int> smokeOutputChannels;
     FixtureCalibration calibration;
 };
+
+inline double fixturePowerScale(const FixtureDescriptor &descriptor)
+{
+    if (!(descriptor.powerWatts > 0.0) || !qIsFinite(descriptor.powerWatts))
+        return 1.0;
+    const double perHead = descriptor.powerWatts / double(qMax(1, descriptor.headCount));
+    return qBound(0.05, perHead / 100.0, 4.0);
+}
 
 enum class EmitterKind : quint8
 {
