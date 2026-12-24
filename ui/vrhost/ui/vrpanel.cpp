@@ -4,9 +4,13 @@
 */
 
 #include <QCoreApplication>
+#include <QFile>
 #include <QFontMetrics>
+#include <QHash>
 #include <QPainter>
 #include <QPainterPath>
+#include <QPixmap>
+#include <QSvgRenderer>
 #include <QtMath>
 
 #include "vrpanel.h"
@@ -538,102 +542,67 @@ QString VrPanel::pressedId() const
 
 namespace
 {
-void drawVrIcon(QPainter &p, const QRectF &box, VrIconType icon, const QColor &color)
+QString vrIconName(VrIconType icon)
 {
-    const QPointF c = box.center();
-    const double s = qMin(box.width(), box.height()) * 0.5;
-    p.save();
-    p.setPen(QPen(color, qMax(2.0, s * 0.13), Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
-    p.setBrush(Qt::NoBrush);
     switch (icon)
     {
-    case VrIconType::Select:
+    case VrIconType::Select:  return QStringLiteral("crosshair");
+    case VrIconType::Truss:   return QStringLiteral("frame");
+    case VrIconType::Link:    return QStringLiteral("vr-link");
+    case VrIconType::Fixture: return QStringLiteral("fixtures");
+    case VrIconType::Align:   return QStringLiteral("vr-align");
+    case VrIconType::Cog:     return QStringLiteral("settings-2");
+    default: return QString();
+    }
+}
+
+QPixmap renderVrIcon(VrIconType icon, bool enabled, bool active)
+{
+    const QString name = vrIconName(icon);
+    if (name.isEmpty())
+        return QPixmap();
+    const QString key = QStringLiteral("%1:%2:%3").arg(name).arg(enabled ? 1 : 0).arg(active ? 1 : 0);
+    static QHash<QString, QPixmap> cache;
+    if (cache.contains(key))
+        return cache.value(key);
+    const QString customPath = QStringLiteral(":/icons/custom/%1.svg").arg(name);
+    const QString lucidePath = QStringLiteral(":/icons/lucide/%1.svg").arg(name);
+    const bool custom = QFile::exists(customPath);
+    QFile file(custom ? customPath : lucidePath);
+    if (!file.open(QIODevice::ReadOnly))
+        return QPixmap();
+    QByteArray data = file.readAll();
+    file.close();
+
+    const QColor primary = !enabled ? QColor(104, 112, 122)
+                                    : (active ? QColor(245, 250, 255) : QColor(202, 224, 246));
+    const QColor secondary = !enabled ? QColor(92, 100, 110)
+                                      : (active ? QColor(214, 238, 255) : QColor(146, 176, 202));
+    const QColor accent = !enabled ? QColor(88, 96, 106)
+                                   : (active ? QColor(178, 232, 255) : QColor(74, 154, 230));
+    QImage image(72, 72, QImage::Format_ARGB32_Premultiplied);
+    image.fill(Qt::transparent);
+    if (custom)
     {
-        QPainterPath path;
-        path.moveTo(c.x() - s * 0.42, c.y() - s * 0.78);
-        path.lineTo(c.x() - s * 0.42, c.y() + s * 0.62);
-        path.lineTo(c.x() - s * 0.05, c.y() + s * 0.25);
-        path.lineTo(c.x() + s * 0.22, c.y() + s * 0.78);
-        path.lineTo(c.x() + s * 0.46, c.y() + s * 0.64);
-        path.lineTo(c.x() + s * 0.18, c.y() + s * 0.12);
-        path.lineTo(c.x() + s * 0.68, c.y() + s * 0.02);
-        path.closeSubpath();
-        p.setBrush(color);
-        p.drawPath(path);
-        break;
+        data.replace("%PRIMARY%", primary.name().toLatin1());
+        data.replace("%SECONDARY%", secondary.name().toLatin1());
+        data.replace("%ACCENT%", accent.name().toLatin1());
+        data.replace("%FILL%", accent.name().toLatin1());
+        QSvgRenderer renderer(data);
+        QPainter painter(&image);
+        renderer.render(&painter);
     }
-    case VrIconType::Truss:
+    else
     {
-        const QRectF r(c.x() - s * 0.72, c.y() - s * 0.58, s * 1.44, s * 1.16);
-        p.drawRect(r);
-        p.drawLine(r.topLeft(), r.bottomRight());
-        p.drawLine(r.topRight(), r.bottomLeft());
-        p.drawLine(r.left() + r.width() * 0.25, r.top(),
-                   r.left() + r.width() * 0.25, r.bottom());
-        p.drawLine(r.right() - r.width() * 0.25, r.top(),
-                   r.right() - r.width() * 0.25, r.bottom());
-        break;
+        QSvgRenderer renderer(data);
+        QPainter painter(&image);
+        renderer.render(&painter);
+        painter.setCompositionMode(QPainter::CompositionMode_SourceIn);
+        painter.fillRect(image.rect(), primary);
     }
-    case VrIconType::Link:
-    {
-        p.translate(c);
-        p.rotate(-38.0);
-        p.setPen(QPen(color, qMax(2.0, s * 0.15), Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
-        p.drawRoundedRect(QRectF(-s * 0.82, -s * 0.34, s * 1.02, s * 0.68), s * 0.32, s * 0.32);
-        p.drawRoundedRect(QRectF(-s * 0.20, -s * 0.34, s * 1.02, s * 0.68), s * 0.32, s * 0.32);
-        break;
-    }
-    case VrIconType::Fixture:
-    {
-        const QPointF lamp(c.x(), c.y() - s * 0.28);
-        p.setBrush(color);
-        p.drawEllipse(lamp, s * 0.36, s * 0.36);
-        p.setBrush(Qt::NoBrush);
-        p.drawLine(lamp + QPointF(0, s * 0.45), lamp + QPointF(0, s * 0.82));
-        p.drawLine(lamp + QPointF(-s * 0.60, s * 0.15), lamp + QPointF(-s * 0.30, s * 0.42));
-        p.drawLine(lamp + QPointF(s * 0.60, s * 0.15), lamp + QPointF(s * 0.30, s * 0.42));
-        p.drawLine(lamp + QPointF(0, s * 0.42), QPointF(c.x(), c.y() + s * 0.80));
-        break;
-    }
-    case VrIconType::Align:
-    {
-        const QPointF corner(c.x() - s * 0.52, c.y() + s * 0.52);
-        p.drawLine(corner, QPointF(c.x() + s * 0.68, corner.y()));
-        p.drawLine(corner, QPointF(corner.x(), c.y() - s * 0.68));
-        p.setBrush(color);
-        p.drawEllipse(corner, s * 0.14, s * 0.14);
-        p.drawEllipse(QPointF(c.x() + s * 0.45, c.y() - s * 0.45), s * 0.12, s * 0.12);
-        p.setBrush(Qt::NoBrush);
-        p.drawLine(QPointF(corner.x() + s * 0.12, corner.y() - s * 0.12),
-                   QPointF(c.x() + s * 0.36, c.y() - s * 0.36));
-        break;
-    }
-    case VrIconType::Cog:
-    {
-        QPainterPath path;
-        for (int i = 0; i < 16; ++i)
-        {
-            const double a = i * M_PI / 8.0;
-            const double r = (i % 2 == 0) ? s * 0.86 : s * 0.62;
-            const QPointF pt(c.x() + qCos(a) * r, c.y() + qSin(a) * r);
-            if (i == 0)
-                path.moveTo(pt);
-            else
-                path.lineTo(pt);
-        }
-        path.closeSubpath();
-        p.setBrush(color);
-        p.setPen(QPen(color, qMax(1.5, s * 0.08)));
-        p.drawPath(path);
-        p.setBrush(QColor(24, 32, 44));
-        p.setPen(QPen(color, qMax(2.0, s * 0.13)));
-        p.drawEllipse(c, s * 0.29, s * 0.29);
-        break;
-    }
-    default:
-        break;
-    }
-    p.restore();
+    QPixmap pm = QPixmap::fromImage(image);
+    cache.insert(key, pm);
+    return pm;
 }
 }
 
@@ -647,6 +616,7 @@ QImage VrPanel::render(double scale) const
     QPainter p(&image);
     p.setRenderHint(QPainter::Antialiasing, true);
     p.setRenderHint(QPainter::TextAntialiasing, true);
+    p.setRenderHint(QPainter::SmoothPixmapTransform, true);
     p.scale(scale, scale);
 
     QPainterPath bg;
@@ -805,10 +775,10 @@ QImage VrPanel::render(double scale) const
             p.setPen(QPen(border, w.boolValue ? 2.4 : 1.5));
             p.setBrush(fill);
             p.drawRoundedRect(r.adjusted(2, 2, -2, -2), 14, 14);
-            const QColor iconColor = w.enabled ? (w.boolValue ? QColor(240, 248, 255)
-                                                              : QColor(196, 220, 244))
-                                               : QColor(104, 112, 122);
-            drawVrIcon(p, QRectF(r.center().x() - 30, r.top() + 12, 60, 60), w.icon, iconColor);
+            const QPixmap iconPixmap = renderVrIcon(w.icon, w.enabled, w.boolValue);
+            const QRectF iconBox(r.center().x() - 31, r.top() + 11, 62, 62);
+            if (!iconPixmap.isNull())
+                p.drawPixmap(iconBox.toRect(), iconPixmap);
             QFont iconTextFont;
             iconTextFont.setPixelSize(17);
             p.setFont(iconTextFont);

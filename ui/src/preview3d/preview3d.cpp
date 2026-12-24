@@ -159,11 +159,11 @@ Preview3D::Preview3D(QWidget *parent, Doc *doc)
     m_settingsAction->setToolTip(tr("3D Preview settings and diagnostics"));
     connect(m_settingsAction, &QAction::triggered, this, &Preview3D::slotSettings);
 
-    m_environmentAction = m_toolbar->addAction(AppIcons::icon("3dview", 24), tr("Environment"));
+    m_environmentAction = m_toolbar->addAction(AppIcons::icon("preview-3d", 24), tr("Environment"));
     m_environmentAction->setToolTip(tr("Import and align a 3D environment model"));
     connect(m_environmentAction, &QAction::triggered, this, &Preview3D::slotEnvironment);
 
-    m_vrAction = m_toolbar->addAction(AppIcons::icon("3dview", 24), tr("Start VR"));
+    m_vrAction = m_toolbar->addAction(AppIcons::icon("vr-headset", 24), tr("Start VR"));
     m_vrAction->setVisible(false);
     m_vrAction->setToolTip(tr("Start the isolated OpenXR VR host"));
     connect(m_vrAction, &QAction::triggered, this, &Preview3D::slotVrToggled);
@@ -1341,6 +1341,7 @@ void Preview3D::updateVrUi()
             const bool active = state == preview3d::vr::VrState::Starting ||
                     state == preview3d::vr::VrState::Running || stopping;
             m_vrAction->setText(active ? tr("Stop VR") : tr("Start VR"));
+            m_vrAction->setIcon(AppIcons::icon(active ? "power-off" : "vr-headset", 24));
             m_vrAction->setEnabled(stopping ? false :
                                    (state == preview3d::vr::VrState::Available ||
                                     state == preview3d::vr::VrState::Failed ||

@@ -57,6 +57,8 @@
 #include <QDataStream>
 #include <QDoubleSpinBox>
 #include <QCheckBox>
+#include <QPushButton>
+#include <QTabWidget>
 #include <QLabel>
 #include <QSignalSpy>
 #include <cstring>
@@ -1975,6 +1977,13 @@ void Preview3D_Test::vrSettingsDialogAndDisabledDefault()
             if (label->text().contains("alpha-blend"))
                 foundExplanation = true;
         QVERIFY(foundExplanation);
+        QTabWidget *tabs = dialog2.findChild<QTabWidget *>();
+        QVERIFY(tabs != NULL);
+        QVERIFY(tabs->count() >= 3);
+        QPushButton *envButton = dialog2.findChild<QPushButton *>("preview3dEnvironmentButton");
+        QVERIFY(envButton != NULL);
+        QVERIFY(!envButton->icon().isNull());
+        QVERIFY(!page.vrAction()->icon().isNull());
     }
     settings.remove("preview3d/vr");
     settings.sync();

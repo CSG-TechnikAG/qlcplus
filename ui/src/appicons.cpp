@@ -257,7 +257,7 @@ Purpose purposeForName(const QString &name)
     if (name == "virtual-console")   return Console;
     if (name == "simple-desk")       return Desk;
     if (name == "stage-geometry")    return Geometry;
-    if (name == "preview-3d")        return Preview3D;
+    if (name == "preview-3d" || name == "vr-headset") return Preview3D;
     if (name == "inputs-outputs")    return IO;
     if (name == "address-tool")      return AddressTool;
     if (name == "dump-dmx")          return DumpDmx;

@@ -22,10 +22,12 @@
 #include <QPlainTextEdit>
 #include <QPushButton>
 #include <QStandardItemModel>
+#include <QTabWidget>
 #include <QTextStream>
 #include <QVBoxLayout>
 
 #include "preview3dsettingsdialog.h"
+#include "appicons.h"
 
 Preview3DSettingsDialog::Preview3DSettingsDialog(const Preview3DRenderSettings &settings,
                                                  bool gpuAvailable,
@@ -50,10 +52,14 @@ Preview3DSettingsDialog::Preview3DSettingsDialog(const Preview3DRenderSettings &
 {
     setWindowTitle(tr("3D Preview Settings"));
     setModal(true);
-    setMinimumSize(720, 660);
-    resize(780, 700);
+    setMinimumSize(760, 580);
+    resize(820, 680);
 
     QVBoxLayout *layout = new QVBoxLayout(this);
+    QTabWidget *tabs = new QTabWidget(this);
+
+    QWidget *renderTab = new QWidget(tabs);
+    QVBoxLayout *renderTabLayout = new QVBoxLayout(renderTab);
 
     QGroupBox *renderBox = new QGroupBox(tr("Renderer and quality"), this);
     QFormLayout *renderForm = new QFormLayout(renderBox);
@@ -106,7 +112,7 @@ Preview3DSettingsDialog::Preview3DSettingsDialog(const Preview3DRenderSettings &
     m_hazeCheck->setChecked(settings.haze);
     renderForm->addRow(QString(), m_hazeCheck);
 
-    layout->addWidget(renderBox);
+    renderTabLayout->addWidget(renderBox);
 
     QGroupBox *overlayBox = new QGroupBox(tr("View overlays"), this);
     QVBoxLayout *overlayLayout = new QVBoxLayout(overlayBox);
@@ -119,18 +125,23 @@ Preview3DSettingsDialog::Preview3DSettingsDialog(const Preview3DRenderSettings &
     overlayLayout->addWidget(m_hintsCheck);
     overlayLayout->addWidget(m_statusCheck);
     overlayLayout->addWidget(m_fpsCheck);
-    layout->addWidget(overlayBox);
+    renderTabLayout->addWidget(overlayBox);
 
     if (gpuAvailable == false)
     {
         QLabel *warning = new QLabel(
                     tr("OpenGL 3.3 core is not available. The software renderer is the guaranteed "
-                       "fallback and will be used if the GPU cannot start."), this);
+                       "fallback and will be used if the GPU cannot start."), renderTab);
         warning->setWordWrap(true);
         warning->setStyleSheet(QStringLiteral("color: #e0b060;"));
-        layout->addWidget(warning);
+        renderTabLayout->addWidget(warning);
     }
+    renderTabLayout->addStretch();
+    tabs->addTab(renderTab, AppIcons::icon("preview-3d", 16), tr("Renderer"));
 
+    QWidget *diagnosticsTab = new QWidget(tabs);
+    QVBoxLayout *diagnosticsTabLayout = new QVBoxLayout(diagnosticsTab);
+    diagnosticsTabLayout->setContentsMargins(0, 0, 0, 0);
     QGroupBox *diagnosticsBox = new QGroupBox(tr("Active backend and diagnostics"), this);
     QVBoxLayout *diagnosticsLayout = new QVBoxLayout(diagnosticsBox);
 
@@ -163,15 +174,23 @@ Preview3DSettingsDialog::Preview3DSettingsDialog(const Preview3DRenderSettings &
     QPushButton *saveButton = new QPushButton(tr("Save diagnostics..."), diagnosticsBox);
     QPushButton *captureButton = new QPushButton(tr("Capture preview..."), diagnosticsBox);
     QPushButton *environmentButton = new QPushButton(tr("Environment..."), diagnosticsBox);
+    environmentButton->setObjectName("preview3dEnvironmentButton");
+    copyButton->setIcon(AppIcons::icon("copy", 16));
+    saveButton->setIcon(AppIcons::icon("save", 16));
+    captureButton->setIcon(AppIcons::icon("image", 16));
+    environmentButton->setIcon(AppIcons::icon("preview-3d", 16));
     actionLayout->addWidget(copyButton);
     actionLayout->addWidget(saveButton);
     actionLayout->addWidget(captureButton);
     actionLayout->addWidget(environmentButton);
     actionLayout->addStretch();
     diagnosticsLayout->addLayout(actionLayout);
-    layout->addWidget(diagnosticsBox, 1);
+    diagnosticsTabLayout->addWidget(diagnosticsBox);
+    tabs->addTab(diagnosticsTab, AppIcons::icon("monitor-cog", 16), tr("Diagnostics"));
 
-    QGroupBox *vrBox = new QGroupBox(tr("VR mode"), this);
+    QWidget *vrTab = new QWidget(tabs);
+    QVBoxLayout *vrTabLayout = new QVBoxLayout(vrTab);
+    QGroupBox *vrBox = new QGroupBox(tr("VR mode"), vrTab);
     QFormLayout *vrForm = new QFormLayout(vrBox);
     QLabel *vrInfo = new QLabel(vrBox);
     vrInfo->setWordWrap(true);
@@ -255,10 +274,14 @@ Preview3DSettingsDialog::Preview3DSettingsDialog(const Preview3DRenderSettings &
     vrForm->addRow(QString(), m_hapticsCheck);
 
     m_setupCheckButton = new QPushButton(tr("Check my VR setup..."), vrBox);
+    m_setupCheckButton->setIcon(AppIcons::icon("vr-headset", 16));
     vrForm->addRow(QString(), m_setupCheckButton);
     connect(m_setupCheckButton, &QPushButton::clicked,
             this, &Preview3DSettingsDialog::setupCheckRequested);
-    layout->insertWidget(0, vrBox);
+    vrTabLayout->addWidget(vrBox);
+    vrTabLayout->addStretch();
+    tabs->addTab(vrTab, AppIcons::icon("vr-headset", 16), tr("VR Mode"));
+    layout->addWidget(tabs, 1);
 
     QDialogButtonBox *buttons = new QDialogButtonBox(
                 QDialogButtonBox::Ok | QDialogButtonBox::Cancel | QDialogButtonBox::Reset, this);

@@ -37,6 +37,7 @@ if(QLC_BUILD_VR)
     target_link_libraries(qlcplusvrhostlib PUBLIC
         Qt${QT_MAJOR_VERSION}::Core
         Qt${QT_MAJOR_VERSION}::Gui
+        Qt${QT_MAJOR_VERSION}::Svg
         qlcplusvripc
         qlcpluspreview3dcore
     )
@@ -48,6 +49,16 @@ if(QLC_BUILD_VR)
         host/hostscene.cpp host/hostscene.h
         xr/xrsession.cpp xr/xrsession.h
     )
+    qt_add_resources(qlcplus-vr-host "vrhost_icons"
+        PREFIX "/icons"
+        BASE "${CMAKE_CURRENT_SOURCE_DIR}/ui/icons"
+        FILES
+            ui/icons/lucide/crosshair.svg
+            ui/icons/lucide/frame.svg
+            ui/icons/lucide/settings-2.svg
+            ui/icons/custom/fixtures.svg
+            ui/icons/custom/vr-link.svg
+            ui/icons/custom/vr-align.svg)
     target_compile_features(qlcplus-vr-host PRIVATE cxx_std_17)
     target_include_directories(qlcplus-vr-host PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/host
