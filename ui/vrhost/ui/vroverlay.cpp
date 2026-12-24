@@ -9,6 +9,7 @@
 #include <QRadialGradient>
 #include <QTransform>
 #include <QtMath>
+#include <algorithm>
 
 #include "vroverlay.h"
 
@@ -57,6 +58,181 @@ QPointF projectOrClamp(const Projector &p, const QVector3D &world)
 }
 
 } // namespace
+
+QColor shadeColor(const QColor &base, double light)
+{
+    const double k = qBound(0.35, light, 1.35);
+    return QColor(qBound(0, int(base.red() * k), 255),
+                  qBound(0, int(base.green() * k), 255),
+                  qBound(0, int(base.blue() * k), 255),
+                  base.alpha());
+}
+
+void paintControllerModel(QPainter &p, const Projector &proj,
+                          const VrOverlayController &ctrl)
+{
+    if (!ctrl.valid)
+        return;
+    const QVector3D center = ctrl.pos;
+    const QQuaternion rot = ctrl.rot;
+    const QVector3D lightDir = (proj.up * 0.85f - proj.forward * 0.25f +
+                                proj.right * 0.35f).normalized();
+    auto world = [&](const QVector3D &local) {
+        return center + rot.rotatedVector(local);
+    };
+    auto visiblePoint = [&](const QVector3D &w, QPointF &out) {
+        return proj.project(w, out);
+    };
+    struct Face
+    {
+        QVector3D pts[4];
+        int count = 0;
+        QColor color;
+        double depth = 0.0;
+    };
+    QList<Face> faces;
+    auto addFace = [&](const QVector<QVector3D> &localPts, const QColor &base,
+                       const QVector3D &outwardHintLocal) {
+        if (localPts.size() < 3)
+            return;
+        QVector3D wp[4];
+        QPointF pp[4];
+        for (int i = 0; i < localPts.size() && i < 4; ++i)
+        {
+            wp[i] = world(localPts.at(i));
+            if (!visiblePoint(wp[i], pp[i]))
+                return;
+        }
+        QVector3D normal = QVector3D::crossProduct(wp[1] - wp[0], wp[2] - wp[0]).normalized();
+        if (normal.lengthSquared() < 1e-5f)
+            return;
+        const QVector3D outward = rot.rotatedVector(outwardHintLocal).normalized();
+        if (QVector3D::dotProduct(normal, outward) < 0.0f)
+            normal = -normal;
+        const QVector3D avg = (wp[0] + wp[1] + wp[2] + (localPts.size() > 3 ? wp[3] : wp[0])) *
+                (localPts.size() > 3 ? 0.25f : 0.333f);
+        if (QVector3D::dotProduct(normal, (proj.eye - avg).normalized()) <= 0.0f)
+            return;
+        const double light = 0.52 + 0.55 * qMax(0.0f, QVector3D::dotProduct(normal, lightDir));
+        Face f;
+        f.count = localPts.size();
+        for (int i = 0; i < f.count; ++i)
+            f.pts[i] = wp[i];
+        f.color = shadeColor(base, light);
+        f.depth = QVector3D::dotProduct(avg - proj.eye, proj.forward);
+        faces << f;
+    };
+
+    const QColor shell(64u, 73u, 88u, 248u);
+    const QColor shellDark(42u, 49u, 62u, 248u);
+    struct Ring { float y, rx, rz, zOff; };
+    const Ring rings[] = {
+        { -0.072f, 0.011f, 0.010f, 0.000f },
+        { -0.052f, 0.021f, 0.017f, 0.002f },
+        { -0.018f, 0.027f, 0.022f, 0.004f },
+        { 0.020f, 0.030f, 0.023f, 0.004f },
+        { 0.058f, 0.032f, 0.021f, 0.002f },
+        { 0.086f, 0.024f, 0.015f, 0.000f },
+        { 0.100f, 0.010f, 0.007f, 0.000f }
+    };
+    const int nr = int(sizeof(rings) / sizeof(rings[0]));
+    const int segs = 10;
+    QVector3D verts[7][10];
+    for (int r = 0; r < nr; ++r)
+    {
+        for (int s = 0; s < segs; ++s)
+        {
+            const float a = float(2.0 * M_PI * s / segs);
+            verts[r][s] = QVector3D(rings[r].rx * qCos(a), rings[r].y,
+                                    rings[r].zOff + rings[r].rz * qSin(a));
+        }
+    }
+    for (int r = 0; r < nr - 1; ++r)
+    {
+        for (int s = 0; s < segs; ++s)
+        {
+            const int s1 = (s + 1) % segs;
+            QVector<QVector3D> quad;
+            quad << verts[r][s] << verts[r + 1][s] << verts[r + 1][s1] << verts[r][s1];
+            const QVector3D mid = (verts[r][s] + verts[r][s1] + verts[r + 1][s]) * 0.333f;
+            QVector3D outward(mid.x(), 0.0f, mid.z() - rings[r].zOff);
+            if (outward.lengthSquared() < 1e-6f)
+                outward = QVector3D(0, 0, 1);
+            addFace(quad, (r == 0 || r == nr - 2) ? shellDark : shell, outward.normalized());
+        }
+    }
+    // End caps.
+    for (int end = 0; end < 2; ++end)
+    {
+        const int r = end == 0 ? 0 : nr - 1;
+        for (int s = 0; s < segs; ++s)
+        {
+            const int s1 = (s + 1) % segs;
+            QVector<QVector3D> tri;
+            tri << QVector3D(0, rings[r].y, rings[r].zOff) << verts[r][s] << verts[r][s1];
+            addFace(tri, shellDark, QVector3D(0, end == 0 ? -1 : 1, 0));
+        }
+    }
+    std::sort(faces.begin(), faces.end(), [](const Face &a, const Face &b) {
+        return a.depth > b.depth;
+    });
+    p.setPen(QPen(QColor(14, 20, 28, 230), 1.0));
+    for (const Face &f : faces)
+    {
+        QPolygonF poly;
+        for (int i = 0; i < f.count; ++i)
+        {
+            QPointF pt;
+            if (proj.project(f.pts[i], pt))
+                poly << pt;
+        }
+        if (poly.size() < 3)
+            continue;
+        p.setBrush(f.color);
+        p.setPen(QPen(QColor(14, 20, 28, 220), 1.0));
+        p.drawPolygon(poly);
+    }
+
+    // Raised controls: thumbstick, face buttons, trigger and a front accent.
+    auto drawDisc = [&](const QVector3D &cLocal, const QVector3D &nLocal,
+                        double radius, const QColor &base) {
+        const QVector3D cw = world(cLocal);
+        const QVector3D nw = rot.rotatedVector(nLocal).normalized();
+        if (QVector3D::dotProduct(nw, (proj.eye - cw).normalized()) <= 0.02f)
+            return;
+        QVector3D t1 = QVector3D::crossProduct(nLocal, QVector3D(0, 1, 0));
+        if (t1.lengthSquared() < 1e-4f)
+            t1 = QVector3D::crossProduct(nLocal, QVector3D(1, 0, 0));
+        t1.normalize();
+        const QVector3D t2 = QVector3D::crossProduct(nLocal, t1).normalized();
+        QPolygonF poly;
+        for (int i = 0; i < 12; ++i)
+        {
+            const float a = float(2.0 * M_PI * i / 12.0);
+            const QVector3D local = cLocal + (t1 * qCos(a) + t2 * qSin(a)) * float(radius);
+            QPointF pt;
+            if (!proj.project(world(local), pt))
+                return;
+            poly << pt;
+        }
+        const double light = 0.55 + 0.55 * qMax(0.0f, QVector3D::dotProduct(nw, lightDir));
+        p.setBrush(shadeColor(base, light));
+        p.setPen(QPen(QColor(16, 22, 30, 220), 1.0));
+        p.drawPolygon(poly);
+    };
+    drawDisc(QVector3D(0.0f, 0.050f, 0.030f), QVector3D(0, 0, 1), 0.012, QColor(38, 44, 54));
+    drawDisc(QVector3D(0.0f, 0.050f, 0.038f), QVector3D(0, 0, 1), 0.0085, QColor(92, 104, 120));
+    drawDisc(QVector3D(-0.013f, 0.080f, 0.021f), QVector3D(0, 0.15f, 1), 0.0065,
+             QColor(128, 205, 255));
+    drawDisc(QVector3D(0.014f, 0.084f, 0.020f), QVector3D(0, 0.15f, 1), 0.0065,
+             QColor(140, 225, 170));
+    drawDisc(QVector3D(0.0f, 0.060f, -0.021f), QVector3D(0, 0.1f, -1), 0.011,
+             ctrl.triggerDown ? QColor(120, 245, 185) : QColor(86, 96, 110));
+    drawDisc(QVector3D(-0.031f, 0.020f, 0.004f), QVector3D(-1, 0, 0), 0.007,
+             QColor(78, 88, 102));
+    drawDisc(QVector3D(0.0f, 0.101f, 0.0f), QVector3D(0, 1, 0), 0.0055,
+             QColor(165, 215, 245));
+}
 
 void paintVrOverlay(QImage &image, const VrOverlayFrame &frame)
 {
@@ -218,31 +394,36 @@ void paintVrOverlay(QImage &image, const VrOverlayFrame &frame)
         }
     }
 
-    // Controllers and aim rays.
+    // Controllers: stylized 3D model plus aim ray ending at the first hit.
     for (int i = 0; i < 2; ++i)
     {
         const VrOverlayController &ctrl = frame.controllers[i];
         if (!ctrl.valid)
             continue;
-        const QPointF c = projectOrClamp(proj, ctrl.pos);
-        const QColor color = ctrl.triggerDown ? QColor(120, 240, 180) : QColor(90, 170, 240);
-        p.setPen(QPen(color, 2.0));
-        p.setBrush(QColor(color.red(), color.green(), color.blue(), 120));
-        p.drawEllipse(c, 9, 9);
-        const QVector3D front = ctrl.rot.rotatedVector(QVector3D(0, 1, 0));
-        const QPointF c2 = projectOrClamp(proj, ctrl.pos + front * 0.08f);
-        p.setPen(QPen(color.lighter(140), 3.0));
-        p.drawLine(c, c2);
+        paintControllerModel(p, proj, ctrl);
         if (ctrl.aimValid)
         {
-            const QVector3D end = ctrl.aimOrigin + ctrl.aimDirection.normalized() * 3.0f;
+            const QVector3D dir = ctrl.aimDirection.normalized();
+            const QVector3D end = ctrl.hasRayEnd ? ctrl.rayEnd
+                                                 : ctrl.aimOrigin + dir * 3.0f;
             const QPointF a = projectOrClamp(proj, ctrl.aimOrigin);
             const QPointF b = projectOrClamp(proj, end);
             QColor rayColor(120, 220, 255, 170);
             if (ctrl.triggerDown)
-                rayColor = QColor(140, 255, 190, 210);
-            p.setPen(QPen(rayColor, 1.6));
+                rayColor = QColor(140, 255, 190, 215);
+            else if (ctrl.rayClickable)
+                rayColor = QColor(170, 240, 255, 210);
+            p.setPen(QPen(rayColor, 1.7));
+            p.setBrush(Qt::NoBrush);
             p.drawLine(a, b);
+            if (ctrl.hasRayEnd && ctrl.rayHit && ctrl.rayClickable)
+            {
+                QColor dotColor = ctrl.triggerDown
+                        ? QColor(150, 255, 200) : QColor(185, 245, 255);
+                p.setPen(QPen(QColor(10, 18, 26, 230), 1.5));
+                p.setBrush(dotColor);
+                p.drawEllipse(b, 6.0, 6.0);
+            }
         }
     }
 

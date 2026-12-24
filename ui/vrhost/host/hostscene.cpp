@@ -221,6 +221,19 @@ bool HostSceneTranslator::raycastEnvironment(const QVector3D &origin,
     return true;
 }
 
+bool HostSceneTranslator::raycastScene(const QVector3D &origin,
+                                       const QVector3D &direction,
+                                       CollisionHit &hit, double maxDistance) const
+{
+    hit = CollisionHit();
+    if (!m_collisionValid || maxDistance <= 0.0)
+        return false;
+    CollisionQuery query;
+    query.maxDistance = maxDistance;
+    hit = m_collision.closestHit(origin, direction, query);
+    return hit.hit;
+}
+
 Preview3DSceneFrame HostSceneTranslator::buildFrame(
         const QVector3D &eye, const QVector3D &target, const QVector3D &up,
         double fovY, const QSize &viewport, double devicePixelRatio,

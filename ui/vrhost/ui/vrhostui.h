@@ -56,6 +56,7 @@ enum class VrUiCommandType
     ComfortToggled,
     SnapChanged,
     HapticsToggled,
+    FreeLookToggled,
     QualityTierChanged,
     EnvironmentOffsetChanged,
     EnvironmentYawChanged,

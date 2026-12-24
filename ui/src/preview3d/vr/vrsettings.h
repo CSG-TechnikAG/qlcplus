@@ -24,6 +24,7 @@ struct VrSettings
     double passthroughBlend = 0.0;     // 0..1, default opaque
     int snapTurnDegrees = 30;          // 0 = off, 15/30/45
     bool smoothTurn = false;
+    bool freeLook = true;              // right stick: smooth yaw + pitch
     double smoothTurnSpeed = 90.0;     // deg/s
     double movementSpeed = 2.0;        // m/s
     bool comfortVignette = true;

@@ -17,6 +17,7 @@ VrRigConfig VrRigConfig::fromSettings(const VrSettings &settings)
     VrRigConfig c;
     c.snapTurnDegrees = settings.snapTurnDegrees;
     c.smoothTurn = settings.smoothTurn;
+    c.freeLook = settings.freeLook;
     c.smoothTurnSpeed = settings.smoothTurnSpeed;
     c.movementSpeed = settings.movementSpeed;
     c.comfortVignette = settings.comfortVignette;
@@ -79,8 +80,10 @@ void VrOriginRig::reset()
     const QVector3D origin = defaultOriginPos();
     const double floorZ = floorHeightAt(origin.x(), origin.y());
     m_floorTarget = floorZ;
+    m_floorOriginZ = origin.z();
     m_state.originPos = origin;
     m_state.yawDeg = m_config.originYaw;
+    m_state.pitchDeg = 0.0;
     m_state.floorHeight = floorZ;
     m_state.vignette = 0.0;
     m_state.moving = false;
@@ -94,8 +97,10 @@ void VrOriginRig::recenter()
     const QVector3D origin = defaultOriginPos();
     const double floorZ = floorHeightAt(origin.x(), origin.y());
     m_floorTarget = floorZ;
+    m_floorOriginZ = origin.z();
     m_state.originPos = origin;
     m_state.yawDeg = 0.0;
+    m_state.pitchDeg = 0.0;
     m_state.floorHeight = floorZ;
     m_state.moving = false;
     m_state.turning = false;
@@ -103,20 +108,33 @@ void VrOriginRig::recenter()
     m_snapLatched = false;
 }
 
+QQuaternion VrOriginRig::rigRotation() const
+{
+    return (QQuaternion::fromAxisAndAngle(QVector3D(0, 0, 1), float(m_state.yawDeg)) *
+            QQuaternion::fromAxisAndAngle(QVector3D(1, 0, 0), float(m_state.pitchDeg))).normalized();
+}
+
 void VrOriginRig::rotateYaw(double deltaDegrees, const QVector3D &headPhysicalPos)
 {
     if (qAbs(deltaDegrees) < 1e-6)
         return;
     const QVector3D headWorld = physicalToWorld(headPhysicalPos);
-    const QQuaternion oldRot = QQuaternion::fromAxisAndAngle(QVector3D(0, 0, 1),
-                                                              float(m_state.yawDeg));
     m_state.yawDeg += deltaDegrees;
     while (m_state.yawDeg > 180.0) m_state.yawDeg -= 360.0;
     while (m_state.yawDeg <= -180.0) m_state.yawDeg += 360.0;
-    const QQuaternion newRot = QQuaternion::fromAxisAndAngle(QVector3D(0, 0, 1),
-                                                              float(m_state.yawDeg));
-    const QVector3D originOffset = oldRot.conjugated().rotatedVector(headWorld - m_state.originPos);
-    m_state.originPos = headWorld - newRot.rotatedVector(originOffset);
+    m_state.originPos = headWorld - rigRotation().rotatedVector(headPhysicalPos);
+}
+
+void VrOriginRig::rotatePitch(double deltaDegrees, const QVector3D &headPhysicalPos)
+{
+    if (qAbs(deltaDegrees) < 1e-6)
+        return;
+    const double next = qBound(-85.0, m_state.pitchDeg + deltaDegrees, 85.0);
+    if (qAbs(next - m_state.pitchDeg) < 1e-6)
+        return;
+    const QVector3D headWorld = physicalToWorld(headPhysicalPos);
+    m_state.pitchDeg = next;
+    m_state.originPos = headWorld - rigRotation().rotatedVector(headPhysicalPos);
 }
 
 void VrOriginRig::update(const QVector2D &leftStick, const QVector2D &rightStick,
@@ -146,12 +164,28 @@ void VrOriginRig::update(const QVector2D &leftStick, const QVector2D &rightStick
 
     double turnDelta = 0.0;
     bool turning = false;
-    if (m_config.smoothTurn)
+    if (m_config.freeLook)
+    {
+        const double tx = qAbs(turnStick.x()) > dz ? double(turnStick.x()) : 0.0;
+        const double ty = qAbs(turnStick.y()) > dz ? double(turnStick.y()) : 0.0;
+        const double step = m_config.smoothTurnSpeed * dtSeconds;
+        if (qAbs(tx) > 0.0)
+        {
+            rotateYaw(-tx * step, headPhysicalPos);
+            turning = true;
+        }
+        if (qAbs(ty) > 0.0)
+        {
+            rotatePitch(ty * step, headPhysicalPos);
+            turning = true;
+        }
+    }
+    else if (m_config.smoothTurn)
     {
         const double tx = qAbs(turnStick.x()) > dz ? double(turnStick.x()) : 0.0;
         if (qAbs(tx) > 0.0)
         {
-            turnDelta = tx * m_config.smoothTurnSpeed * dtSeconds;
+            rotateYaw(-tx * m_config.smoothTurnSpeed * dtSeconds, headPhysicalPos);
             turning = true;
         }
     }
@@ -186,15 +220,16 @@ void VrOriginRig::update(const QVector2D &leftStick, const QVector2D &rightStick
     if (qAbs(turnDelta) > 0.0001)
         rotateYaw(turnDelta, headPhysicalPos);
 
-    const double targetZ = m_floorTarget +
+    const double targetZ = m_floorTarget + m_config.originZ +
             (m_config.seatedMode ? m_config.seatedOffset : 0.0);
-    if (qAbs(m_state.originPos.z() - float(targetZ)) > 0.0005f)
+    if (qAbs(m_floorOriginZ - targetZ) > 0.0005)
     {
-        const double step = qBound(0.0, 1.5 * dtSeconds, qAbs(m_state.originPos.z() - float(targetZ)));
-        m_state.originPos.setZ(m_state.originPos.z() +
-                               float(targetZ > m_state.originPos.z() ? step : -step));
+        const double step = qBound(0.0, 1.5 * dtSeconds, qAbs(m_floorOriginZ - targetZ));
+        const double delta = targetZ > m_floorOriginZ ? step : -step;
+        m_floorOriginZ += delta;
+        m_state.originPos.setZ(m_state.originPos.z() + float(delta));
     }
-    m_state.floorHeight = m_state.originPos.z() -
+    m_state.floorHeight = m_floorOriginZ - m_config.originZ -
             (m_config.seatedMode ? m_config.seatedOffset : 0.0);
     m_state.moving = moved;
     m_state.turning = turning;
@@ -204,23 +239,17 @@ void VrOriginRig::update(const QVector2D &leftStick, const QVector2D &rightStick
 
 QVector3D VrOriginRig::physicalToWorld(const QVector3D &physicalPos) const
 {
-    const QQuaternion rot = QQuaternion::fromAxisAndAngle(QVector3D(0, 0, 1),
-                                                           float(m_state.yawDeg));
-    return m_state.originPos + rot.rotatedVector(physicalPos);
+    return m_state.originPos + rigRotation().rotatedVector(physicalPos);
 }
 
 QVector3D VrOriginRig::worldToPhysical(const QVector3D &worldPos) const
 {
-    const QQuaternion rot = QQuaternion::fromAxisAndAngle(QVector3D(0, 0, 1),
-                                                           float(m_state.yawDeg));
-    return rot.conjugated().rotatedVector(worldPos - m_state.originPos);
+    return rigRotation().conjugated().rotatedVector(worldPos - m_state.originPos);
 }
 
 QQuaternion VrOriginRig::physicalToWorld(const QQuaternion &physicalRot) const
 {
-    const QQuaternion rot = QQuaternion::fromAxisAndAngle(QVector3D(0, 0, 1),
-                                                           float(m_state.yawDeg));
-    return (rot * physicalRot).normalized();
+    return (rigRotation() * physicalRot).normalized();
 }
 
 } // namespace vr

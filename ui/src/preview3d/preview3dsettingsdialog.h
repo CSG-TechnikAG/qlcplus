@@ -67,6 +67,7 @@ private:
     QDoubleSpinBox *m_vrScaleSpin = NULL;
     QDoubleSpinBox *m_passthroughSpin = NULL;
     QComboBox *m_snapTurnCombo = NULL;
+    QCheckBox *m_freeLookCheck = NULL;
     QCheckBox *m_leftHandedCheck = NULL;
     QCheckBox *m_vignetteCheck = NULL;
     QCheckBox *m_seatedCheck = NULL;

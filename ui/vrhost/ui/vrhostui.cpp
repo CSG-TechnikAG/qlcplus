@@ -220,6 +220,7 @@ void VrHostUi::update(const VrSettings &settings, bool operateMode, bool livePre
                   (settings.qualityTier == QStringLiteral("rt-reduced") ? 2 :
                    (settings.qualityTier == QStringLiteral("raster") ? 3 : 0));
     m_wrist.addList("quality_tier", VrPanel::tr("Quality tier"), tierItems, tierSel);
+    m_wrist.addToggle("free_look", VrPanel::tr("Free look (yaw + pitch)"), settings.freeLook);
     m_wrist.addButton("tool_select", VrPanel::tr("Select tool"));
     m_wrist.addButton("tool_truss", VrPanel::tr("Create truss tool"), !operateMode,
                       VrPanel::tr("Editing is disabled in Operate mode"));
@@ -356,6 +357,8 @@ bool VrHostUi::processEvent(const VrUiEvent &event, VrUiCommand &command) const
         command.type = VrUiCommandType::SnapChanged;
     else if (event.widgetId == "quality_tier")
         command.type = VrUiCommandType::QualityTierChanged;
+    else if (event.widgetId == "free_look")
+        command.type = VrUiCommandType::FreeLookToggled;
     else if (event.widgetId == "env_offset_x" ||
              event.widgetId == "env_offset_y" ||
              event.widgetId == "env_offset_z")

@@ -39,6 +39,10 @@ struct VrOverlayController
     bool aimValid = false;
     QVector3D aimOrigin;
     QVector3D aimDirection = QVector3D(0, 1, 0);
+    bool hasRayEnd = false;
+    QVector3D rayEnd;
+    bool rayHit = false;
+    bool rayClickable = false;
     bool triggerDown = false;
 };
 

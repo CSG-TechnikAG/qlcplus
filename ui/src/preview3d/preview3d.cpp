@@ -279,6 +279,8 @@ Preview3D::Preview3D(QWidget *parent, Doc *doc)
                 updated.gridSnap = event.data.value("gridSnap").toDouble();
             if (event.data.contains("angleSnap"))
                 updated.angleSnap = event.data.value("angleSnap").toInt();
+            if (event.data.contains("freeLook"))
+                updated.freeLook = event.data.value("freeLook").toBool();
             if (event.data.contains("qualityTier"))
                 updated.qualityTier = event.data.value("qualityTier").toString();
             if (event.data.contains("renderScale"))

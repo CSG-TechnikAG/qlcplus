@@ -346,6 +346,25 @@ void VrInteraction_Test::originRigMovementTurnAndStageStep()
     for (int i = 0; i < 5; ++i)
         rig.update(QVector2D(0, 1), QVector2D(), 0.1, false, QVector3D(), true);
     QCOMPARE(rig.state().vignette, 0.0);
+
+    // Free look: smooth yaw and pitch from the right stick, with head pivot kept fixed.
+    config.freeLook = true;
+    config.snapTurnDegrees = 30;
+    config.smoothTurnSpeed = 90.0;
+    rig.setConfig(config);
+    rig.reset();
+    const QVector3D headPhys(0.2f, -0.1f, 1.6f);
+    const QVector3D headBefore = rig.physicalToWorld(headPhys);
+    rig.update(QVector2D(), QVector2D(0.8f, 0.0f), 0.1, false, headPhys, true);
+    QVERIFY(rig.state().yawDeg < -5.0);
+    QVERIFY(qAbs(rig.state().pitchDeg) < 0.01);
+    rig.update(QVector2D(), QVector2D(0.0f, 0.8f), 0.1, false, headPhys, true);
+    QVERIFY(rig.state().pitchDeg > 5.0);
+    QVERIFY((rig.physicalToWorld(headPhys) - headBefore).length() < 0.02f);
+    QVERIFY(rig.physicalToWorld(QQuaternion()).rotatedVector(QVector3D(0, 1, 0)).z() > 0.1f);
+    for (int i = 0; i < 30; ++i)
+        rig.update(QVector2D(), QVector2D(0.0f, 1.0f), 0.1, false, headPhys, true);
+    QVERIFY(rig.state().pitchDeg <= 85.0);
 }
 
 void VrInteraction_Test::interactionSelectionGrabRollbackAndTimeout()

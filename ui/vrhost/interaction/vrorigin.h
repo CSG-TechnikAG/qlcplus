@@ -26,6 +26,7 @@ struct VrRigConfig
 {
     int snapTurnDegrees = 30;
     bool smoothTurn = false;
+    bool freeLook = false;
     double smoothTurnSpeed = 90.0;
     double movementSpeed = 2.0;
     bool comfortVignette = true;
@@ -44,6 +45,7 @@ struct VrRigState
 {
     QVector3D originPos;
     double yawDeg = 0.0;
+    double pitchDeg = 0.0;
     double floorHeight = 0.0;
     double vignette = 0.0;
     bool moving = false;
@@ -69,6 +71,8 @@ public:
                 const QVector3D &headPhysicalPos = QVector3D(), bool trackingValid = true);
 
     void rotateYaw(double deltaDegrees, const QVector3D &headPhysicalPos = QVector3D());
+    void rotatePitch(double deltaDegrees, const QVector3D &headPhysicalPos = QVector3D());
+    QQuaternion rigRotation() const;
 
     QVector3D physicalToWorld(const QVector3D &physicalPos) const;
     QVector3D worldToPhysical(const QVector3D &worldPos) const;
@@ -84,6 +88,7 @@ private:
     VrRigState m_state;
     bool m_snapLatched = false;
     double m_floorTarget = 0.0;
+    double m_floorOriginZ = 0.0;
 };
 
 } // namespace vr

@@ -22,6 +22,7 @@ const QString kRenderScale = VR_KEY_PREFIX + QStringLiteral("renderScale");
 const QString kPassthrough = VR_KEY_PREFIX + QStringLiteral("passthroughBlend");
 const QString kSnapTurn = VR_KEY_PREFIX + QStringLiteral("snapTurnDegrees");
 const QString kSmoothTurn = VR_KEY_PREFIX + QStringLiteral("smoothTurn");
+const QString kFreeLook = VR_KEY_PREFIX + QStringLiteral("freeLook");
 const QString kSmoothSpeed = VR_KEY_PREFIX + QStringLiteral("smoothTurnSpeed");
 const QString kMoveSpeed = VR_KEY_PREFIX + QStringLiteral("movementSpeed");
 const QString kVignette = VR_KEY_PREFIX + QStringLiteral("comfortVignette");
@@ -47,6 +48,7 @@ bool VrSettings::operator==(const VrSettings &o) const
            qFuzzyCompare(renderScale + 1.0, o.renderScale + 1.0) &&
            qFuzzyCompare(passthroughBlend + 1.0, o.passthroughBlend + 1.0) &&
            snapTurnDegrees == o.snapTurnDegrees && smoothTurn == o.smoothTurn &&
+           freeLook == o.freeLook &&
            qFuzzyCompare(smoothTurnSpeed + 1.0, o.smoothTurnSpeed + 1.0) &&
            qFuzzyCompare(movementSpeed + 1.0, o.movementSpeed + 1.0) &&
            comfortVignette == o.comfortVignette && seatedMode == o.seatedMode &&
@@ -101,6 +103,7 @@ QVariantMap VrSettings::toVariantMap() const
     map["passthroughBlend"] = passthroughBlend;
     map["snapTurnDegrees"] = snapTurnDegrees;
     map["smoothTurn"] = smoothTurn;
+    map["freeLook"] = freeLook;
     map["smoothTurnSpeed"] = smoothTurnSpeed;
     map["movementSpeed"] = movementSpeed;
     map["comfortVignette"] = comfortVignette;
@@ -130,6 +133,7 @@ VrSettings VrSettings::fromVariantMap(const QVariantMap &map)
     s.passthroughBlend = map.value("passthroughBlend", s.passthroughBlend).toDouble();
     s.snapTurnDegrees = map.value("snapTurnDegrees", s.snapTurnDegrees).toInt();
     s.smoothTurn = map.value("smoothTurn", s.smoothTurn).toBool();
+    s.freeLook = map.value("freeLook", s.freeLook).toBool();
     s.smoothTurnSpeed = map.value("smoothTurnSpeed", s.smoothTurnSpeed).toDouble();
     s.movementSpeed = map.value("movementSpeed", s.movementSpeed).toDouble();
     s.comfortVignette = map.value("comfortVignette", s.comfortVignette).toBool();
@@ -161,6 +165,7 @@ VrSettings VrSettings::load()
     s.passthroughBlend = settings.value(kPassthrough, 0.0).toDouble();
     s.snapTurnDegrees = settings.value(kSnapTurn, s.snapTurnDegrees).toInt();
     s.smoothTurn = settings.value(kSmoothTurn, false).toBool();
+    s.freeLook = settings.value(kFreeLook, true).toBool();
     s.smoothTurnSpeed = settings.value(kSmoothSpeed, s.smoothTurnSpeed).toDouble();
     s.movementSpeed = settings.value(kMoveSpeed, s.movementSpeed).toDouble();
     s.comfortVignette = settings.value(kVignette, true).toBool();
@@ -195,6 +200,7 @@ void VrSettings::save() const
     settings.setValue(kPassthrough, normalized.passthroughBlend);
     settings.setValue(kSnapTurn, normalized.snapTurnDegrees);
     settings.setValue(kSmoothTurn, normalized.smoothTurn);
+    settings.setValue(kFreeLook, normalized.freeLook);
     settings.setValue(kSmoothSpeed, normalized.smoothTurnSpeed);
     settings.setValue(kMoveSpeed, normalized.movementSpeed);
     settings.setValue(kVignette, normalized.comfortVignette);

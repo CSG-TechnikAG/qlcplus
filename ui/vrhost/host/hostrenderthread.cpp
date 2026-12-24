@@ -768,6 +768,60 @@ void HostRenderThread::runOpenXr()
                 visiblePanels << VisiblePanel{ 2, &hostUi.propertyPanel(), &propertyTransform };
             if (radialVisible)
                 visiblePanels << VisiblePanel{ 1, &hostUi.radialPanel(), &radialTransform };
+
+            struct ControllerRayInfo
+            {
+                bool hasEnd = false;
+                QVector3D end;
+                bool hit = false;
+                bool clickable = false;
+            };
+            ControllerRayInfo rayInfo[2];
+            for (int hand = 0; hand < 2; ++hand)
+            {
+                const XrControllerState &src = xi.controllers[hand];
+                if (!src.aimValid)
+                    continue;
+                const QVector3D origin = rig.physicalToWorld(src.aimPos);
+                const QVector3D dir = rig.physicalToWorld(src.aimRot)
+                        .rotatedVector(QVector3D(0, 1, 0)).normalized();
+                const double maxRay = 5.0;
+                double bestT = maxRay;
+                bool hit = false;
+                bool clickable = false;
+                for (const VisiblePanel &vp : visiblePanels)
+                {
+                    double u = 0.0, v = 0.0, dist = 0.0;
+                    if (!intersectVrPanel(*vp.transform, origin, dir, u, v, dist))
+                        continue;
+                    if (dist <= 0.02 || dist >= bestT)
+                        continue;
+                    bestT = dist;
+                    hit = true;
+                    int index = vp.panel->hitTest(u, v);
+                    clickable = false;
+                    if (index >= 0 && index < vp.panel->widgets().size())
+                        clickable = vp.panel->widgets().at(index).enabled;
+                }
+                CollisionHit sceneHit;
+                if (translator.raycastScene(origin, dir, sceneHit, bestT) &&
+                    sceneHit.hit && sceneHit.t < bestT)
+                {
+                    bestT = sceneHit.t;
+                    hit = true;
+                    const VrTool tool = interaction.tool();
+                    if (tool == VrTool::Select)
+                        clickable = (sceneHit.object.type == CollisionObjectType::Truss ||
+                                     sceneHit.object.type == CollisionObjectType::Fixture);
+                    else
+                        clickable = true;
+                }
+                rayInfo[hand].hasEnd = true;
+                rayInfo[hand].end = origin + dir * float(bestT);
+                rayInfo[hand].hit = hit;
+                rayInfo[hand].clickable = clickable;
+            }
+
             auto handleUiCommand = [&](const VrUiCommand &cmd) {
                 const Preview3DScene &s = translator.scene();
                 switch (cmd.type)
@@ -972,10 +1026,16 @@ void HostRenderThread::runOpenXr()
                 case VrUiCommandType::ComfortToggled:
                 case VrUiCommandType::SnapChanged:
                 case VrUiCommandType::HapticsToggled:
+                case VrUiCommandType::FreeLookToggled:
                 {
                     VrSettings updated = settings;
                     QVariantMap data;
-                    if (cmd.widgetId == "left_handed")
+                    if (cmd.widgetId == "free_look")
+                    {
+                        updated.freeLook = cmd.boolValue;
+                        data["freeLook"] = updated.freeLook;
+                    }
+                    else if (cmd.widgetId == "left_handed")
                     {
                         updated.leftHanded = cmd.boolValue;
                         data["leftHanded"] = updated.leftHanded;
@@ -1260,6 +1320,10 @@ void HostRenderThread::runOpenXr()
                     oc.aimOrigin = rig.physicalToWorld(src.aimPos);
                     oc.aimDirection = rig.physicalToWorld(src.aimRot)
                             .rotatedVector(QVector3D(0, 1, 0)).normalized();
+                    oc.hasRayEnd = rayInfo[hand].hasEnd;
+                    oc.rayEnd = rayInfo[hand].end;
+                    oc.rayHit = rayInfo[hand].hit;
+                    oc.rayClickable = rayInfo[hand].clickable;
                     oc.triggerDown = src.trigger > 0.5f;
                 }
                 overlay.preview = preview;

@@ -726,34 +726,41 @@ bool XrHostSession::Impl::createActions(QString *code, QString *message)
                             const char *rightPrimary, const char *rightSecondary,
                             const char *leftMenu, const char *rightMenu,
                             bool hasTriggerAndStick) {
+        QList<QPair<XrAction, QByteArray>> allBindings;
         for (int hand = 0; hand < 2; ++hand)
         {
             const char *side = hand == 0 ? "/user/hand/left" : "/user/hand/right";
-            QList<QPair<XrAction, QByteArray>> bindings{
-                { gripAction, QByteArray(side) + "/input/grip/pose" },
-                { aimAction, QByteArray(side) + "/input/aim/pose" },
-                { hapticAction[hand], QByteArray(side) + "/output/haptic" }
-            };
+            allBindings << QPair<XrAction, QByteArray>{
+                               gripAction, QByteArray(side) + "/input/grip/pose" }
+                        << QPair<XrAction, QByteArray>{
+                               aimAction, QByteArray(side) + "/input/aim/pose" }
+                        << QPair<XrAction, QByteArray>{
+                               hapticAction[hand], QByteArray(side) + "/output/haptic" };
             const char *primary = hand == 0 ? leftPrimary : rightPrimary;
             const char *secondary = hand == 0 ? leftSecondary : rightSecondary;
             const char *menu = hand == 0 ? leftMenu : rightMenu;
             if (hasTriggerAndStick)
             {
-                bindings << QPair<XrAction, QByteArray>{
-                                triggerAction[hand], QByteArray(side) + "/input/trigger/value" }
-                          << QPair<XrAction, QByteArray>{
-                                squeezeAction[hand], QByteArray(side) + "/input/squeeze/value" }
-                          << QPair<XrAction, QByteArray>{
-                                stickAction[hand], QByteArray(side) + "/input/thumbstick" };
+                allBindings << QPair<XrAction, QByteArray>{
+                                   triggerAction[hand], QByteArray(side) + "/input/trigger/value" }
+                            << QPair<XrAction, QByteArray>{
+                                   squeezeAction[hand], QByteArray(side) + "/input/squeeze/value" }
+                            << QPair<XrAction, QByteArray>{
+                                   stickAction[hand], QByteArray(side) + "/input/thumbstick" };
             }
             if (primary)
-                bindings << QPair<XrAction, QByteArray>{ primaryAction[hand], QByteArray(side) + primary };
+                allBindings << QPair<XrAction, QByteArray>{
+                                   primaryAction[hand], QByteArray(side) + primary };
             if (secondary)
-                bindings << QPair<XrAction, QByteArray>{ secondaryAction[hand], QByteArray(side) + secondary };
+                allBindings << QPair<XrAction, QByteArray>{
+                                   secondaryAction[hand], QByteArray(side) + secondary };
             if (menu)
-                bindings << QPair<XrAction, QByteArray>{ menuAction[hand], QByteArray(side) + menu };
-            suggest(profile, bindings);
+                allBindings << QPair<XrAction, QByteArray>{
+                                   menuAction[hand], QByteArray(side) + menu };
         }
+        // Submit one suggestion list for the whole profile (both hands); a
+        // second call for the same profile can drop the first hand's bindings.
+        suggest(profile, allBindings);
     };
     handBindings("/interaction_profiles/oculus/touch_controller",
                  "/input/x/click", "/input/y/click",

@@ -224,7 +224,15 @@ Preview3DSettingsDialog::Preview3DSettingsDialog(const Preview3DRenderSettings &
     m_snapTurnCombo->addItem(tr("30 degrees"), 30);
     m_snapTurnCombo->addItem(tr("45 degrees"), 45);
     m_snapTurnCombo->setCurrentIndex(qMax(0, m_snapTurnCombo->findData(vrSettings.snapTurnDegrees)));
+    m_snapTurnCombo->setEnabled(!vrSettings.freeLook);
     vrForm->addRow(tr("Snap turn"), m_snapTurnCombo);
+
+    m_freeLookCheck = new QCheckBox(tr("Free look (right stick smooth yaw + pitch)"), vrBox);
+    m_freeLookCheck->setChecked(vrSettings.freeLook);
+    vrForm->addRow(QString(), m_freeLookCheck);
+    connect(m_freeLookCheck, &QCheckBox::toggled, this, [this](bool on) {
+        m_snapTurnCombo->setEnabled(!on);
+    });
 
     m_leftHandedCheck = new QCheckBox(tr("Left-handed controls"), vrBox);
     m_leftHandedCheck->setChecked(vrSettings.leftHanded);
@@ -293,6 +301,7 @@ preview3d::vr::VrSettings Preview3DSettingsDialog::vrSettings() const
     out.renderScale = qBound(0.5, m_vrScaleSpin->value() / 100.0, 1.5);
     out.passthroughBlend = qBound(0.0, m_passthroughSpin->value() / 100.0, 1.0);
     out.snapTurnDegrees = m_snapTurnCombo->currentData().toInt();
+    out.freeLook = (m_freeLookCheck != NULL) ? m_freeLookCheck->isChecked() : out.freeLook;
     out.leftHanded = m_leftHandedCheck->isChecked();
     out.comfortVignette = m_vignetteCheck->isChecked();
     out.seatedMode = m_seatedCheck->isChecked();
