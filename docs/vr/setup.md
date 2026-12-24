@@ -49,8 +49,10 @@ controller; Operate mode is view-only and cannot be changed from VR.
 - **Trigger**: select/press; **grip**: grab/drag the selected truss or fixture.
 - **Menu button**: toggle the centered tools panel. **Recenter** on the wrist or
   tools panel returns you to the default position at the stage center.
-- **Wrist panel**: live preview, ambient, passthrough, undo/redo, recenter,
-  comfort/handedness/snap settings and tool shortcuts.
+- **Bottom bar**: tool modes (Select, Truss, Link, Fixture, Align) with icons
+  and labels; the rightmost cog toggles the Settings panel (live preview,
+  ambient, passthrough, undo/redo, recenter, comfort/handedness/snap/free-look
+  settings).
 
 ## Passthrough (optional)
 

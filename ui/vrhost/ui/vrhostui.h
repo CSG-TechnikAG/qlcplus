@@ -61,7 +61,8 @@ enum class VrUiCommandType
     EnvironmentOffsetChanged,
     EnvironmentYawChanged,
     EnvironmentRecenter,
-    EnvironmentAlignTool
+    EnvironmentAlignTool,
+    SettingsToggled
 };
 
 struct VrUiCommand
@@ -82,9 +83,11 @@ public:
     VrPanel &wristPanel() { return m_wrist; }
     VrPanel &radialPanel() { return m_radial; }
     VrPanel &propertyPanel() { return m_property; }
+    VrPanel &bottomBar() { return m_bottomBar; }
     const VrPanel &wristPanel() const { return m_wrist; }
     const VrPanel &radialPanel() const { return m_radial; }
     const VrPanel &propertyPanel() const { return m_property; }
+    const VrPanel &bottomBar() const { return m_bottomBar; }
     QList<VrPanel *> panels();
     QList<const VrPanel *> panels() const;
 
@@ -93,7 +96,8 @@ public:
                 const Preview3DScene &scene,
                 const QList<quint32> &unplacedFixtureIds,
                 const QStringList &unplacedFixtureNames,
-                bool passthroughAvailable, const QString &passthroughExplanation);
+                bool passthroughAvailable, const QString &passthroughExplanation,
+                VrTool currentTool = VrTool::Select, bool settingsOpen = false);
     bool processEvent(const VrUiEvent &event, VrUiCommand &command) const;
 
     TrussPiece currentTrussPrototype() const;
@@ -109,6 +113,7 @@ private:
     VrPanel m_wrist;
     VrPanel m_radial;
     VrPanel m_property;
+    VrPanel m_bottomBar;
     VrSettings m_settings;
     VrSelection m_selection;
     Preview3DScene m_scene;

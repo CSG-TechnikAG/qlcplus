@@ -31,7 +31,19 @@ enum class VrWidgetType
     Slider,
     Stepper,
     List,
-    ColorSwatch
+    ColorSwatch,
+    IconButton
+};
+
+enum class VrIconType
+{
+    None = 0,
+    Select,
+    Truss,
+    Link,
+    Fixture,
+    Align,
+    Cog
 };
 
 struct VrWidget
@@ -51,6 +63,7 @@ struct VrWidget
     int selected = 0;
     bool hovered = false;
     bool pressed = false;
+    VrIconType icon = VrIconType::None;
 };
 
 struct VrUiEvent
@@ -95,7 +108,12 @@ public:
                 int selected, bool enabled = true, const QString &disabledReason = QString());
     int addSwatch(const QString &id, const QString &label, const QColor &color,
                   bool enabled = true);
+    int addIconButton(const QString &id, const QString &label, VrIconType icon,
+                      bool enabled = true, bool active = false,
+                      const QString &disabledReason = QString());
 
+    void setHorizontal(bool horizontal);
+    bool isHorizontal() const { return m_horizontal; }
     void clear();
     void setEnabled(const QString &id, bool enabled, const QString &reason = QString());
     void setValue(const QString &id, double value);
@@ -133,6 +151,7 @@ private:
     bool m_pressChanged = false;
     bool m_pressOriginalBool = false;
     int m_pressOriginalSelected = 0;
+    bool m_horizontal = false;
 };
 
 } // namespace vr

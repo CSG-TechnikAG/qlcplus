@@ -351,8 +351,10 @@ void HostRenderThread::runOpenXr()
         return true;
     });
     QImage wristImage, radialImage, propertyImage;
-    VrPanelTransform wristTransform, radialTransform, propertyTransform;
+    VrPanelTransform wristTransform, radialTransform, propertyTransform, bottomBarTransform;
+    QImage bottomBarImage;
     bool radialVisible = false;
+    bool settingsVisible = false;
     bool panelsDirty = true;
     bool panelsRenderDirty = true;
     bool prevTriggerDown[2] = { false, false };
@@ -367,6 +369,8 @@ void HostRenderThread::runOpenXr()
     bool lastUiOperate = false;
     bool lastUiLivePreview = false;
     double lastUiAmbient = -1.0;
+    VrTool lastUiTool = VrTool::Select;
+    bool lastUiSettingsOpen = false;
     VrSettings lastUiSettings;
     lastUiSettings.enabled = !settings.enabled;
     QHash<quint32, FixtureDescriptor> descriptorMap;
@@ -576,6 +580,8 @@ void HostRenderThread::runOpenXr()
                 scene.revision != lastUiSceneRevision || ((m_mode == 1) != lastUiOperate) ||
                 scene.livePreview != lastUiLivePreview ||
                 !qFuzzyCompare(scene.lighting.ambientLevel + 1.0, lastUiAmbient + 1.0) ||
+                interaction.tool() != lastUiTool ||
+                settingsVisible != lastUiSettingsOpen ||
                 settings != lastUiSettings)
             {
                 QList<quint32> unplacedIds;
@@ -590,7 +596,8 @@ void HostRenderThread::runOpenXr()
                 }
                 hostUi.update(settings, m_mode == 1, scene.livePreview,
                               scene.lighting.ambientLevel, currentSelection, scene,
-                              unplacedIds, unplacedNames, ptAvailableEffective, ptExplanation);
+                              unplacedIds, unplacedNames, ptAvailableEffective, ptExplanation,
+                              interaction.tool(), settingsVisible);
                 panelsDirty = false;
                 panelsRenderDirty = true;
                 lastUiSelection = currentSelection;
@@ -598,6 +605,8 @@ void HostRenderThread::runOpenXr()
                 lastUiOperate = (m_mode == 1);
                 lastUiLivePreview = scene.livePreview;
                 lastUiAmbient = scene.lighting.ambientLevel;
+                lastUiTool = interaction.tool();
+                lastUiSettingsOpen = settingsVisible;
                 lastUiSettings = settings;
             }
 
@@ -742,12 +751,15 @@ void HostRenderThread::runOpenXr()
                 return t;
             };
             wristTransform = panelTransformFor(hostUi.wristPanel(), panelDist,
-                                               0.52, -0.40, -0.14, 0.82);
+                                               0.52, -0.40, 0.15, 0.82);
             propertyTransform = panelTransformFor(hostUi.propertyPanel(), panelDist,
-                                                  0.52, 0.40, -0.12, 0.82);
+                                                  0.52, 0.40, 0.12, 0.82);
             radialTransform = panelTransformFor(hostUi.radialPanel(),
                                                 qMax(0.45, panelDist - 0.04),
-                                                0.52, 0.0, 0.0, 0.86);
+                                                0.52, 0.0, 0.18, 0.86);
+            bottomBarTransform = panelTransformFor(hostUi.bottomBar(),
+                                                    qMax(0.75, panelDist * 0.8),
+                                                    0.95, 0.0, -0.46, 0.86);
 
             // Raw controller UI interaction and aim rays.
             bool triggerPressed[2] = { false, false };
@@ -763,7 +775,9 @@ void HostRenderThread::runOpenXr()
             bool uiConsumed[2] = { false, false };
             struct VisiblePanel { int index; VrPanel *panel; const VrPanelTransform *transform; };
             QList<VisiblePanel> visiblePanels;
-            visiblePanels << VisiblePanel{ 0, &hostUi.wristPanel(), &wristTransform };
+            visiblePanels << VisiblePanel{ 3, &hostUi.bottomBar(), &bottomBarTransform };
+            if (settingsVisible)
+                visiblePanels << VisiblePanel{ 0, &hostUi.wristPanel(), &wristTransform };
             if (interaction.preview().selected.isValid())
                 visiblePanels << VisiblePanel{ 2, &hostUi.propertyPanel(), &propertyTransform };
             if (radialVisible)
@@ -863,10 +877,14 @@ void HostRenderThread::runOpenXr()
                 case VrUiCommandType::DeleteSelection:
                     interaction.requestDeleteSelection();
                     break;
+                case VrUiCommandType::SettingsToggled:
+                    settingsVisible = !settingsVisible;
+                    panelsDirty = true;
+                    break;
                 case VrUiCommandType::ToolSelected:
                 {
                     VrTool tool = VrTool(qBound(int(VrTool::Select), cmd.intValue,
-                                                int(VrTool::PlaceFixture)));
+                                                int(VrTool::AlignEnvironment)));
                     if (tool == VrTool::PlaceFixture)
                     {
                         const int idx = hostUi.radialPanel().widget("fixture_list") != nullptr
@@ -1099,6 +1117,7 @@ void HostRenderThread::runOpenXr()
                         const VrPanelTransform *pt = &wristTransform;
                         if (activePanel[hand] == 1) pt = &radialTransform;
                         else if (activePanel[hand] == 2) pt = &propertyTransform;
+                        else if (activePanel[hand] == 3) pt = &bottomBarTransform;
                         if (intersectVrPanel(*pt, cf.aimOrigin, cf.aimDirection, u, v, dist))
                             panel->pointerMove(u, v);
                         if (triggerReleased[hand] || xi.controllers[hand].trigger <= 0.5f)
@@ -1234,6 +1253,7 @@ void HostRenderThread::runOpenXr()
                 wristImage = hostUi.wristPanel().render(0.75);
                 radialImage = hostUi.radialPanel().render(0.75);
                 propertyImage = hostUi.propertyPanel().render(0.75);
+                bottomBarImage = hostUi.bottomBar().render(0.75);
                 panelsRenderDirty = false;
             }
             const VrInteractionPreview preview = interaction.preview();
@@ -1303,7 +1323,9 @@ void HostRenderThread::runOpenXr()
                         op.transform = tr;
                         overlay.panels << op;
                     };
-                    addPanel(wristImage, wristTransform);
+                    addPanel(bottomBarImage, bottomBarTransform);
+                    if (settingsVisible)
+                        addPanel(wristImage, wristTransform);
                     if (preview.selected.isValid())
                         addPanel(propertyImage, propertyTransform);
                     if (radialVisible)

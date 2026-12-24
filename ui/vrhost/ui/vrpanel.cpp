@@ -53,8 +53,50 @@ void VrPanel::clear()
     m_widgets.clear();
     m_hover = -1;
     m_pressed = -1;
+    if (m_horizontal)
+    {
+        m_width = 2 * 14;
+        m_height = 2 * 14;
+        m_cursorY = 14;
+        return;
+    }
     m_cursorY = m_title.isEmpty() ? kMargin : 62;
     m_height = m_cursorY + kMargin;
+}
+
+void VrPanel::setHorizontal(bool horizontal)
+{
+    m_horizontal = horizontal;
+    clear();
+}
+
+int VrPanel::addIconButton(const QString &id, const QString &label, VrIconType icon,
+                           bool enabled, bool active, const QString &disabledReason)
+{
+    VrWidget w;
+    w.type = VrWidgetType::IconButton;
+    w.id = id;
+    w.label = label;
+    w.icon = icon;
+    w.enabled = enabled;
+    w.boolValue = active;
+    w.disabledReason = disabledReason;
+    if (!m_horizontal)
+    {
+        w.rect = QRectF(kMargin, m_cursorY, m_width - 2 * kMargin, 112);
+        m_widgets << w;
+        m_cursorY += 112 + kSpacing;
+        m_height = m_cursorY + kMargin;
+        return m_widgets.size() - 1;
+    }
+    const int pad = 14, cellW = 132, cellH = 124, gap = 8;
+    const int idx = m_widgets.size();
+    w.rect = QRectF(pad + idx * (cellW + gap), pad, cellW, cellH);
+    m_widgets << w;
+    m_width = pad * 2 + m_widgets.size() * cellW +
+            qMax(0, m_widgets.size() - 1) * gap;
+    m_height = pad * 2 + cellH;
+    return idx;
 }
 
 QRectF VrPanel::layoutRect()
@@ -376,6 +418,7 @@ bool VrPanel::pointerRelease(double u, double v, VrUiEvent &event)
     switch (w.type)
     {
     case VrWidgetType::Button:
+    case VrWidgetType::IconButton:
         if (inside)
         {
             event.changed = true;
@@ -439,6 +482,7 @@ bool VrPanel::activate(const QString &id, VrUiEvent &event, double delta)
     switch (w->type)
     {
     case VrWidgetType::Button:
+    case VrWidgetType::IconButton:
         event.changed = true;
         event.boolValue = true;
         break;
@@ -490,6 +534,107 @@ QString VrPanel::pressedId() const
     if (m_pressed < 0 || m_pressed >= m_widgets.size())
         return QString();
     return m_widgets.at(m_pressed).id;
+}
+
+namespace
+{
+void drawVrIcon(QPainter &p, const QRectF &box, VrIconType icon, const QColor &color)
+{
+    const QPointF c = box.center();
+    const double s = qMin(box.width(), box.height()) * 0.5;
+    p.save();
+    p.setPen(QPen(color, qMax(2.0, s * 0.13), Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+    p.setBrush(Qt::NoBrush);
+    switch (icon)
+    {
+    case VrIconType::Select:
+    {
+        QPainterPath path;
+        path.moveTo(c.x() - s * 0.42, c.y() - s * 0.78);
+        path.lineTo(c.x() - s * 0.42, c.y() + s * 0.62);
+        path.lineTo(c.x() - s * 0.05, c.y() + s * 0.25);
+        path.lineTo(c.x() + s * 0.22, c.y() + s * 0.78);
+        path.lineTo(c.x() + s * 0.46, c.y() + s * 0.64);
+        path.lineTo(c.x() + s * 0.18, c.y() + s * 0.12);
+        path.lineTo(c.x() + s * 0.68, c.y() + s * 0.02);
+        path.closeSubpath();
+        p.setBrush(color);
+        p.drawPath(path);
+        break;
+    }
+    case VrIconType::Truss:
+    {
+        const QRectF r(c.x() - s * 0.72, c.y() - s * 0.58, s * 1.44, s * 1.16);
+        p.drawRect(r);
+        p.drawLine(r.topLeft(), r.bottomRight());
+        p.drawLine(r.topRight(), r.bottomLeft());
+        p.drawLine(r.left() + r.width() * 0.25, r.top(),
+                   r.left() + r.width() * 0.25, r.bottom());
+        p.drawLine(r.right() - r.width() * 0.25, r.top(),
+                   r.right() - r.width() * 0.25, r.bottom());
+        break;
+    }
+    case VrIconType::Link:
+    {
+        p.translate(c);
+        p.rotate(-38.0);
+        p.setPen(QPen(color, qMax(2.0, s * 0.15), Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+        p.drawRoundedRect(QRectF(-s * 0.82, -s * 0.34, s * 1.02, s * 0.68), s * 0.32, s * 0.32);
+        p.drawRoundedRect(QRectF(-s * 0.20, -s * 0.34, s * 1.02, s * 0.68), s * 0.32, s * 0.32);
+        break;
+    }
+    case VrIconType::Fixture:
+    {
+        const QPointF lamp(c.x(), c.y() - s * 0.28);
+        p.setBrush(color);
+        p.drawEllipse(lamp, s * 0.36, s * 0.36);
+        p.setBrush(Qt::NoBrush);
+        p.drawLine(lamp + QPointF(0, s * 0.45), lamp + QPointF(0, s * 0.82));
+        p.drawLine(lamp + QPointF(-s * 0.60, s * 0.15), lamp + QPointF(-s * 0.30, s * 0.42));
+        p.drawLine(lamp + QPointF(s * 0.60, s * 0.15), lamp + QPointF(s * 0.30, s * 0.42));
+        p.drawLine(lamp + QPointF(0, s * 0.42), QPointF(c.x(), c.y() + s * 0.80));
+        break;
+    }
+    case VrIconType::Align:
+    {
+        const QPointF corner(c.x() - s * 0.52, c.y() + s * 0.52);
+        p.drawLine(corner, QPointF(c.x() + s * 0.68, corner.y()));
+        p.drawLine(corner, QPointF(corner.x(), c.y() - s * 0.68));
+        p.setBrush(color);
+        p.drawEllipse(corner, s * 0.14, s * 0.14);
+        p.drawEllipse(QPointF(c.x() + s * 0.45, c.y() - s * 0.45), s * 0.12, s * 0.12);
+        p.setBrush(Qt::NoBrush);
+        p.drawLine(QPointF(corner.x() + s * 0.12, corner.y() - s * 0.12),
+                   QPointF(c.x() + s * 0.36, c.y() - s * 0.36));
+        break;
+    }
+    case VrIconType::Cog:
+    {
+        QPainterPath path;
+        for (int i = 0; i < 16; ++i)
+        {
+            const double a = i * M_PI / 8.0;
+            const double r = (i % 2 == 0) ? s * 0.86 : s * 0.62;
+            const QPointF pt(c.x() + qCos(a) * r, c.y() + qSin(a) * r);
+            if (i == 0)
+                path.moveTo(pt);
+            else
+                path.lineTo(pt);
+        }
+        path.closeSubpath();
+        p.setBrush(color);
+        p.setPen(QPen(color, qMax(1.5, s * 0.08)));
+        p.drawPath(path);
+        p.setBrush(QColor(24, 32, 44));
+        p.setPen(QPen(color, qMax(2.0, s * 0.13)));
+        p.drawEllipse(c, s * 0.29, s * 0.29);
+        break;
+    }
+    default:
+        break;
+    }
+    p.restore();
+}
 }
 
 QImage VrPanel::render(double scale) const
@@ -645,6 +790,32 @@ QImage VrPanel::render(double scale) const
             p.setPen(QPen(QColor(210, 220, 230), 1.5));
             p.setBrush(QColor::fromRgba(quint32(w.value)));
             p.drawRoundedRect(QRectF(r.right() - 64, r.top() + 8, 64, r.height() - 16), 8, 8);
+            break;
+        }
+        case VrWidgetType::IconButton:
+        {
+            const QColor fill = !w.enabled ? QColor(34, 40, 48)
+                    : (w.pressed ? QColor(40, 92, 146)
+                                 : (w.boolValue ? QColor(42, 104, 166)
+                                                : (w.hovered ? QColor(48, 78, 112)
+                                                             : QColor(26, 36, 50))));
+            const QColor border = w.boolValue && w.enabled ? QColor(150, 220, 255)
+                    : (w.hovered && w.enabled ? QColor(110, 178, 238)
+                                              : QColor(68, 92, 120));
+            p.setPen(QPen(border, w.boolValue ? 2.4 : 1.5));
+            p.setBrush(fill);
+            p.drawRoundedRect(r.adjusted(2, 2, -2, -2), 14, 14);
+            const QColor iconColor = w.enabled ? (w.boolValue ? QColor(240, 248, 255)
+                                                              : QColor(196, 220, 244))
+                                               : QColor(104, 112, 122);
+            drawVrIcon(p, QRectF(r.center().x() - 30, r.top() + 12, 60, 60), w.icon, iconColor);
+            QFont iconTextFont;
+            iconTextFont.setPixelSize(17);
+            p.setFont(iconTextFont);
+            p.setPen(w.enabled ? QColor(228, 236, 246) : QColor(112, 120, 130));
+            const QRectF textRect(r.left() + 6, r.top() + 80, r.width() - 12, r.height() - 86);
+            p.drawText(textRect, Qt::AlignHCenter | Qt::AlignVCenter,
+                       QFontMetrics(iconTextFont).elidedText(w.label, Qt::ElideRight, int(textRect.width())));
             break;
         }
         }

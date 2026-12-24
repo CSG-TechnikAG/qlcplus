@@ -168,19 +168,33 @@ void VrInteraction_Test::hostUiCommandsAndDisabledStates()
     QVERIFY(wrist.widget("live_preview") != nullptr);
     QVERIFY(wrist.widget("live_preview")->enabled);
     QVERIFY(wrist.widget("undo")->enabled);
-    QVERIFY(wrist.widget("tool_truss")->enabled);
     QVERIFY(!wrist.widget("passthrough")->enabled);
     QVERIFY(!wrist.widget("passthrough")->disabledReason.isEmpty());
     QVERIFY(wrist.render().size().isValid());
     QVERIFY(ui.radialPanel().widget("fixture_list") != nullptr);
     QCOMPARE(ui.radialPanel().widget("fixture_list")->items.size(), 1);
+    const VrPanel &bar = ui.bottomBar();
+    QVERIFY(bar.isHorizontal());
+    QVERIFY(bar.widget("tool_select") != nullptr);
+    QVERIFY(bar.widget("tool_truss")->enabled);
+    QVERIFY(bar.widget("tool_fixture")->enabled);
+    QVERIFY(bar.widget("toggle_settings") != nullptr);
+    QCOMPARE(bar.widget("toggle_settings")->icon, VrIconType::Cog);
+    QVERIFY(!bar.render().isNull());
+    VrUiEvent barEvent;
+    VrUiCommand barCmd;
+    barEvent.widgetId = "toggle_settings";
+    QVERIFY(ui.processEvent(barEvent, barCmd));
+    QCOMPARE(barCmd.type, VrUiCommandType::SettingsToggled);
 
     ui.update(settings, true, false, 0.2, VrSelection(), scene,
-              { 42 }, { QStringLiteral("Fixture") }, true, QString("alpha blend"));
+              { 42 }, { QStringLiteral("Fixture") }, true, QString("alpha blend"),
+              VrTool::Select, true);
     QVERIFY(!ui.wristPanel().widget("undo")->enabled);
     QVERIFY(!ui.wristPanel().widget("redo")->enabled);
-    QVERIFY(!ui.wristPanel().widget("tool_truss")->enabled);
-    QVERIFY(!ui.wristPanel().widget("tool_link")->enabled);
+    QVERIFY(!ui.bottomBar().widget("tool_truss")->enabled);
+    QVERIFY(!ui.bottomBar().widget("tool_link")->enabled);
+    QVERIFY(ui.bottomBar().widget("toggle_settings")->boolValue);
     QVERIFY(ui.wristPanel().widget("live_preview")->enabled);
     QVERIFY(ui.modeBadge().contains("OPERATE"));
     QVERIFY(ui.wristPanel().widget("passthrough")->enabled);

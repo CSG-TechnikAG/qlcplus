@@ -36,20 +36,22 @@ bool intersectVrPanel(const VrPanelTransform &transform,
 }
 
 VrHostUi::VrHostUi()
-    : m_wrist(VrPanel::tr("QLC+ VR"), 620)
+    : m_wrist(VrPanel::tr("Settings"), 620)
     , m_radial(VrPanel::tr("Tools"), 560)
     , m_property(VrPanel::tr("Properties"), 600)
+    , m_bottomBar(QString(), 100)
 {
+    m_bottomBar.setHorizontal(true);
 }
 
 QList<VrPanel *> VrHostUi::panels()
 {
-    return QList<VrPanel *>{ &m_wrist, &m_radial, &m_property };
+    return QList<VrPanel *>{ &m_wrist, &m_radial, &m_property, &m_bottomBar };
 }
 
 QList<const VrPanel *> VrHostUi::panels() const
 {
-    return QList<const VrPanel *>{ &m_wrist, &m_radial, &m_property };
+    return QList<const VrPanel *>{ &m_wrist, &m_radial, &m_property, &m_bottomBar };
 }
 
 TrussPiece VrHostUi::currentTrussPrototype() const
@@ -175,7 +177,8 @@ void VrHostUi::update(const VrSettings &settings, bool operateMode, bool livePre
                       const Preview3DScene &scene,
                       const QList<quint32> &unplacedFixtureIds,
                       const QStringList &unplacedFixtureNames,
-                      bool passthroughAvailable, const QString &passthroughExplanation)
+                      bool passthroughAvailable, const QString &passthroughExplanation,
+                      VrTool currentTool, bool settingsOpen)
 {
     m_settings = settings;
     m_unplacedFixtureIds = unplacedFixtureIds;
@@ -221,13 +224,6 @@ void VrHostUi::update(const VrSettings &settings, bool operateMode, bool livePre
                    (settings.qualityTier == QStringLiteral("raster") ? 3 : 0));
     m_wrist.addList("quality_tier", VrPanel::tr("Quality tier"), tierItems, tierSel);
     m_wrist.addToggle("free_look", VrPanel::tr("Free look (yaw + pitch)"), settings.freeLook);
-    m_wrist.addButton("tool_select", VrPanel::tr("Select tool"));
-    m_wrist.addButton("tool_truss", VrPanel::tr("Create truss tool"), !operateMode,
-                      VrPanel::tr("Editing is disabled in Operate mode"));
-    m_wrist.addButton("tool_link", VrPanel::tr("Link tool"), !operateMode,
-                      VrPanel::tr("Editing is disabled in Operate mode"));
-    m_wrist.addButton("tool_fixture", VrPanel::tr("Place fixture tool"), !operateMode,
-                      VrPanel::tr("Editing is disabled in Operate mode"));
 
     m_radial.clear();
     m_radial.addLabel(VrPanel::tr("Mode: %1").arg(m_modeBadge));
@@ -277,6 +273,26 @@ void VrHostUi::update(const VrSettings &settings, bool operateMode, bool livePre
                            !operateMode, VrPanel::tr("Editing is disabled in Operate mode"));
     }
 
+    // Persistent bottom toolbar: tool modes plus a cog to toggle settings.
+    m_bottomBar.clear();
+    const QString editReason = VrPanel::tr("Editing is disabled in Operate mode");
+    m_bottomBar.addIconButton("tool_select", VrPanel::tr("Select"), VrIconType::Select,
+                              true, currentTool == VrTool::Select);
+    m_bottomBar.addIconButton("tool_truss", VrPanel::tr("Truss"), VrIconType::Truss,
+                              !operateMode, currentTool == VrTool::CreateTruss, editReason);
+    m_bottomBar.addIconButton("tool_link", VrPanel::tr("Link"), VrIconType::Link,
+                              !operateMode, currentTool == VrTool::Link, editReason);
+    const bool fixturesAvailable = !operateMode && !unplacedFixtureIds.isEmpty() &&
+            !unplacedFixtureNames.isEmpty();
+    m_bottomBar.addIconButton("tool_fixture", VrPanel::tr("Fixture"), VrIconType::Fixture,
+                              fixturesAvailable, currentTool == VrTool::PlaceFixture,
+                              operateMode ? editReason : VrPanel::tr("No patched, unplaced fixtures"));
+    if (scene.environment.mode == EnvironmentMode::Imported)
+        m_bottomBar.addIconButton("tool_align", VrPanel::tr("Align"), VrIconType::Align,
+                                  !operateMode, currentTool == VrTool::AlignEnvironment, editReason);
+    m_bottomBar.addIconButton("toggle_settings", VrPanel::tr("Settings"), VrIconType::Cog,
+                              true, settingsOpen);
+
     VrInteractionPreview preview;
     preview.selected = selection;
     preview.operateMode = operateMode;
@@ -324,6 +340,13 @@ bool VrHostUi::processEvent(const VrUiEvent &event, VrUiCommand &command) const
         command.type = VrUiCommandType::ToolSelected;
         command.intValue = int(VrTool::PlaceFixture);
     }
+    else if (event.widgetId == "tool_align")
+    {
+        command.type = VrUiCommandType::ToolSelected;
+        command.intValue = int(VrTool::AlignEnvironment);
+    }
+    else if (event.widgetId == "toggle_settings")
+        command.type = VrUiCommandType::SettingsToggled;
     else if (event.widgetId == "truss_type")
     {
         command.type = VrUiCommandType::TrussParamsChanged;
