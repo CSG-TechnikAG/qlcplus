@@ -506,6 +506,9 @@ void VrSupervisor::updatePassivePassthrough(const VrHostInfo &info)
         else if (info.passthroughReason == QStringLiteral("sessionNotRunning"))
             m_hostInfo.passthroughReasonText = tr(
                     "Passthrough cannot be probed until the OpenXR session is running.");
+        else if (info.passthroughReason == QStringLiteral("metaDeveloperRequired"))
+            m_hostInfo.passthroughReasonText = tr(
+                    "Meta Horizon Link offers passthrough to developer accounts only; see the setup guide.");
         else
             m_hostInfo.passthroughReasonText = tr(
                     "This OpenXR runtime (%1) does not offer passthrough.").arg(runtime);

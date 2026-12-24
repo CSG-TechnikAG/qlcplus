@@ -410,4 +410,40 @@ void VrLifecycle_Test::mockHostSmoke()
     QSKIP("qlcplus-vr-host is not available in this build");
 #endif
 }
+void VrLifecycle_Test::realHostFailureOrStart()
+{
+#if defined(QLC_VR_TEST_HOST_PATH)
+    if (!VrSupervisor::buildSupportsVr())
+        QSKIP("VR build gate is off on this target");
+    const QString hostPath = QString::fromUtf8(QLC_VR_TEST_HOST_PATH);
+    if (!QFile::exists(hostPath))
+        QSKIP("qlcplus-vr-host was not built");
+    VrSupervisor supervisor;
+    supervisor.setHostExecutable(hostPath);
+    supervisor.setMockHost(false);
+    VrSettings s;
+    s.enabled = true;
+    supervisor.setSettings(s);
+    supervisor.setStartupTimeout(5000);
+    supervisor.setSessionContext(VrSessionContext{ 1, 0, testSceneBytes(), {}, QString(), QString() });
+    supervisor.start();
+    QTRY_VERIFY_WITH_TIMEOUT(supervisor.state() == VrState::Failed ||
+                             supervisor.state() == VrState::Running, 7000);
+    if (supervisor.state() == VrState::Running)
+    {
+        supervisor.stopAndWait(2000);
+        QCOMPARE(supervisor.state(), VrState::Available);
+    }
+    else
+    {
+        // Without an active OpenXR runtime/headset the failure must be
+        // structured and descriptive, never a crash or hang.
+        QVERIFY2(!supervisor.lastError().isEmpty(), qPrintable(supervisor.diagnosticsText()));
+        QVERIFY2(supervisor.diagnosticsText().contains("State: Failed"),
+                 qPrintable(supervisor.diagnosticsText()));
+    }
+#else
+    QSKIP("qlcplus-vr-host is not available in this build");
+#endif
+}
 QTEST_MAIN(VrLifecycle_Test)

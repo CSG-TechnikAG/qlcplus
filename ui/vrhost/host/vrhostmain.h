@@ -18,6 +18,7 @@
 #include "vriipc.h"
 
 class QTimer;
+#include "hostrenderthread.h"
 
 namespace preview3d
 {
@@ -42,8 +43,6 @@ private slots:
     void slotDisconnected();
     void slotFrameReceived(const preview3d::vr::Frame &frame);
     void slotProtocolError(const QString &message);
-    void slotFrameTick();
-    void slotHeartbeatTick();
     void slotMainWatchdog();
 
 private:
@@ -53,7 +52,10 @@ private:
     void handleLiveState(const QByteArray &payload);
     void handleSettings(const QByteArray &payload);
     void handlePong(const QByteArray &payload);
+    void startRenderThread();
     void sendState(const QString &state, const QStringList &errors = QStringList());
+    void sendStateUpdate(const QString &state, const QStringList &warnings,
+                         const QStringList &errors);
     void sendHeartbeat();
     void sendFatal(const QString &code, const QString &message, bool quit = true);
     void sendBye(const QString &reason);
@@ -61,8 +63,7 @@ private:
     void quitSoon(int code, int delayMs = 0);
 
     VrIpcConnection *m_ipc = nullptr;
-    QTimer *m_frameTimer = nullptr;
-    QTimer *m_heartbeatTimer = nullptr;
+    HostRenderThread *m_renderThread = nullptr;
     QTimer *m_mainWatchdogTimer = nullptr;
     QString m_endpoint;
     QString m_token;
@@ -71,6 +72,7 @@ private:
     QString m_mockFailure;
     QString m_mockPassthrough;
     bool m_welcomeReceived = false;
+    bool m_helloSent = false;
     bool m_renderRunning = false;
     QString m_sessionState = QStringLiteral("starting");
     QString m_tier = QStringLiteral("Raster");

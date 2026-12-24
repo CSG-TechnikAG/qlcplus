@@ -43,14 +43,6 @@ HostMain::HostMain(const QString &endpoint, const QString &token,
     connect(m_ipc, &VrIpcConnection::frameReceived, this, &HostMain::slotFrameReceived);
     connect(m_ipc, &VrIpcConnection::protocolError, this, &HostMain::slotProtocolError);
 
-    m_frameTimer = new QTimer(this);
-    m_frameTimer->setInterval(20);
-    connect(m_frameTimer, &QTimer::timeout, this, &HostMain::slotFrameTick);
-
-    m_heartbeatTimer = new QTimer(this);
-    m_heartbeatTimer->setInterval(250);
-    connect(m_heartbeatTimer, &QTimer::timeout, this, &HostMain::slotHeartbeatTick);
-
     m_mainWatchdogTimer = new QTimer(this);
     m_mainWatchdogTimer->setInterval(250);
     connect(m_mainWatchdogTimer, &QTimer::timeout, this, &HostMain::slotMainWatchdog);
@@ -73,6 +65,14 @@ HostMain::HostMain(const QString &endpoint, const QString &token,
 
 HostMain::~HostMain()
 {
+    if (m_renderThread != nullptr)
+    {
+        m_renderThread->disconnect(this);
+        m_renderThread->requestStop();
+        m_renderThread->wait(2000);
+        delete m_renderThread;
+        m_renderThread = nullptr;
+    }
     if (m_ipc != nullptr)
     {
         m_ipc->disconnect(this);
@@ -115,7 +115,15 @@ void HostMain::slotConnected()
 {
     if (m_mockFailure == QStringLiteral("hang-startup"))
         return;
-    sendHello();
+    if (m_mockMode)
+    {
+        sendHello();
+        m_helloSent = true;
+        return;
+    }
+    // Real host: initialize OpenXR/Vulkan first so hello carries the
+    // runtime/GPU/passthrough probe results.
+    startRenderThread();
 }
 
 void HostMain::slotDisconnected()
@@ -179,6 +187,7 @@ void HostMain::sendHello()
         hello.warnings << QStringLiteral("OpenXR runtime path is not initialized");
     }
     m_ipc->send(MessageType::Hello, encodeHello(hello));
+    m_helloSent = true;
 
     if (m_mockMode && m_mockFailure == QStringLiteral("crash"))
         quitSoon(3, 80);
@@ -223,18 +232,97 @@ void HostMain::handleWelcome(const QByteArray &payload)
     if (m_mockMode && m_mockFailure == QStringLiteral("crash"))
         return;
 
-    m_sessionState = QStringLiteral("running");
-    sendState(QStringLiteral("running"));
-    m_renderRunning = true;
-    m_frameNumber = 0;
     m_lastPongMs = nowMs();
     m_pongSeen = false;
-    if (!(m_mockMode && m_mockFailure == QStringLiteral("hang-render")))
-        m_frameTimer->start();
-    m_heartbeatTimer->start();
     m_mainWatchdogTimer->start();
-    if (m_mockMode && m_mockFailure == QStringLiteral("crash-after-ready"))
-        quitSoon(4, 100);
+    if (m_mockMode || m_mockFailure == QStringLiteral("hang-startup"))
+    {
+        startRenderThread();
+        if (m_mockMode && m_mockFailure == QStringLiteral("crash-after-ready"))
+            quitSoon(4, 100);
+    }
+    else
+    {
+        if (m_renderThread != nullptr)
+            m_renderThread->startSession();
+        m_renderRunning = true;
+        sendState(QStringLiteral("running"));
+    }
+}
+
+
+void HostMain::startRenderThread()
+{
+    if (m_renderThread != nullptr)
+        return;
+    const bool mock = m_mockMode || m_mockFailure == QStringLiteral("hang-startup");
+    m_renderThread = new HostRenderThread(mock, m_mockFailure, m_mockPassthrough,
+                                          m_cacheDir, this);
+    connect(m_renderThread, &HostRenderThread::initialized, this,
+            [this, mock](const RenderCaps &caps) {
+        if (!caps.runtimeName.isEmpty())
+            m_runtimeName = caps.runtimeName;
+        if (!caps.runtimeVersion.isEmpty())
+            m_runtimeVersion = caps.runtimeVersion;
+        if (!caps.apiVersion.isEmpty())
+            m_apiVersion = caps.apiVersion;
+        if (!caps.tier.isEmpty())
+            m_tier = caps.tier;
+        if (!caps.gpu.isEmpty())
+            m_gpuName = caps.gpu;
+        if (!m_helloSent && !m_mockMode)
+            sendHello();
+        if (m_welcomeReceived && mock)
+        {
+            m_renderRunning = true;
+            sendState(QStringLiteral("running"));
+        }
+    });
+    connect(m_renderThread, &HostRenderThread::failed, this,
+            [this](const QString &code, const QString &message) {
+        m_renderRunning = false;
+        m_mainWatchdogTimer->stop();
+        sendFatal(code, message);
+    });
+    connect(m_renderThread, &HostRenderThread::heartbeat, this,
+            [this](quint64 frameNumber, double frameMs, double gpuMs, qint64 steadyNs) {
+        if (!m_renderRunning || !m_welcomeReceived)
+            return;
+        HeartbeatMessage hb;
+        hb.frameNumber = (m_mockMode && m_mockFailure == QStringLiteral("hang-render"))
+                ? 0 : frameNumber;
+        hb.frameMs = frameMs;
+        hb.gpuMs = gpuMs;
+        hb.steadyNs = steadyNs;
+        m_frameNumber = frameNumber;
+        m_ipc->send(MessageType::Heartbeat, encodeHeartbeat(hb));
+    });
+    connect(m_renderThread, &HostRenderThread::stateChanged, this,
+            [this](const QString &state, const QStringList &warnings,
+                   const QStringList &errors) {
+        if (!m_welcomeReceived || !m_renderRunning)
+            return;
+        if (state == QStringLiteral("stopped") || state == QStringLiteral("exiting"))
+        {
+            sendStateUpdate(state, warnings, errors);
+            sendBye(QStringLiteral("normal"));
+            return;
+        }
+        sendStateUpdate(state, warnings, errors);
+    });
+    connect(m_renderThread, &HostRenderThread::passthroughStateChanged, this,
+            [this](bool enabled, const QString &reason) {
+        UiEventMessage event;
+        event.name = QStringLiteral("passthroughState");
+        event.data = QVariantMap{{"enabled", enabled}, {"reason", reason}};
+        if (m_ipc != nullptr)
+            m_ipc->send(MessageType::UiEvent, encodeUiEvent(event));
+    });
+    VrSettings settings = VrSettings::fromVariantMap(m_hostSettings);
+    m_renderThread->setSettings(settings, m_hostSettings.value("mode", 0).toInt());
+    if (!m_sceneSnapshot.isEmpty())
+        m_renderThread->setSnapshot(m_sceneSnapshot);
+    m_renderThread->start();
 }
 
 void HostMain::loadAssetManifest(const QStringList &hashes)
@@ -270,30 +358,6 @@ void HostMain::sendState(const QString &state, const QStringList &errors)
     m_ipc->send(MessageType::Ready, encodeState(msg));
 }
 
-void HostMain::slotFrameTick()
-{
-    if (m_renderRunning)
-        ++m_frameNumber;
-}
-
-void HostMain::slotHeartbeatTick()
-{
-    if (!m_renderRunning || !m_welcomeReceived)
-        return;
-    sendHeartbeat();
-}
-
-void HostMain::sendHeartbeat()
-{
-    HeartbeatMessage hb;
-    hb.frameNumber = (m_mockMode && m_mockFailure == QStringLiteral("hang-render"))
-            ? 0 : m_frameNumber;
-    hb.frameMs = m_mockMode ? 11.1 : 0.0;
-    hb.gpuMs = m_mockMode ? 5.5 : 0.0;
-    hb.steadyNs = steadyNowNs();
-    m_ipc->send(MessageType::Heartbeat, encodeHeartbeat(hb));
-}
-
 void HostMain::slotMainWatchdog()
 {
     if (!m_welcomeReceived || m_mockMode)
@@ -303,6 +367,23 @@ void HostMain::slotMainWatchdog()
         sendFatal(QStringLiteral("mainAppUnresponsive"),
                   QStringLiteral("The main QLC+ application stopped answering pings."));
     }
+}
+
+void HostMain::sendStateUpdate(const QString &state, const QStringList &warnings,
+                               const QStringList &errors)
+{
+    StateMessage msg;
+    msg.state = state;
+    msg.tier = m_tier;
+    msg.renderScale = m_hostSettings.value("renderScale", 1.0).toDouble();
+    msg.frameMs = 0.0;
+    msg.gpuMs = 0.0;
+    msg.tracking = m_mockMode ? QStringLiteral("valid") : QStringLiteral("unknown");
+    msg.warnings = warnings;
+    msg.errors = errors;
+    m_sessionState = state;
+    if (m_ipc != nullptr)
+        m_ipc->send(MessageType::State, encodeState(msg));
 }
 
 void HostMain::handlePong(const QByteArray &payload)
@@ -335,6 +416,8 @@ void HostMain::handleSceneSnapshot(const QByteArray &payload)
     }
     m_sceneRevision = msg.revision;
     m_sceneSnapshot = msg.sceneBytes;
+    if (m_renderThread != nullptr)
+        m_renderThread->setSnapshot(msg.sceneBytes);
 }
 
 void HostMain::handleLiveState(const QByteArray &payload)
@@ -353,6 +436,8 @@ void HostMain::handleLiveState(const QByteArray &payload)
         return;
     }
     m_lastLive = msg;
+    if (m_renderThread != nullptr)
+        m_renderThread->setLiveState(msg.liveBytes);
 }
 
 void HostMain::handleSettings(const QByteArray &payload)
@@ -366,14 +451,21 @@ void HostMain::handleSettings(const QByteArray &payload)
     }
     if (msg.stop)
     {
+        if (m_mockMode && m_mockFailure == QStringLiteral("ignore-stop"))
+            return;
         m_renderRunning = false;
-        m_frameTimer->stop();
-        m_heartbeatTimer->stop();
         m_mainWatchdogTimer->stop();
+        if (m_renderThread != nullptr)
+        {
+            m_renderThread->requestStop();
+            m_renderThread->wait(1000);
+        }
         sendBye(QStringLiteral("normal"));
         return;
     }
     m_hostSettings = msg.values;
+    if (m_renderThread != nullptr)
+        m_renderThread->setSettings(VrSettings::fromVariantMap(msg.values), msg.mode);
     if (msg.recenter)
     {
         UiEventMessage event;
@@ -415,10 +507,15 @@ void HostMain::slotFrameReceived(const Frame &frame)
     case MessageType::Stop:
         if (m_welcomeReceived)
         {
+            if (m_mockMode && m_mockFailure == QStringLiteral("ignore-stop"))
+                break;
             m_renderRunning = false;
-            m_frameTimer->stop();
-            m_heartbeatTimer->stop();
             m_mainWatchdogTimer->stop();
+            if (m_renderThread != nullptr)
+            {
+                m_renderThread->requestStop();
+                m_renderThread->wait(1000);
+            }
             sendBye(QStringLiteral("normal"));
         }
         break;

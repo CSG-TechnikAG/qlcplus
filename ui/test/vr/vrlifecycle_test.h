@@ -21,6 +21,7 @@ private slots:
     void editRequestRoundTrip();
     void setupProbe();
     void mockHostSmoke();
+    void realHostFailureOrStart();
 };
 
 #endif
