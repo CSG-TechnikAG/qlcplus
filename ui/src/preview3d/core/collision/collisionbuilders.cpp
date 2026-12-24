@@ -181,20 +181,55 @@ CollisionMesh collisionMeshFromTriangles(const QString &name,
     return mesh;
 }
 
-void CollisionWorld::addRoomStage(const RoomBounds &bounds)
+void CollisionWorld::addRoom(const RoomBounds &bounds)
 {
     if (!hasPrototype(QStringLiteral("room")))
         addPrototype(QStringLiteral("room"), makeRoomMesh(bounds));
     addInstance(CollisionObjectKey{ CollisionObjectType::Room, 0, 0 },
                 QStringLiteral("room"), QQuaternion(), QVector3D());
+}
 
-    if (bounds.stageX > 0.0 && bounds.stageY > 0.0)
+void CollisionWorld::addStage(const RoomBounds &bounds)
+{
+    if (bounds.stageX <= 0.0 || bounds.stageY <= 0.0)
+        return;
+    if (!hasPrototype(QStringLiteral("stage")))
+        addPrototype(QStringLiteral("stage"), makeStageMesh(bounds));
+    addInstance(CollisionObjectKey{ CollisionObjectType::Stage, 0, 0 },
+                QStringLiteral("stage"), QQuaternion(), QVector3D());
+}
+
+void CollisionWorld::addRoomStage(const RoomBounds &bounds)
+{
+    addRoom(bounds);
+    addStage(bounds);
+}
+
+void CollisionWorld::addEnvironment(const EnvironmentDesc &environment,
+                                    const RoomBounds &bounds,
+                                    const ImportedModel &model)
+{
+    const QString key = QStringLiteral("environment:%1:%2:%3:%4:%5:%6:%7:%8:%9:%10:%11")
+            .arg(environment.sourceHash)
+            .arg(QString::number(double(environment.dimensions.x()), 'f', 4))
+            .arg(QString::number(double(environment.dimensions.y()), 'f', 4))
+            .arg(QString::number(double(environment.dimensions.z()), 'f', 4))
+            .arg(QString::number(double(environment.offset.x()), 'f', 4))
+            .arg(QString::number(double(environment.offset.y()), 'f', 4))
+            .arg(QString::number(double(environment.offset.z()), 'f', 4))
+            .arg(QString::number(environment.yaw, 'f', 4))
+            .arg(QString::number(double(bounds.centerX()), 'f', 4))
+            .arg(QString::number(double(bounds.centerY()), 'f', 4))
+            .arg(QString::number(double(bounds.minZ), 'f', 4));
+    if (!hasPrototype(key))
     {
-        if (!hasPrototype(QStringLiteral("stage")))
-            addPrototype(QStringLiteral("stage"), makeStageMesh(bounds));
-        addInstance(CollisionObjectKey{ CollisionObjectType::Stage, 0, 0 },
-                    QStringLiteral("stage"), QQuaternion(), QVector3D());
+        const CollisionMesh mesh = model.worldCollisionMesh(environment, bounds);
+        if (mesh.triangles.isEmpty())
+            return;
+        addPrototype(key, mesh);
     }
+    addInstance(CollisionObjectKey{ CollisionObjectType::Environment, 0, 0 },
+                key, QQuaternion(), QVector3D());
 }
 
 quint64 CollisionWorld::addTruss(const TrussPiece &truss)

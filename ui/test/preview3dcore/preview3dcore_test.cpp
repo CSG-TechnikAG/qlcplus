@@ -115,6 +115,7 @@ void Preview3DCore_Test::sceneSnapshotRoundTrip()
     scene.environment.name = QStringLiteral("room.glb");
     scene.environment.sourceHash = QStringLiteral("sha256:abc123");
     scene.environment.linkedPath = QStringLiteral("assets/room.glb");
+    scene.environment.linkedHash = QStringLiteral("sha256:rawfile");
     scene.environment.embedded = false;
     scene.environment.collision = true;
     scene.environment.dimensions = QVector3D(10, 8, 3.5);
@@ -160,6 +161,8 @@ void Preview3DCore_Test::sceneSnapshotRoundTrip()
     QCOMPARE(decoded.environment.mode, scene.environment.mode);
     QCOMPARE(decoded.environment.name, scene.environment.name);
     QCOMPARE(decoded.environment.sourceHash, scene.environment.sourceHash);
+    QCOMPARE(decoded.environment.linkedPath, scene.environment.linkedPath);
+    QCOMPARE(decoded.environment.linkedHash, scene.environment.linkedHash);
     QCOMPARE(decoded.environment.embedded, false);
     QCOMPARE(decoded.environment.collision, true);
     QCOMPARE(decoded.environment.dimensions, scene.environment.dimensions);
@@ -265,6 +268,7 @@ void Preview3DCore_Test::preview3dSchemaV2Extensions()
     env.name = "room.glb";
     env.sourceHash = "sha256:abc";
     env.linkedPath = "assets/room.glb";
+    env.linkedHash = "sha256:rawsource";
     env.embedded = false;
     env.collision = true;
     env.dimensions = QVector3D(10, 8, 4.5);
@@ -313,6 +317,7 @@ void Preview3DCore_Test::preview3dSchemaV2Extensions()
     QCOMPARE(outEnv.name, env.name);
     QCOMPARE(outEnv.sourceHash, env.sourceHash);
     QCOMPARE(outEnv.linkedPath, env.linkedPath);
+    QCOMPARE(outEnv.linkedHash, env.linkedHash);
     QCOMPARE(outEnv.embedded, false);
     QCOMPARE(outEnv.collision, true);
     QCOMPARE(outEnv.dimensions, env.dimensions);

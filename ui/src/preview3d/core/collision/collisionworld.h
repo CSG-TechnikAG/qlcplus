@@ -19,6 +19,7 @@
 
 #include "bvh.h"
 #include "collisionmesh.h"
+#include "environment/importedmodel.h"
 #include "lighting/fixturedescriptor.h"
 #include "scene/preview3dscene.h"
 
@@ -100,6 +101,10 @@ public:
 
     /** Builders for the built-in scene geometry (implemented in collisionbuilders.cpp). */
     void addRoomStage(const RoomBounds &bounds);
+    void addRoom(const RoomBounds &bounds);
+    void addStage(const RoomBounds &bounds);
+    void addEnvironment(const EnvironmentDesc &environment, const RoomBounds &bounds,
+                        const ImportedModel &model);
     quint64 addTruss(const TrussPiece &truss);
     quint64 addFixture(const FixtureDescriptor &descriptor,
                        const FixturePlacement &placement);

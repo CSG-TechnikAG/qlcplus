@@ -133,6 +133,7 @@ QByteArray SceneSnapshotCodec::encode(const Preview3DScene &scene)
     writeString(s, scene.environment.name);
     writeString(s, scene.environment.sourceHash);
     writeString(s, scene.environment.linkedPath);
+    writeString(s, scene.environment.linkedHash);
     s << scene.environment.embedded << scene.environment.collision;
     writeVec3(s, scene.environment.dimensions);
     writeVec3(s, scene.environment.offset);
@@ -232,7 +233,8 @@ bool SceneSnapshotCodec::decode(const QByteArray &data, Preview3DScene &scene,
     out.environment.mode = EnvironmentMode(envMode);
     if (!readString(s, out.environment.name, error) ||
         !readString(s, out.environment.sourceHash, error) ||
-        !readString(s, out.environment.linkedPath, error))
+        !readString(s, out.environment.linkedPath, error) ||
+        !readString(s, out.environment.linkedHash, error))
         return false;
     s >> out.environment.embedded >> out.environment.collision;
     if (!readVec3(s, out.environment.dimensions) ||

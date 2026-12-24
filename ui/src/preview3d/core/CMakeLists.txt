@@ -13,6 +13,14 @@ add_library(${module_name} STATIC
     collision/collisionworld.cpp collision/collisionworld.h
     commands/editcontroller.cpp commands/editcontroller.h
     protocol/snapshotcodec.cpp protocol/snapshotcodec.h
+    environment/importedmodel.cpp environment/importedmodel.h
+    environment/environmentimporter.cpp environment/environmentimporter.h
+    environment/assetstore.cpp environment/assetstore.h
+    environment/environmentasset.cpp environment/environmentasset.h
+    environment/environmentimportjob.cpp environment/environmentimportjob.h
+    third_party/meshoptimizer/simplifier.cpp
+    third_party/meshoptimizer/indexgenerator.cpp
+    third_party/meshoptimizer/vfetchoptimizer.cpp
     persistence/preview3dschema.cpp persistence/preview3dschema.h
 )
 

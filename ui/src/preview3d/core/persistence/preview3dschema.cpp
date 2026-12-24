@@ -6,6 +6,8 @@
 #include <QtMath>
 
 #include "preview3dschema.h"
+#include "environment/assetstore.h"
+#include "environment/importedmodel.h"
 
 namespace preview3d
 {
@@ -80,7 +82,8 @@ bool Preview3DSchema::readLighting(QXmlStreamReader &reader, LightingSettings &l
 }
 
 void Preview3DSchema::writeEnvironment(QXmlStreamWriter *writer,
-                                       const EnvironmentDesc &environment)
+                                       const EnvironmentDesc &environment,
+                                       const QByteArray &normalizedAsset)
 {
     if (writer == nullptr)
         return;
@@ -93,6 +96,8 @@ void Preview3DSchema::writeEnvironment(QXmlStreamWriter *writer,
         writer->writeAttribute("Hash", environment.sourceHash);
     if (!environment.linkedPath.isEmpty())
         writer->writeAttribute("LinkedPath", environment.linkedPath);
+    if (!environment.linkedHash.isEmpty())
+        writer->writeAttribute("LinkedHash", environment.linkedHash);
     writer->writeAttribute("Source", environment.embedded ? "Embedded" : "Linked");
     writer->writeAttribute("Collision", environment.collision ? "true" : "false");
     writer->writeAttribute("Width", QString::number(environment.dimensions.x(), 'g', 8));
@@ -102,11 +107,26 @@ void Preview3DSchema::writeEnvironment(QXmlStreamWriter *writer,
     writer->writeAttribute("OffsetY", QString::number(environment.offset.y(), 'g', 8));
     writer->writeAttribute("OffsetZ", QString::number(environment.offset.z(), 'g', 8));
     writer->writeAttribute("Yaw", QString::number(environment.yaw, 'g', 8));
+    if (environment.mode == EnvironmentMode::Imported &&
+        environment.embedded && !normalizedAsset.isEmpty())
+    {
+        writer->writeStartElement("Asset");
+        writer->writeAttribute("Encoding", "base64-zlib");
+        const QByteArray compressed = compressEnvironmentAsset(normalizedAsset);
+        const int chunkBytes = 3 * 8192;
+        for (int offset = 0; offset < compressed.size(); offset += chunkBytes)
+        {
+            const QByteArray chunk = compressed.mid(offset, chunkBytes);
+            writer->writeCharacters(QString::fromLatin1(chunk.toBase64()));
+        }
+        writer->writeEndElement();
+    }
     writer->writeEndElement();
 }
 
 bool Preview3DSchema::readEnvironment(QXmlStreamReader &reader,
-                                      EnvironmentDesc &environment)
+                                      EnvironmentDesc &environment,
+                                      QByteArray *normalizedAsset, QString *error)
 {
     if (reader.name() != KXMLQLCPreview3DEnvironment)
     {
@@ -123,6 +143,7 @@ bool Preview3DSchema::readEnvironment(QXmlStreamReader &reader,
     out.name = a.value("Name").toString();
     out.sourceHash = a.value("Hash").toString();
     out.linkedPath = a.value("LinkedPath").toString();
+    out.linkedHash = a.value("LinkedHash").toString();
     out.embedded = (a.value("Source").compare(QStringLiteral("Linked"),
                                              Qt::CaseInsensitive) != 0);
     out.collision = (a.value("Collision") != "false");
@@ -140,10 +161,40 @@ bool Preview3DSchema::readEnvironment(QXmlStreamReader &reader,
                            float(readDouble("OffsetZ", 0.0)));
     out.yaw = readDouble("Yaw", 0.0);
     environment = out;
+    bool ok = true;
 
-    // Unknown child elements (asset payload etc.) are skipped safely.
-    reader.skipCurrentElement();
-    return true;
+    while (reader.readNextStartElement())
+    {
+        if (reader.name() == QStringLiteral("Asset"))
+        {
+            const QString encoding = reader.attributes().value("Encoding").toString();
+            const QString payload = reader.readElementText();
+            if (encoding != QStringLiteral("base64-zlib"))
+            {
+                if (error) *error = QStringLiteral("Unsupported environment asset encoding");
+                ok = false;
+                continue;
+            }
+            QByteArray asset;
+            QString decodeError;
+            if (payload.size() > (512 * 1024 * 1024 / 3) * 4 + 16 ||
+                !EnvironmentAssetStore::decodeXmlPayload(payload, asset, &decodeError))
+            {
+                if (error) *error = decodeError.isEmpty()
+                        ? QStringLiteral("Environment asset payload exceeds the size limit")
+                        : decodeError;
+                ok = false;
+                continue;
+            }
+            if (normalizedAsset != nullptr)
+                *normalizedAsset = asset;
+        }
+        else
+        {
+            reader.skipCurrentElement();
+        }
+    }
+    return ok;
 }
 
 } // namespace preview3d

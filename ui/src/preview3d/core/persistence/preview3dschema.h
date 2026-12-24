@@ -41,9 +41,12 @@ public:
     static bool readLighting(QXmlStreamReader &reader, LightingSettings &lighting);
 
     static void writeEnvironment(QXmlStreamWriter *writer,
-                                 const EnvironmentDesc &environment);
+                                 const EnvironmentDesc &environment,
+                                 const QByteArray &normalizedAsset = QByteArray());
     static bool readEnvironment(QXmlStreamReader &reader,
-                                EnvironmentDesc &environment);
+                                EnvironmentDesc &environment,
+                                QByteArray *normalizedAsset = nullptr,
+                                QString *error = nullptr);
 
     static bool isDefaultLighting(const LightingSettings &lighting);
     static bool isDefaultEnvironment(const EnvironmentDesc &environment);

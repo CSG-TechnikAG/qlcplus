@@ -13,6 +13,7 @@
 #include <QString>
 
 #include "collisionmesh.h"
+#include "environment/importedmodel.h"
 #include "lighting/fixturedescriptor.h"
 #include "scene/preview3dscene.h"
 

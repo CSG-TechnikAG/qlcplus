@@ -86,6 +86,7 @@ struct EnvironmentDesc
     QString name;
     QString sourceHash;
     QString linkedPath;
+    QString linkedHash;     // raw linked source file SHA-256
     bool embedded = true;
     bool collision = true;
     QVector3D dimensions;   // Width (X) x Depth (Y) x Height (Z), metres
@@ -95,7 +96,8 @@ struct EnvironmentDesc
     bool operator==(const EnvironmentDesc &o) const
     {
         return mode == o.mode && name == o.name && sourceHash == o.sourceHash &&
-               linkedPath == o.linkedPath && embedded == o.embedded &&
+               linkedPath == o.linkedPath && linkedHash == o.linkedHash &&
+               embedded == o.embedded &&
                collision == o.collision && dimensions == o.dimensions &&
                offset == o.offset && qFuzzyCompare(yaw + 1.0, o.yaw + 1.0);
     }

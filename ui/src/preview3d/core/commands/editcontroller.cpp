@@ -261,6 +261,7 @@ QVariantMap environmentToVariant(const EnvironmentDesc &e)
     m["name"] = e.name;
     m["sourceHash"] = e.sourceHash;
     m["linkedPath"] = e.linkedPath;
+    m["linkedHash"] = e.linkedHash;
     m["embedded"] = e.embedded;
     m["collision"] = e.collision;
     m["dimensions"] = e.dimensions;
@@ -282,6 +283,7 @@ bool environmentFromVariant(const QVariantMap &m, EnvironmentDesc &e, QString *e
     out.name = m.value("name", out.name).toString();
     out.sourceHash = m.value("sourceHash", out.sourceHash).toString();
     out.linkedPath = m.value("linkedPath", out.linkedPath).toString();
+    out.linkedHash = m.value("linkedHash", out.linkedHash).toString();
     out.embedded = m.value("embedded", out.embedded).toBool();
     out.collision = m.value("collision", out.collision).toBool();
     out.dimensions = m.value("dimensions", out.dimensions).value<QVector3D>();
