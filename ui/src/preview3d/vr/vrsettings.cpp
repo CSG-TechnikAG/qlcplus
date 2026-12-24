@@ -170,6 +170,8 @@ VrSettings VrSettings::load()
     s.haptics = settings.value(kHaptics, true).toBool();
     s.panelScale = settings.value(kPanelScale, s.panelScale).toDouble();
     s.panelDistance = settings.value(kPanelDistance, s.panelDistance).toDouble();
+    if (qAbs(s.panelDistance - 0.65) < 0.002)
+        s.panelDistance = 1.1; // migrate old close-to-face default
     s.gridSnap = settings.value(kGridSnap, s.gridSnap).toDouble();
     s.angleSnap = settings.value(kAngleSnap, s.angleSnap).toInt();
     s.selectionSync = settings.value(kSelectionSync, false).toBool();

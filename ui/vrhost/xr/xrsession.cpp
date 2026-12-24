@@ -1209,6 +1209,18 @@ void XrHostSession::Impl::syncInput(XrTime predictedDisplayTime)
                                     c.posePos, c.poseRot);
         c.aimValid = readPoseSpace(controllerSpaces[hand][1], predictedDisplayTime,
                                    c.aimPos, c.aimRot);
+        if (!c.aimValid && c.poseValid)
+        {
+            c.aimValid = true;
+            c.aimPos = c.posePos;
+            c.aimRot = c.poseRot;
+        }
+        else if (!c.poseValid && c.aimValid)
+        {
+            c.poseValid = true;
+            c.posePos = c.aimPos;
+            c.poseRot = c.aimRot;
+        }
         auto readFloat = [&](XrAction action) {
             if (action == XR_NULL_HANDLE)
                 return 0.0f;

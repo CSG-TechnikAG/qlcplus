@@ -529,8 +529,11 @@ void HostRenderThread::runOpenXr()
         const XrInputSnapshot xi = xr.input();
         const double frameDt = qBound(0.0, frameDeltaTimer.elapsed() / 1000.0, 0.1);
         frameDeltaTimer.restart();
-        const int dominantHand = settings.leftHanded ? 0 : 1;
-        const int secondaryHand = 1 - dominantHand;
+        int dominantHand = settings.leftHanded ? 0 : 1;
+        int secondaryHand = 1 - dominantHand;
+        if (!xi.controllers[dominantHand].aimValid &&
+            xi.controllers[secondaryHand].aimValid)
+            qSwap(dominantHand, secondaryHand);
         auto makeControllerFrame = [&](int hand, VrControllerFrame &out,
                                        bool &triggerPressedOut, bool &triggerReleasedOut,
                                        bool &gripPressedOut, bool &gripReleasedOut) {
@@ -598,110 +601,153 @@ void HostRenderThread::runOpenXr()
                 lastUiSettings = settings;
             }
 
-            // World head pose and panel transforms. Panels are laid out
-            // around the center of the actual per-eye frustum and fitted
-            // inside the visible FOV so tall menus never clip off-screen.
+            // World head pose and panel transforms. Panels are centered on
+            // the true optical center of the combined eye frusta (not the
+            // raw pose forward, which may be asymmetric) and verified against
+            // every eye frustum corner so menus remain fully visible.
             const QVector3D headLocal = xi.headValid ? xi.headPos : QVector3D(0, 0, 1.6f);
             const QQuaternion headLocalRot = xi.headValid ? xi.headRot : QQuaternion();
-            const QVector3D headWorld = rig.physicalToWorld(headLocal);
+            QVector3D headWorld = rig.physicalToWorld(headLocal);
             const QQuaternion headWorldRot = rig.physicalToWorld(headLocalRot);
             const QVector3D headForward = headWorldRot.rotatedVector(QVector3D(0, 1, 0)).normalized();
             const QVector3D headRight = headWorldRot.rotatedVector(QVector3D(1, 0, 0)).normalized();
             const QVector3D headUp = headWorldRot.rotatedVector(QVector3D(0, 0, 1)).normalized();
-            double midYaw = 0.0, midPitch = 0.0;
-            double minHalfH = 0.45, minHalfV = 0.45;
-            if (fi.eyes.size() >= 2)
+
+            struct PanelEye
             {
-                struct EyeAngles { double l, r, u, d; };
-                QList<EyeAngles> angles;
-                double yawSum = 0.0, pitchSum = 0.0;
-                for (const XrEyeView &ev : fi.eyes)
+                QVector3D pos, right, up, forward;
+                double tanL = -1.0, tanR = 1.0, tanUp = 1.0, tanDown = -1.0;
+            };
+            QList<PanelEye> panelEyes;
+            QVector3D centerRaySum;
+            QVector3D eyeUpSum;
+            for (const XrEyeView &ev : fi.eyes)
+            {
+                PanelEye pe;
+                pe.pos = rig.physicalToWorld(ev.position);
+                const QQuaternion er = rig.physicalToWorld(ev.orientation);
+                pe.right = er.rotatedVector(QVector3D(1, 0, 0)).normalized();
+                pe.up = er.rotatedVector(QVector3D(0, 0, 1)).normalized();
+                pe.forward = er.rotatedVector(QVector3D(0, 1, 0)).normalized();
+                double l, r, u, d;
+                if (ev.asymmetricFov)
                 {
-                    EyeAngles a;
-                    if (ev.asymmetricFov)
-                    {
-                        a.l = ev.angleLeft; a.r = ev.angleRight;
-                        a.u = ev.angleUp; a.d = ev.angleDown;
-                    }
-                    else
-                    {
-                        const double halfV = qBound(0.05, ev.fovY * 0.5, 1.4);
-                        const double halfH = qAtan(qTan(halfV) *
-                                                   double(qMax(1, ev.width)) /
-                                                   double(qMax(1, ev.height)));
-                        a.l = -halfH; a.r = halfH; a.u = halfV; a.d = -halfV;
-                    }
-                    angles << a;
-                    yawSum += (a.l + a.r) * 0.5;
-                    pitchSum += (a.u + a.d) * 0.5;
+                    l = ev.angleLeft; r = ev.angleRight;
+                    u = ev.angleUp; d = ev.angleDown;
                 }
-                midYaw = yawSum / double(angles.size());
-                midPitch = pitchSum / double(angles.size());
-                minHalfH = 10.0;
-                minHalfV = 10.0;
-                for (const EyeAngles &a : angles)
+                else
                 {
-                    minHalfH = qMin(minHalfH, qMin(a.r - midYaw, midYaw - a.l));
-                    minHalfV = qMin(minHalfV, qMin(a.u - midPitch, midPitch - a.d));
+                    const double halfV = qBound(0.05, ev.fovY * 0.5, 1.4);
+                    const double halfH = qAtan(qTan(halfV) *
+                                               double(qMax(1, ev.width)) /
+                                               double(qMax(1, ev.height)));
+                    l = -halfH; r = halfH; u = halfV; d = -halfV;
                 }
-                minHalfH = qBound(0.15, minHalfH, 1.4);
-                minHalfV = qBound(0.15, minHalfV, 1.4);
+                pe.tanL = qTan(qBound(-1.45, l, 1.45));
+                pe.tanR = qTan(qBound(-1.45, r, 1.45));
+                pe.tanUp = qTan(qBound(-1.45, u, 1.45));
+                pe.tanDown = qTan(qBound(-1.45, d, 1.45));
+                if (pe.tanR <= pe.tanL + 1e-4 || pe.tanUp <= pe.tanDown + 1e-4)
+                {
+                    pe.tanL = -1.0; pe.tanR = 1.0;
+                    pe.tanUp = 1.0; pe.tanDown = -1.0;
+                }
+                panelEyes << pe;
+                const QVector3D centerDir = (pe.forward +
+                        pe.right * float((pe.tanL + pe.tanR) * 0.5) +
+                        pe.up * float((pe.tanUp + pe.tanDown) * 0.5)).normalized();
+                centerRaySum += centerDir;
+                eyeUpSum += pe.up;
             }
-            const QQuaternion yawQ = QQuaternion::fromAxisAndAngle(headUp, float(-midYaw));
-            const QVector3D yawForward = yawQ.rotatedVector(headForward);
-            const QVector3D yawRight = yawQ.rotatedVector(headRight);
-            const QVector3D yawUp = yawQ.rotatedVector(headUp);
-            const QQuaternion pitchQ = QQuaternion::fromAxisAndAngle(yawRight, float(midPitch));
-            const QVector3D viewForward = pitchQ.rotatedVector(yawForward).normalized();
-            QVector3D viewUp = pitchQ.rotatedVector(yawUp).normalized();
-            const QVector3D viewRight = QVector3D::crossProduct(viewForward, viewUp).normalized();
-            viewUp = QVector3D::crossProduct(viewRight, viewForward).normalized();
+            if (!panelEyes.isEmpty())
+            {
+                // Anchor around the eye midpoint when head pose is unavailable.
+                if (!xi.headValid)
+                {
+                    QVector3D mid;
+                    for (const PanelEye &e : panelEyes)
+                        mid += e.pos;
+                    headWorld = mid / float(panelEyes.size());
+                }
+                if (eyeUpSum.lengthSquared() < 1e-4f)
+                    eyeUpSum = headUp;
+            }
+            const QVector3D viewForward = centerRaySum.lengthSquared() > 1e-5f
+                    ? centerRaySum.normalized() : headForward;
+            QVector3D headUpForView = eyeUpSum.lengthSquared() > 1e-5f
+                    ? eyeUpSum.normalized() : headUp;
+            QVector3D viewRight = QVector3D::crossProduct(viewForward, headUpForView).normalized();
+            if (viewRight.lengthSquared() < 1e-5f)
+                viewRight = headRight;
+            QVector3D viewUp = QVector3D::crossProduct(viewRight, viewForward).normalized();
             const QQuaternion panelRot = QQuaternion::fromAxes(viewRight, viewUp, -viewForward);
             const double panelScale = settings.panelScale;
-            const double panelDist = qMax(0.35, settings.panelDistance);
-            const double tanH = qMax(0.1, qTan(minHalfH));
-            const double tanV = qMax(0.1, qTan(minHalfV));
-            const double fitMargin = 0.92;
+            const double panelDist = qMax(0.9, settings.panelDistance);
+            auto fitsAllEyes = [&](const VrPanelTransform &transform, double marginNdc) {
+                const double hw = transform.widthMeters * 0.5;
+                const double hh = transform.heightMeters * 0.5;
+                const QVector3D corners[4] = {
+                    QVector3D(-float(hw), float(hh), 0), QVector3D(float(hw), float(hh), 0),
+                    QVector3D(float(hw), -float(hh), 0), QVector3D(-float(hw), -float(hh), 0)
+                };
+                for (const PanelEye &eye : panelEyes)
+                {
+                    for (const QVector3D &c : corners)
+                    {
+                        const QVector3D world = transform.center +
+                                transform.rotation.rotatedVector(c);
+                        const QVector3D delta = world - eye.pos;
+                        const double x = QVector3D::dotProduct(delta, eye.right);
+                        const double y = QVector3D::dotProduct(delta, eye.up);
+                        const double z = QVector3D::dotProduct(delta, eye.forward);
+                        if (z <= 0.05)
+                            return false;
+                        const double tx = x / z;
+                        const double ty = y / z;
+                        const double ndcX = (2.0 * tx - (eye.tanR + eye.tanL)) /
+                                (eye.tanR - eye.tanL);
+                        const double ndcY = (2.0 * ty - (eye.tanUp + eye.tanDown)) /
+                                (eye.tanUp - eye.tanDown);
+                        if (qAbs(ndcX) > marginNdc || qAbs(ndcY) > marginNdc)
+                            return false;
+                    }
+                }
+                return true;
+            };
             auto panelTransformFor = [&](const VrPanel &panel, double distance,
-                                         double widthFraction, double heightFraction,
-                                         int anchorX, bool anchorBottom) {
-                const double dist = qMax(0.25, distance);
-                const double usableH = dist * tanH * fitMargin;
-                const double usableV = dist * tanV * fitMargin;
+                                         double widthMeters, double rightFactor,
+                                         double upFactor, double marginNdc) {
+                const double dist = qMax(0.4, distance);
                 const double aspect = double(qMax(1, panel.height())) /
                         double(qMax(1, panel.width()));
-                const double desiredWidth = 0.52 * panelScale;
-                const double maxWidth = 2.0 * usableH * widthFraction;
-                const double maxHeight = 2.0 * usableV * heightFraction;
-                double width = qMin(desiredWidth, maxWidth);
+                const double desiredWidth = widthMeters * panelScale;
+                double width = qMax(0.12, desiredWidth);
                 double height = width * aspect;
-                if (height > maxHeight)
-                {
-                    height = maxHeight;
-                    width = height / aspect;
-                }
                 VrPanelTransform t;
-                t.widthMeters = qMax(0.05, width);
-                t.heightMeters = qMax(0.05, height);
-                const double gap = 0.025 * panelScale;
-                QVector3D center = headWorld + viewForward * float(dist);
-                if (anchorX < 0)
-                    center += viewRight * float(-qMax(0.0, usableH - t.widthMeters * 0.5 - gap));
-                else if (anchorX > 0)
-                    center += viewRight * float(qMax(0.0, usableH - t.widthMeters * 0.5 - gap));
-                if (anchorBottom)
-                    center += viewUp * float(-qMax(0.0, usableV - t.heightMeters * 0.5 - gap));
-                t.center = center;
                 t.rotation = panelRot;
+                for (int iter = 0; iter < 16; ++iter)
+                {
+                    t.widthMeters = qMax(0.05, width);
+                    t.heightMeters = qMax(0.05, height);
+                    t.center = headWorld + viewForward * float(dist) +
+                            viewRight * float(rightFactor * dist) +
+                            viewUp * float(upFactor * dist);
+                    if (panelEyes.isEmpty() || fitsAllEyes(t, marginNdc))
+                        break;
+                    width *= 0.86;
+                    height = width * aspect;
+                    if (width < 0.12)
+                        break;
+                }
                 return t;
             };
             wristTransform = panelTransformFor(hostUi.wristPanel(), panelDist,
-                                               0.42, 0.88, -1, true);
+                                               0.52, -0.40, -0.14, 0.82);
             propertyTransform = panelTransformFor(hostUi.propertyPanel(), panelDist,
-                                                  0.42, 0.88, 1, true);
+                                                  0.52, 0.40, -0.12, 0.82);
             radialTransform = panelTransformFor(hostUi.radialPanel(),
-                                                qMax(0.35, panelDist - 0.04),
-                                                0.72, 0.9, 0, false);
+                                                qMax(0.45, panelDist - 0.04),
+                                                0.52, 0.0, 0.0, 0.86);
 
             // Raw controller UI interaction and aim rays.
             bool triggerPressed[2] = { false, false };

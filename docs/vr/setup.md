@@ -41,6 +41,17 @@ No native standalone Quest application or Qt 5/macOS VR mode is provided.
 VR edits are applied by the main application through the command/undo
 controller; Operate mode is view-only and cannot be changed from VR.
 
+### VR controls and movement
+
+- **Left thumbstick**: walk/strafe in the 3D view (forward/back, left/right).
+- **Right thumbstick**: snap-turn left/right (or smooth turn if enabled in VR
+  settings). Physical head/body movement is tracked 1:1.
+- **Trigger**: select/press; **grip**: grab/drag the selected truss or fixture.
+- **Menu button**: toggle the centered tools panel. **Recenter** on the wrist or
+  tools panel returns you to the default position at the stage center.
+- **Wrist panel**: live preview, ambient, passthrough, undo/redo, recenter,
+  comfort/handedness/snap settings and tool shortcuts.
+
 ## Passthrough (optional)
 
 - The **Passthrough blend** slider defaults to **0 %** and is disabled with a

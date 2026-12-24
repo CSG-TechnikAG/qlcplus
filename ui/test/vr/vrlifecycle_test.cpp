@@ -87,6 +87,7 @@ void VrLifecycle_Test::settingsDefaultsAndRoundTrip()
     QCOMPARE(s.comfortVignette, true);
     QCOMPARE(s.renderScale, 1.0);
     QCOMPARE(s.qualityTier, QString("auto"));
+    QVERIFY(s.panelDistance >= 1.0);
 
     s.enabled = true;
     s.passthroughBlend = 0.65;
