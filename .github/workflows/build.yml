@@ -318,6 +318,7 @@ jobs:
             test -x squashfs-root/usr/bin/qlcplus
             test -x squashfs-root/usr/bin/qlcplus-vr-host
             test -x squashfs-root/usr/bin/qlcplus-vr-probe
+            test -f squashfs-root/usr/bin/qt.conf
             test -e squashfs-root/usr/lib/libopenxr_loader.so.1
             test -e squashfs-root/usr/plugins/platforms/libqoffscreen.so || \
               test -e squashfs-root/plugins/platforms/libqoffscreen.so

@@ -40,6 +40,14 @@ endif()
 # install(FILES qlcplus-start.sh DESTINATION ${INSTALLROOT}/sbin)
 
 if(appimage)
+    # Make Qt find the bundled plugins/libraries independent of the host's
+    # Qt installation when the AppImage is mounted at a random path.
+    file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/appimage_qt.conf"
+         "[Paths]\nPrefix = ..\nPlugins = plugins\nLibraries = lib\n")
+    install(FILES "${CMAKE_CURRENT_BINARY_DIR}/appimage_qt.conf"
+            DESTINATION ${INSTALLROOT}/${BINDIR}
+            RENAME qt.conf)
+
     if (QT_DIR STREQUAL "/usr/lib/x86_64-linux-gnu/cmake/Qt5")
         set(QT_LIBS_PATH "/usr/lib/x86_64-linux-gnu")
         set(QT_PLUGINS_PATH "/usr/lib/x86_64-linux-gnu/qt5/plugins")
