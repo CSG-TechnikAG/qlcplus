@@ -9,7 +9,7 @@ tested, deferred, and decided during implementation.
 | Milestone | Status | Notes |
 |---|---|---|
 | Setup | done | Version bumped to 4.21 (4.21.0 project version). |
-| M0 — spikes/guardrails | in progress | Build gates + OpenXR probe done; benchmarks in M2/M3; deferred hardware recorded. |
+| M0 — spikes/guardrails | done (hardware validation pending) | Build gates + OpenXR probe done; benchmarks in M2/M3; deferred hardware recorded. |
 | Pre-M1 P1/P2 | done | P1 (B1) and P2 (B5) fixed with regression tests. |
 | M1 — core/solver/collision/commands/schema | done | WP 1.1–1.6 done; Gate 1 core tests pass. |
 | M2 — Vulkan engine v2 | done | Offscreen Vulkan PBR/instancing/cached geometry/volumetric beams/smoke/HDR+ACES, Auto Vulkan->OpenGL->Software, ambient setting, crash guard, settings compatibility. |
