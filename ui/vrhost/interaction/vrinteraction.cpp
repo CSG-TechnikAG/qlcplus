@@ -1106,16 +1106,31 @@ void VrInteraction::processInput(const VrInputFrame &frame)
     // Selection and tools.
     if (m_tool == VrTool::Select)
     {
-        if (!ctrl.valid)
+        const bool primaryValid = ctrl.valid;
+        const bool secondaryValid = frame.secondary.valid;
+        if (!primaryValid && !secondaryValid)
         {
             m_hover = VrSelection();
             return;
         }
+        const VrControllerFrame &aimCtrl = primaryValid ? ctrl : frame.secondary;
         VrSelection hit;
-        if (!pick(ctrl.aimOrigin, ctrl.aimDirection, hit, false))
+        if (!pick(aimCtrl.aimOrigin, aimCtrl.aimDirection, hit, false))
             hit = VrSelection();
+        if (!hit.isValid() && primaryValid && secondaryValid)
+            pick(frame.secondary.aimOrigin, frame.secondary.aimDirection, hit, false);
         m_hover = hit;
-        if (m_selected.isValid())
+        if (secondaryValid && frame.secondary.triggerPressed)
+        {
+            VrSelection secondaryHit;
+            if (pick(frame.secondary.aimOrigin, frame.secondary.aimDirection,
+                     secondaryHit, false))
+            {
+                select(secondaryHit);
+                return;
+            }
+        }
+        if (m_selected.isValid() && primaryValid)
         {
             VrDragKind gizmo = VrDragKind::None;
             if (pickGizmo(ctrl.aimOrigin, ctrl.aimDirection, gizmo))
@@ -1127,7 +1142,7 @@ void VrInteraction::processInput(const VrInputFrame &frame)
                 }
             }
         }
-        if (ctrl.triggerPressed)
+        if (primaryValid && ctrl.triggerPressed)
         {
             if (m_hover.isValid())
                 select(m_hover);
@@ -1135,12 +1150,12 @@ void VrInteraction::processInput(const VrInputFrame &frame)
                 m_selected = VrSelection();
             return;
         }
-        if (ctrl.gripPressed && m_selected.isValid() && m_pending.isEmpty())
+        if (primaryValid && ctrl.gripPressed && m_selected.isValid() && m_pending.isEmpty())
         {
             beginGrab();
             return;
         }
-        if (ctrl.cancelPressed && m_selected.isValid())
+        if (primaryValid && ctrl.cancelPressed && m_selected.isValid())
         {
             m_selected = VrSelection();
             setNotice(QString(), false);

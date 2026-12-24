@@ -1131,7 +1131,7 @@ void HostRenderThread::runOpenXr()
                     (controllerFrames[dominantHand].valid || controllerFrames[dominantHand].gripValid);
             inputFrame.dominant = controllerFrames[dominantHand];
             inputFrame.secondary = controllerFrames[secondaryHand];
-            inputFrame.uiRayConsumed = uiConsumed[dominantHand];
+            inputFrame.uiRayConsumed = uiConsumed[dominantHand] || uiConsumed[secondaryHand];
             inputFrame.timeSeconds = fi.predictedTimeSeconds;
             interaction.processInput(inputFrame);
             if (controllerFrames[secondaryHand].menuPressed ||

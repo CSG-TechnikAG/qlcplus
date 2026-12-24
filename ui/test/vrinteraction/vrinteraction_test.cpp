@@ -372,6 +372,20 @@ void VrInteraction_Test::interactionSelectionGrabRollbackAndTimeout()
     QCOMPARE(interaction.preview().selected.type, VrObjectType::Truss);
     QCOMPARE(interaction.preview().selected.id, 1);
 
+    // The secondary controller can also select with its aim ray.
+    interaction.clearSelection();
+    VrInputFrame secondarySelect;
+    secondarySelect.trackingValid = true;
+    secondarySelect.dominant = VrControllerFrame();
+    secondarySelect.secondary.valid = true;
+    secondarySelect.secondary.aimOrigin = aimOrigin;
+    secondarySelect.secondary.aimDirection = aimDir;
+    secondarySelect.secondary.triggerPressed = true;
+    secondarySelect.secondary.triggerDown = true;
+    interaction.processInput(secondarySelect);
+    QCOMPARE(interaction.preview().selected.type, VrObjectType::Truss);
+    QCOMPARE(interaction.preview().selected.id, 1);
+
     // Grip grab and move with grid snapping.
     VrInputFrame grab;
     grab.trackingValid = true;
