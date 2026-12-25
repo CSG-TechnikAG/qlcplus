@@ -79,7 +79,7 @@ public:
     /** Show a number on every display for a few seconds. */
     void identifyDisplays();
     /** Somebody wants to see small pictures (previewChanged). */
-    void setPreviewWanted(QObject *who, bool wanted);
+    void setPreviewWanted(QObject *who, bool wanted, const QSize &size = QSize(480, 270));
 
     void clearContents();
     bool saveXML(QXmlStreamWriter *doc) const { return m_scene->saveXML(doc); }
@@ -146,7 +146,7 @@ private:
     QHash<QScreen *, VisualCover *> m_covers;
     QHash<int, QScreen *> m_screenOf;       //!< id of a surface -> display that feeds it
     QMap<quint32, QList<VisualWindow *> > m_retired;    //!< deleted as soon as the thread has let go
-    QList<QObject *> m_previewers;
+    QMap<QObject *, QSize> m_previewers;    //!< who wants to see pictures, and how large
     struct Guest { QObject *who; QScreen *screen; qint64 sinceMs; };
     QList<Guest> m_guests;                  //!< videos that fill a display
     /** 0 = ours, 1 = fading out for a video, 2 = the video has it. */

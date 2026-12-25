@@ -87,6 +87,7 @@ private slots:
     void slotTrussSceneChanged();
     void slotFixtureSceneChanged();
     void slotRendererChanged(int index);
+    void slotScreenSizeChanged(int index);
     void slotSettings();
     void slotCapturePreview();
 
@@ -108,6 +109,7 @@ private:
     FixturePanel *m_fixturePanel;
     FixtureScene *m_fixtureScene;
     ScreenPanel *m_screenPanel;
+    QComboBox *m_screenSizeCombo;       //!< resolution of the pictures on the displays
     QSplitter *m_splitter;
     QLabel *m_infoLabel;
     QLabel *m_renderStatusLabel;

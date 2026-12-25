@@ -441,6 +441,8 @@ Preview3DSceneFrame Preview3DView::sceneFrame() const
     frame.fixtureInteractive = m_fixtureInteractive;
     frame.selectedFixture = (m_selectedFixture >= 0) ? quint32(m_selectedFixture) : 0xFFFFFFFFu;
     frame.props = boothProps() + screenProps();
+    frame.screens = litScreens();
+    frame.screenPicture = m_screenPicture;
     frame.shadows = m_renderSettings.shadows;
     frame.haze = m_renderSettings.haze;
     frame.adaptiveQuality = true;
@@ -2487,9 +2489,6 @@ bool Preview3DView::pickBooth(const QPoint &screen) const
  * Screens of the visuals
  *****************************************************************************/
 
-/** Cells of the picture on a screen in the 3D view. */
-static const int kScreenColumns = 16, kScreenRows = 9;
-
 void Preview3DView::setScreenScene(ScreenScene *scene)
 {
     m_screenScene = scene;
@@ -2500,9 +2499,8 @@ void Preview3DView::setScreenScene(ScreenScene *scene)
 
 void Preview3DView::setScreenPicture(const QImage &picture)
 {
-    m_screenPicture = picture.isNull() ? QImage()
-            : picture.scaled(kScreenColumns, kScreenRows, Qt::IgnoreAspectRatio, Qt::SmoothTransformation)
-              .convertToFormat(QImage::Format_RGB32);
+    m_screenPicture = picture.isNull() ? QImage() : picture.convertToFormat(QImage::Format_RGB32);
+    m_screenLevels.clear();
     update();
 }
 
@@ -2540,22 +2538,84 @@ QList<Preview3DPropSnapshot> Preview3DView::screenProps() const
         const bool selected = m_screenInteractive && s.id == m_selectedScreen;
         add(0, -0.03, 0, s.width + 0.06, 0.05, s.height + 0.06, selected ? m_selectColor : QColor(44, 48, 56));
         if (m_screenPicture.isNull() || s.enabled == false)
-        {
             add(0, 0.0, 0, s.width, 0.02, s.height, QColor(16, 18, 24));
+    }
+    return props;
+}
+
+QList<Preview3DScreenSnapshot> Preview3DView::litScreens() const
+{
+    QList<Preview3DScreenSnapshot> screens;
+    if (m_screenScene == NULL || m_screenPicture.isNull())
+        return screens;
+    for (const ScreenSurface &s : m_screenScene->screens())
+    {
+        if (s.placed == false || s.enabled == false || s.width <= 0.0 || s.height <= 0.0)
             continue;
-        }
-        const double w = s.width / kScreenColumns, h = s.height / kScreenRows;
-        for (int row = 0; row < kScreenRows; row++)
+        Preview3DScreenSnapshot screen;
+        const QQuaternion rot = s.rotation();
+        // the screen looks along +y: seen from the front +x is on the left
+        for (int i = 0; i < 4; i++)
+            screen.corners[i] = s.pos + rot.rotatedVector(QVector3D(float((i == 0 || i == 3 ? 0.5 : -0.5) * s.width), 0.012f,
+                                                                    float((i < 2 ? 0.5 : -0.5) * s.height)));
+        // another shape shows the middle of the picture, nothing gets stretched
+        const double shape = s.width / s.height * m_screenPicture.height() / m_screenPicture.width();
+        if (shape > 1.0)
+            screen.part = QRectF(0.0, 0.5 - 0.5 / shape, 1.0, 1.0 / shape);
+        else
+            screen.part = QRectF(0.5 - 0.5 * shape, 0.0, shape, 1.0);
+        screens << screen;
+    }
+    return screens;
+}
+
+void Preview3DView::rasterScreens(SoftwareRaster &r)
+{
+    // small pieces, so that a display that starts behind the camera is still drawn
+    static const int kColumns = 16, kRows = 9;
+    for (const Preview3DScreenSnapshot &screen : litScreens())
+    {
+        auto at = [&screen](double u, double v)
         {
-            for (int col = 0; col < kScreenColumns; col++)
+            const QVector3D top = screen.corners[0] + (screen.corners[1] - screen.corners[0]) * float(u);
+            const QVector3D bottom = screen.corners[3] + (screen.corners[2] - screen.corners[3]) * float(u);
+            return top + (bottom - top) * float(v);
+        };
+        // seen from behind it is a dark panel
+        const QVector3D front = QVector3D::crossProduct(screen.corners[3] - screen.corners[0], screen.corners[1] - screen.corners[0]);
+        if (QVector3D::dotProduct(front, m_eye - at(0.5, 0.5)) <= 0.0f)
+            continue;
+        // far away a smaller copy looks calmer
+        const double seen = 0.5 * double((screen.corners[1] - screen.corners[0]).length()) * height() / qTan(m_fovY * 0.5)
+                / qMax(0.1, double((m_eye - at(0.5, 0.5)).length()));
+        if (m_screenLevels.isEmpty())
+            m_screenLevels << m_screenPicture;
+        while (m_screenLevels.last().width() > 32)
+            m_screenLevels << m_screenLevels.last().scaled(m_screenLevels.last().size() / 2, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+        int level = 0;
+        while (level + 1 < m_screenLevels.size() && m_screenLevels.at(level).width() * screen.part.width() > 2.5 * seen)
+            level++;
+        const QImage &image = m_screenLevels.at(level);
+        for (int row = 0; row < kRows; row++)
+        {
+            for (int column = 0; column < kColumns; column++)
             {
-                // the screen looks along +y: seen from the front +x is on the left
-                add((kScreenColumns * 0.5 - col - 0.5) * w, 0.0, (kScreenRows * 0.5 - row - 0.5) * h, w, 0.02, h,
-                    m_screenPicture.pixelColor(col, row));
+                QPointF p[4], uv[4];
+                double iw[4];
+                bool visible = true;
+                for (int i = 0; i < 4 && visible; i++)
+                {
+                    const double u = double(column + (i == 1 || i == 2 ? 1 : 0)) / kColumns, v = double(row + (i >= 2 ? 1 : 0)) / kRows;
+                    visible = projectDepth(at(u, v), p[i], iw[i]);
+                    uv[i] = QPointF(screen.part.x() + u * screen.part.width(), screen.part.y() + v * screen.part.height());
+                }
+                if (visible == false)
+                    continue;
+                r.picture({ p[0], p[1], p[2] }, { iw[0], iw[1], iw[2] }, { uv[0], uv[1], uv[2] }, image);
+                r.picture({ p[0], p[2], p[3] }, { iw[0], iw[2], iw[3] }, { uv[0], uv[2], uv[3] }, image);
             }
         }
     }
-    return props;
 }
 
 int Preview3DView::pickScreen(const QPoint &screen) const
@@ -2812,6 +2872,7 @@ void Preview3DView::renderScene(QPainter &p)
         rasterRoomBox(m_raster);
         rasterStage(m_raster);
         rasterProps(m_raster);
+        rasterScreens(m_raster);
         rasterTrusses(m_raster);
         rasterFixtures(m_raster);
         p.drawImage(0, 0, m_raster.finish());

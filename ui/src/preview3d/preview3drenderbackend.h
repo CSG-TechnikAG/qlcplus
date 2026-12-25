@@ -56,6 +56,9 @@ struct Preview3DRenderSettings
     bool showRenderStatus = false;
     bool showFps = false;
     double resolutionScale = 1.0;
+    int screenHeight = 540;             //!< lines of the picture on the displays, always 16:9
+    QSize screenPicture() const { return QSize(screenHeight * 16 / 9, screenHeight); }
+    static QList<int> screenHeights() { return QList<int>() << 90 << 180 << 270 << 360 << 540 << 720 << 1080; }
 };
 
 /** What a backend can actually do. */

@@ -203,6 +203,7 @@ void VisualThread::loop(VisualRenderer &renderer)
     QHash<int, QString> heirs;              // the canvas every surface used last
     int compiled = 0;                       // worlds that are ready
     qint64 logoKey = QImage().cacheKey();
+    QString previewKey;                     // the canvas the small pictures come from
     bool phrase = false;
     bool freeRunning = false;               // the driver does not wait for the display
     int early = 0;                          // pictures in a row that came too fast for it
@@ -311,6 +312,7 @@ void VisualThread::loop(VisualRenderer &renderer)
         QSet<QString> used;
         QSet<int> latencies;
         QHash<int, QString> keyOf;
+        QHash<int, QSize> wholeOf;          // screens that show the whole world, and how large
         m_context->makeCurrent(pace != NULL ? static_cast<QSurface *>(pace) : m_surface);
         auto draw = [&](double latency, const QSize &size, const RenderView &view = RenderView(), const QString &heir = QString(), const QString &own = QString())
         {
@@ -375,18 +377,35 @@ void VisualThread::loop(VisualRenderer &renderer)
                                      last.distribution == DistChase ? QStringLiteral("/s%1").arg(s.id) : QString());
             heirs.insert(s.id, key);
             keyOf.insert(i, key);
+            if (view.key() == RenderView().key() && last.distribution != DistChase)
+                wholeOf.insert(i, size);
         }
         const bool wantsPreview = config.preview.isEmpty() == false && start - previewAt >= 1000.0 / config.previewFps - 1.0;
         if (wantsPreview)
         {
             previewAt = start;
-            const QString key = keyOf.isEmpty() ? draw(0.0, config.preview) : keyOf.constBegin().value();
-            const QImage image = renderer.grab(key, config.preview);
+            // a picture of its own unless a screen shows the whole world at least as sharp: a side screen may
+            // only have a part of it
+            previewKey.clear();
+            for (QHash<int, QString>::const_iterator it = keyOf.constBegin(); it != keyOf.constEnd() && previewKey.isEmpty(); ++it)
+                if (wholeOf.value(it.key()).height() >= config.preview.height())
+                    previewKey = it.value();
+            if (previewKey.isEmpty())
+                previewKey = draw(0.0, config.preview);
+            const QImage image = renderer.grab(previewKey, config.preview);
             if (image.isNull() == false)
                 emit preview(image);
         }
         if (windows.isEmpty() == false || wantsPreview)
+        {
+            // the preview comes less often than the screens and still goes on
+            if (config.preview.isEmpty() == false && previewKey.isEmpty() == false)
+            {
+                used << previewKey;
+                latencies << 0;
+            }
             renderer.keepOnly(used);
+        }
         for (QMap<int, VisualStage>::iterator it = stages.begin(); it != stages.end();)
             it = latencies.contains(it.key()) || windows.isEmpty() ? std::next(it) : stages.erase(it);
 

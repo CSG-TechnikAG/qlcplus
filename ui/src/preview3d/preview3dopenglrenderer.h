@@ -17,6 +17,7 @@
 #include <QImage>
 #include <QMatrix4x4>
 #include <QSurfaceFormat>
+#include <QSize>
 #include <QString>
 
 struct Preview3DSceneFrame;
@@ -58,6 +59,8 @@ private:
     bool initShadowResources(QString *error);
     void renderShadowMap(const Preview3DSceneFrame &frame);
     void renderSmoke(const Preview3DSceneFrame &frame, const QMatrix4x4 &mvp);
+    /** The displays with the picture of the visuals. */
+    void renderScreens(const Preview3DSceneFrame &frame, const QMatrix4x4 &mvp);
     void clearGeometry();
 
     bool m_initialized;
@@ -76,6 +79,10 @@ private:
     QOpenGLBuffer *m_fixtureVbo;
     QOpenGLBuffer *m_beamVbo;
     QOpenGLBuffer *m_smokeVbo;
+    QOpenGLShaderProgram *m_screenProgram = NULL;
+    unsigned int m_screenTexture = 0;
+    qint64 m_screenKey = 0;             //!< QImage::cacheKey() of what is in the texture
+    QSize m_screenSize;
     unsigned int m_shadowFbo;
     unsigned int m_shadowTexture;
     int m_shadowSize;

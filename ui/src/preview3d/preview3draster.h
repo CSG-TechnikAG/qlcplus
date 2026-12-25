@@ -39,6 +39,9 @@ public:
     void triangle(const QPointF &p0, const QPointF &p1, const QPointF &p2,
                   double iw0, double iw1, double iw2, const QColor &color);
 
+    /** Rasterize a triangle of a picture (Format_RGB32). uv: 0..1 in the picture, from its top left. */
+    void picture(const QPointF (&p)[3], const double (&iw)[3], const QPointF (&uv)[3], const QImage &image);
+
     /** Rasterize a thick, depth-tested line. */
     void line(const QPointF &p0, const QPointF &p1, double iw0, double iw1,
               const QColor &color, double width);

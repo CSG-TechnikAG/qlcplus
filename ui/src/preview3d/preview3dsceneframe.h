@@ -14,6 +14,8 @@
 #define PREVIEW3DSCENEFRAME_H
 
 #include <QColor>
+#include <QImage>
+#include <QRectF>
 #include <QList>
 #include <QSize>
 #include <QVector3D>
@@ -63,6 +65,13 @@ struct Preview3DPropSnapshot
     QVector3D size;                     // box: x, y, z. Cylinder: diameter, length, -
     QColor color = QColor(60, 64, 72);
     bool cylinder = false;              // axis = rotated local +Y
+};
+
+/** A display that shows the picture of the visuals (Preview3DSceneFrame::screenPicture). */
+struct Preview3DScreenSnapshot
+{
+    QVector3D corners[4];               // as the audience sees it: top left, top right, bottom right, bottom left
+    QRectF part = QRectF(0, 0, 1, 1);   // of the picture: the shape of the display need not be the one of the picture
 };
 
 /** The segments of a strobe panel, the first row on top, and its white bar. */
@@ -167,6 +176,8 @@ struct Preview3DSceneFrame
     QList<Preview3DSmokeSnapshot> smoke;
     QList<Preview3DTrussConnectorSnapshot> trussConnectors;
     QList<Preview3DPropSnapshot> props;
+    QList<Preview3DScreenSnapshot> screens;
+    QImage screenPicture;               // Format_RGB32, null = the displays are dark
 };
 
 #endif // PREVIEW3DSCENEFRAME_H

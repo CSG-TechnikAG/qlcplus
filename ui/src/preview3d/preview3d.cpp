@@ -52,6 +52,7 @@ Preview3D::Preview3D(QWidget *parent, Doc *doc)
     , m_fixturePanel(NULL)
     , m_fixtureScene(NULL)
     , m_screenPanel(NULL)
+    , m_screenSizeCombo(NULL)
     , m_splitter(NULL)
     , m_infoLabel(NULL)
     , m_renderStatusLabel(NULL)
@@ -150,6 +151,20 @@ Preview3D::Preview3D(QWidget *parent, Doc *doc)
     connect(m_rendererCombo, QOverload<int>::of(&QComboBox::currentIndexChanged),
             this, &Preview3D::slotRendererChanged);
 
+    m_renderSettings = Preview3DRenderBackendFactory::loadSettings();
+    if (VisualManager::instance() != NULL)
+    {
+        m_screenSizeCombo = new QComboBox(m_toolbar);
+        m_screenSizeCombo->setObjectName("preview3dScreenSizeCombo");
+        for (int lines : Preview3DRenderSettings::screenHeights())
+            m_screenSizeCombo->addItem(tr("Displays: %1 \u00d7 %2").arg(lines * 16 / 9).arg(lines), lines);
+        m_screenSizeCombo->setCurrentIndex(m_screenSizeCombo->findData(m_renderSettings.screenHeight));
+        m_screenSizeCombo->setToolTip(tr("Resolution of the visuals on the displays in this preview. "
+                                         "The real screens always get their full resolution."));
+        m_toolbar->addWidget(m_screenSizeCombo);
+        connect(m_screenSizeCombo, QOverload<int>::of(&QComboBox::currentIndexChanged), this, &Preview3D::slotScreenSizeChanged);
+    }
+
     m_settingsAction = m_toolbar->addAction(AppIcons::icon("settings-2", 24), QString());
     m_settingsAction->setToolTip(tr("3D Preview settings and diagnostics"));
     connect(m_settingsAction, &QAction::triggered, this, &Preview3D::slotSettings);
@@ -212,7 +227,6 @@ Preview3D::Preview3D(QWidget *parent, Doc *doc)
     if (sg != NULL)
         connect(sg, &StageGeometry::stageChanged, this, &Preview3D::slotGeometryChanged);
 
-    m_renderSettings = Preview3DRenderBackendFactory::loadSettings();
     rebuildRenderBackend();
 
     refresh();
@@ -276,6 +290,13 @@ void Preview3D::slotRendererChanged(int index)
     m_renderSettings.renderer = requested;
     Preview3DRenderBackendFactory::saveSettings(m_renderSettings);
     rebuildRenderBackend();
+}
+
+void Preview3D::slotScreenSizeChanged(int index)
+{
+    m_renderSettings.screenHeight = m_screenSizeCombo->itemData(index).toInt();
+    Preview3DRenderBackendFactory::saveSettings(m_renderSettings);
+    updateScreenPictures();
 }
 
 void Preview3D::slotSettings()
@@ -684,7 +705,7 @@ void Preview3D::updateScreenPictures()
     if (visuals == NULL)
         return;
     const bool wanted = isVisible() && visuals->scene()->isEnabled() && visuals->scene()->screens().isEmpty() == false;
-    visuals->setPreviewWanted(this, wanted);
+    visuals->setPreviewWanted(this, wanted, m_renderSettings.screenPicture());
     if (wanted == false)
         m_view->setScreenPicture(QImage());
 }

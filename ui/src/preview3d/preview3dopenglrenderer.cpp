@@ -692,6 +692,45 @@ bool Preview3DOpenGLRenderer::initialize(QString *error)
         return false;
     }
 
+    m_screenProgram = new QOpenGLShaderProgram();
+    const char *screenVertex =
+        "#version 330 core\n"
+        "uniform mat4 uMvp;\n"
+        "uniform vec3 uCorner[4];\n"
+        "uniform vec4 uPart;\n"
+        "out vec2 vUv;\n"
+        "out vec3 vWorldPos;\n"
+        "void main() {\n"
+        "    int i = gl_VertexID == 0 ? 0 : (gl_VertexID == 1 ? 3 : (gl_VertexID == 2 ? 1 : 2));\n"
+        "    vWorldPos = uCorner[i];\n"
+        "    vUv = uPart.xy + vec2(i == 1 || i == 2 ? 1.0 : 0.0, i >= 2 ? 1.0 : 0.0) * uPart.zw;\n"
+        "    gl_Position = uMvp * vec4(vWorldPos, 1.0);\n"
+        "}\n";
+    const char *screenFragment =
+        "#version 330 core\n"
+        "in vec2 vUv;\n"
+        "in vec3 vWorldPos;\n"
+        "uniform sampler2D uPicture;\n"
+        "uniform vec3 uCameraPos;\n"
+        "uniform vec3 uHazeColor;\n"
+        "uniform float uHazeDensity;\n"
+        "out vec4 fragColor;\n"
+        "void main() {\n"
+        "    vec3 color = gl_FrontFacing ? texture(uPicture, vUv).rgb : vec3(0.06, 0.07, 0.09);\n"
+        "    float fog = 1.0 - exp(-length(vWorldPos - uCameraPos) * uHazeDensity);\n"
+        "    fragColor = vec4(mix(color, uHazeColor, fog), 1.0);\n"
+        "}\n";
+    if (m_screenProgram->addShaderFromSourceCode(QOpenGLShader::Vertex, screenVertex) == false ||
+        m_screenProgram->addShaderFromSourceCode(QOpenGLShader::Fragment, screenFragment) == false ||
+        m_screenProgram->link() == false)
+    {
+        m_failed = true;
+        if (error != NULL)
+            *error = QStringLiteral("OpenGL screen shader compilation failed: %1").arg(m_screenProgram->log());
+        m_context->doneCurrent();
+        return false;
+    }
+
     m_vao = new QOpenGLVertexArrayObject();
     if (m_vao->create() == false)
     {
@@ -787,8 +826,12 @@ void Preview3DOpenGLRenderer::shutdown()
     m_shadowProgram = NULL;
     delete m_smokeProgram;
     m_smokeProgram = NULL;
+    delete m_screenProgram;
+    m_screenProgram = NULL;
     if (m_gl != NULL)
     {
+        if (m_screenTexture != 0)
+            m_gl->glDeleteTextures(1, &m_screenTexture);
         if (m_timerQueries[0] != 0 || m_timerQueries[1] != 0)
             m_gl->glDeleteQueries(2, m_timerQueries);
         if (m_shadowFbo != 0)
@@ -800,6 +843,9 @@ void Preview3DOpenGLRenderer::shutdown()
     m_timerQueries[1] = 0;
     m_shadowFbo = 0;
     m_shadowTexture = 0;
+    m_screenTexture = 0;
+    m_screenKey = 0;
+    m_screenSize = QSize();
     if (m_context != NULL)
         m_context->doneCurrent();
     delete m_context;
@@ -1662,6 +1708,59 @@ void Preview3DOpenGLRenderer::renderSmoke(const Preview3DSceneFrame &frame, cons
 #endif
 }
 
+void Preview3DOpenGLRenderer::renderScreens(const Preview3DSceneFrame &frame, const QMatrix4x4 &mvp)
+{
+#if PREVIEW3D_GL_ENABLED
+    if (frame.screens.isEmpty() || frame.screenPicture.isNull() || m_screenProgram == NULL)
+        return;
+    m_gl->glActiveTexture(GL_TEXTURE0);
+    if (m_screenTexture == 0)
+        m_gl->glGenTextures(1, &m_screenTexture);
+    m_gl->glBindTexture(GL_TEXTURE_2D, m_screenTexture);
+    const QImage &picture = frame.screenPicture;
+    if (picture.cacheKey() != m_screenKey)
+    {
+        // RGB32 lies in memory as blue, green, red, nothing
+        const bool same = picture.size() == m_screenSize;
+        m_gl->glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+        m_gl->glPixelStorei(GL_UNPACK_ROW_LENGTH, picture.bytesPerLine() / 4);
+        if (same)
+            m_gl->glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, picture.width(), picture.height(), GL_BGRA, GL_UNSIGNED_INT_8_8_8_8_REV, picture.constBits());
+        else
+            m_gl->glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, picture.width(), picture.height(), 0, GL_BGRA, GL_UNSIGNED_INT_8_8_8_8_REV, picture.constBits());
+        m_gl->glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
+        m_gl->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
+        m_gl->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        m_gl->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        m_gl->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        m_gl->glGenerateMipmap(GL_TEXTURE_2D);
+        m_screenKey = picture.cacheKey();
+        m_screenSize = picture.size();
+    }
+    m_screenProgram->bind();
+    m_screenProgram->setUniformValue("uMvp", mvp);
+    m_screenProgram->setUniformValue("uPicture", 0);
+    m_screenProgram->setUniformValue("uCameraPos", frame.eye);
+    m_screenProgram->setUniformValue("uHazeColor", QVector3D(float(frame.hazeColor.redF()), float(frame.hazeColor.greenF()),
+                                                             float(frame.hazeColor.blueF())));
+    m_screenProgram->setUniformValue("uHazeDensity", float(frame.haze ? frame.hazeDensity : 0.0));
+    m_vao->bind();
+    for (const Preview3DScreenSnapshot &screen : frame.screens)
+    {
+        m_screenProgram->setUniformValueArray("uCorner", screen.corners, 4);
+        m_screenProgram->setUniformValue("uPart", QVector4D(float(screen.part.x()), float(screen.part.y()), float(screen.part.width()),
+                                                            float(screen.part.height())));
+        m_gl->glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+    }
+    m_vao->release();
+    m_screenProgram->release();
+    m_gl->glBindTexture(GL_TEXTURE_2D, 0);
+#else
+    Q_UNUSED(frame)
+    Q_UNUSED(mvp)
+#endif
+}
+
 bool Preview3DOpenGLRenderer::render(const Preview3DSceneFrame &frame, QImage &image, QString *error)
 {
     if (m_initialized == false)
@@ -1792,6 +1891,16 @@ bool Preview3DOpenGLRenderer::render(const Preview3DSceneFrame &frame, QImage &i
         m_program->setAttributeBuffer(2, GL_FLOAT, 6 * sizeof(float), 4, sizeof(GLVertex));
         m_gl->glDrawArrays(GL_TRIANGLES, 0, m_fixtureVertexCount);
         m_fixtureVbo->release();
+    }
+
+    if (frame.screens.isEmpty() == false)
+    {
+        // before the beams: they go over the pictures
+        m_vao->release();
+        m_program->release();
+        renderScreens(frame, mvp);
+        m_program->bind();
+        m_vao->bind();
     }
 
     if (m_beamVertexCount > 0)

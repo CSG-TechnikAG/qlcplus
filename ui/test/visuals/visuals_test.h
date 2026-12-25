@@ -50,6 +50,8 @@ private slots:
     void windowsKeepTheirPace();
     void doubleClickCloses();
     void previewWindow();
+    void previewsHaveTheWantedSize();
+    void previewPageKeepsTheResolution();
     void stalledShowGetsDark();
 
 private:

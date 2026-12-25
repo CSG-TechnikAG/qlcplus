@@ -15,6 +15,8 @@
 #include "preview3drenderbackend.h"
 #include "preview3draster.h"
 #include "preview3dsceneframe.h"
+#include "preview3dview.h"
+#include "visuals/screenscene.h"
 
 void Preview3D_Test::backendNamesRoundTrip()
 {
@@ -58,6 +60,7 @@ void Preview3D_Test::settingsRoundTrip()
     saved.showRenderStatus = true;
     saved.showFps = true;
     saved.resolutionScale = 1.5;
+    saved.screenHeight = 1080;
     Preview3DRenderBackendFactory::saveSettings(saved);
 
     const Preview3DRenderSettings loaded = Preview3DRenderBackendFactory::loadSettings();
@@ -70,6 +73,11 @@ void Preview3D_Test::settingsRoundTrip()
     QCOMPARE(loaded.showRenderStatus, true);
     QCOMPARE(loaded.showFps, true);
     QCOMPARE(loaded.resolutionScale, 1.5);
+    QCOMPARE(loaded.screenPicture(), QSize(1920, 1080));
+    // a number nobody offers is no resolution
+    settings.setValue("preview3d/screenHeight", 7);
+    QCOMPARE(Preview3DRenderBackendFactory::loadSettings().screenHeight, Preview3DRenderSettings().screenHeight);
+    settings.remove("preview3d/screenHeight");
 
     if (oldRenderer.isValid())
         settings.setValue("preview3d/renderer", oldRenderer);
@@ -404,6 +412,125 @@ void Preview3D_Test::softwareRasterCounters()
     QCOMPARE(raster.spriteCount(), 1);
     QVERIFY(raster.triangleCount() >= 3); // line is rendered as two triangles
     QVERIFY(raster.finish().size() == QSize(64, 64));
+}
+
+/** Red, green, blue and yellow quarters, and thin black and white stripes in the middle. */
+static QImage testPicture(const QSize &size)
+{
+    QImage image(size, QImage::Format_RGB32);
+    for (int y = 0; y < size.height(); y++)
+    {
+        for (int x = 0; x < size.width(); x++)
+        {
+            const double u = (x + 0.5) / size.width(), v = (y + 0.5) / size.height();
+            QColor c = v < 0.5 ? (u < 0.5 ? Qt::red : Qt::green) : (u < 0.5 ? Qt::blue : Qt::yellow);
+            if (u > 0.4 && u < 0.6 && v > 0.4 && v < 0.6)
+                c = int(u * 160.0) % 2 ? Qt::white : Qt::black;     // 32 stripes
+            image.setPixelColor(x, y, c);
+        }
+    }
+    return image;
+}
+
+void Preview3D_Test::picturesOnDisplays_data()
+{
+    QTest::addColumn<bool>("gpu");
+    QTest::newRow("software") << false;
+    QTest::newRow("OpenGL") << true;
+}
+
+/** The displays show the picture of the visuals: the right way round, sharp, and nothing gets stretched. */
+void Preview3D_Test::picturesOnDisplays()
+{
+    QFETCH(bool, gpu);
+    if (gpu && Preview3DRenderBackendFactory::gpuBackendAvailable() == false)
+        QSKIP("OpenGL 3.3 core is not available on this host");
+    ScreenScene scene;
+    ScreenSurface wide;
+    wide.placed = true;
+    wide.pos = QVector3D(0, 0, 2);
+    wide.width = 3.2;
+    wide.height = 1.8;
+    const int id = scene.add(wide);
+
+    Preview3DView view;
+    view.resize(800, 600);
+    view.setAttribute(Qt::WA_DontShowOnScreen);
+    view.show();
+    view.setScene(-5, 5, -5, 5, 0, 5, 0, 0);
+    view.setScreenScene(&scene);
+    Preview3DRenderSettings settings;
+    settings.haze = false;
+    view.setRenderSettings(settings);
+    GpuPreview3DRenderBackend backend;
+    if (gpu)
+    {
+        QString error;
+        if (backend.initialize(&error) == false)
+            QSKIP(qPrintable(error));
+        view.setRenderBackend(&backend);
+    }
+    // from the place of the audience, straight in front of it
+    view.setCamera(M_PI, 0.0, 3.0, QVector3D(0, 0, 2));
+
+    auto colour = [&](const QImage &image, double u, double v)
+    {
+        QPointF at;
+        view.worldToScreen(QVector3D(float(1.6 - 3.2 * u), 0.012f, float(2.9 - 1.8 * v)), at);
+        return image.pixelColor((at * image.devicePixelRatio()).toPoint());
+    };
+    auto alike = [](const QColor &a, const QColor &b)
+    {
+        return qAbs(a.red() - b.red()) < 60 && qAbs(a.green() - b.green()) < 60 && qAbs(a.blue() - b.blue()) < 60;
+    };
+    auto stripes = [&](const QImage &image)
+    {
+        // jumps between light and dark on the way through the middle
+        int jumps = 0;
+        bool light = false;
+        for (double u = 0.405; u < 0.595; u += 0.0008)
+        {
+            const int grey = qGray(colour(image, u, 0.47).rgb());
+            if (light ? grey < 90 : grey > 165)
+            {
+                light = light == false;
+                jumps++;
+            }
+        }
+        return jumps;
+    };
+
+    const QString folder = qEnvironmentVariable("VISUALS_PICTURES");
+    int sharp[2] = { 0, 0 };
+    for (int i = 0; i < 2; i++)
+    {
+        view.setScreenPicture(testPicture(i == 0 ? QSize(80, 45) : QSize(1280, 720)));
+        const QImage image = view.grab().toImage();
+        if (folder.isEmpty() == false)
+            image.save(QString("%1/display_%2_%3.png").arg(folder, QTest::currentDataTag()).arg(i));
+        QVERIFY2(alike(colour(image, 0.2, 0.2), Qt::red), qPrintable(colour(image, 0.2, 0.2).name()));
+        QVERIFY2(alike(colour(image, 0.8, 0.2), Qt::green), qPrintable(colour(image, 0.8, 0.2).name()));
+        QVERIFY2(alike(colour(image, 0.2, 0.8), Qt::blue), qPrintable(colour(image, 0.2, 0.8).name()));
+        QVERIFY2(alike(colour(image, 0.8, 0.8), Qt::yellow), qPrintable(colour(image, 0.8, 0.8).name()));
+        sharp[i] = stripes(image);
+    }
+    // the resolution counts: only the finer one shows all the stripes
+    QVERIFY2(sharp[1] >= 28, qPrintable(QString::number(sharp[1])));
+    QVERIFY2(sharp[1] > sharp[0], qPrintable(QString("%1 %2").arg(sharp[0]).arg(sharp[1])));
+
+    // a square display shows the middle of the picture, not a squeezed one
+    ScreenSurface square = *scene.screen(id);
+    square.width = square.height;
+    scene.replace(square);
+    const Preview3DSceneFrame frame = view.sceneFrame();
+    QCOMPARE(frame.screens.size(), 1);
+    QVERIFY(qAbs(frame.screens.first().part.width() - 9.0 / 16.0) < 1e-6);
+    QCOMPARE(frame.screens.first().part.height(), 1.0);
+    // switched off or without a place it shows nothing
+    square.enabled = false;
+    scene.replace(square);
+    QVERIFY(view.sceneFrame().screens.isEmpty());
+    view.setRenderBackend(NULL);
 }
 
 QTEST_MAIN(Preview3D_Test)

@@ -243,6 +243,8 @@ private:
     bool pickBooth(const QPoint &screen) const;
     /** Frame and picture of every screen as simple bodies. */
     QList<Preview3DPropSnapshot> screenProps() const;
+    QList<Preview3DScreenSnapshot> litScreens() const;
+    void rasterScreens(SoftwareRaster &r);
     /** Id of the nearest screen under the mouse, -1 = none. */
     int pickScreen(const QPoint &screen) const;
     void rasterProps(SoftwareRaster &r) const;
@@ -297,7 +299,8 @@ private:
 
     // screens of the visuals
     QPointer<ScreenScene> m_screenScene;
-    QImage m_screenPicture;     //!< reduced to one pixel per cell
+    QImage m_screenPicture;     //!< what the visuals show
+    QList<QImage> m_screenLevels;   //!< and smaller copies of it, for the software renderer
     bool m_screenInteractive;
     int m_selectedScreen;
 

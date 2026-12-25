@@ -161,6 +161,50 @@ void SoftwareRaster::triangle(const QPointF &p0, const QPointF &p1, const QPoint
     }
 }
 
+void SoftwareRaster::picture(const QPointF (&p)[3], const double (&iw)[3], const QPointF (&uv)[3], const QImage &image)
+{
+    if (m_w <= 0 || m_h <= 0 || image.isNull())
+        return;
+    ++m_triangles;
+    double x[3], y[3];
+    for (int i = 0; i < 3; i++)
+    {
+        x[i] = p[i].x() * m_ss;
+        y[i] = p[i].y() * m_ss;
+    }
+    const double area = (x[1] - x[0]) * (y[2] - y[0]) - (y[1] - y[0]) * (x[2] - x[0]);
+    if (qAbs(area) < 1e-9)
+        return;
+    const int minX = qMax(0, int(qFloor(qMin(x[0], qMin(x[1], x[2])))));
+    const int maxX = qMin(m_w - 1, int(qCeil(qMax(x[0], qMax(x[1], x[2])))));
+    const int minY = qMax(0, int(qFloor(qMin(y[0], qMin(y[1], y[2])))));
+    const int maxY = qMin(m_h - 1, int(qCeil(qMax(y[0], qMax(y[1], y[2])))));
+    for (int py = minY; py <= maxY; ++py)
+    {
+        QRgb *row = reinterpret_cast<QRgb *>(m_img.scanLine(py));
+        float *depthRow = m_depth.data() + py * m_w;
+        for (int px = minX; px <= maxX; ++px)
+        {
+            const double cx = px + 0.5, cy = py + 0.5;
+            const double w0 = ((x[1] - cx) * (y[2] - cy) - (y[1] - cy) * (x[2] - cx)) / area;
+            const double w1 = ((x[2] - cx) * (y[0] - cy) - (y[2] - cy) * (x[0] - cx)) / area;
+            const double w2 = 1.0 - w0 - w1;
+            if (w0 < 0.0 || w1 < 0.0 || w2 < 0.0)
+                continue;
+            const double depth = w0 * iw[0] + w1 * iw[1] + w2 * iw[2];
+            if (float(depth) < depthRow[px])
+                continue;
+            if (m_depthWrite)
+                depthRow[px] = float(depth);
+            // the picture stays straight in perspective
+            const double u = (w0 * iw[0] * uv[0].x() + w1 * iw[1] * uv[1].x() + w2 * iw[2] * uv[2].x()) / depth;
+            const double v = (w0 * iw[0] * uv[0].y() + w1 * iw[1] * uv[1].y() + w2 * iw[2] * uv[2].y()) / depth;
+            const int column = qBound(0, int(u * image.width()), image.width() - 1), line = qBound(0, int(v * image.height()), image.height() - 1);
+            row[px] = reinterpret_cast<const QRgb *>(image.constScanLine(line))[column] | 0xff000000u;
+        }
+    }
+}
+
 void SoftwareRaster::line(const QPointF &p0, const QPointF &p1, double iw0, double iw1,
                           const QColor &color, double width)
 {

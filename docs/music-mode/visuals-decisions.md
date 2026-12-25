@@ -39,6 +39,7 @@ than its wording suggests.
 | 2026-12-25 | `FADE_WHITE` | Once per night: New Year, or the drop of the song that the operator marks as the last one. |
 | 2026-12-25 | How the choice weighs | A genre pool counts 6 points, a genre in the row of an option 3, the pool of the part 4. With more weight for the genre most P2 and P3 options were never seen. Checked with 63 real songs in a row. |
 | 2026-12-25 | Horizon | `ROLL` and `SPIRAL_IN` are not used on worlds with a horizon (VC 20.4). `EDGE` is not used on worlds without edges. |
+| 2026-12-25 | Displays in the 3D preview | They show the real picture; its resolution can be chosen in the toolbar (160 x 90 to 1920 x 1080, 960 x 540 at first) and is a setting of the program, not of the workspace. It never changes the real screens. All placed displays show the whole picture, 15 times per second. |
 
 ## State
 

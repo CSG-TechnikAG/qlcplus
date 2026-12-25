@@ -2198,11 +2198,22 @@ void VCLiveMusic_Test::screensIn3D()
         for (int x = 0; x < 160; x++)
             picture.setPixelColor(x, y, Qt::red);
     view->setScreenPicture(picture);
-    const QList<Preview3DPropSnapshot> props = view->sceneFrame().props;
-    QCOMPARE(props.size(), 1 + 16 * 9);
-    for (const Preview3DPropSnapshot &p : props.mid(1))
-        QCOMPARE(p.color.red() > p.color.blue(), p.pos.x() < 2.0f);     // seen from -y, left is at small x
-    QVERIFY(view->grab().isNull() == false);
+    const Preview3DSceneFrame frame = view->sceneFrame();
+    QCOMPARE(frame.props.size(), 1);                    // the frame, the picture is no body of its own
+    QCOMPARE(frame.screens.size(), 1);
+    QCOMPARE(frame.screenPicture.size(), picture.size());
+    const QVector3D *corners = frame.screens.first().corners;
+    QVERIFY(corners[0].x() < 2.0f && corners[1].x() > 2.0f);        // seen from -y, left is at small x
+    QVERIFY(corners[0].z() > corners[3].z());
+    view->setCamera(0.0, 0.0, 3.0, s.pos);
+    const QImage seen = view->grab().toImage();
+    for (int side = -1; side <= 1; side += 2)
+    {
+        QPointF at;
+        QVERIFY(view->worldToScreen(s.pos + QVector3D(0.3f * side * float(s.width), 0.0f, 0.0f), at));
+        const QColor c = seen.pixelColor((at * seen.devicePixelRatio()).toPoint());
+        QVERIFY2(side < 0 ? c.red() > c.blue() + 100 : c.blue() > c.red() + 100, qPrintable(c.name()));
+    }
 
     // drag it
     view->fitToRoom();

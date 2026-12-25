@@ -19,6 +19,7 @@
 #include <QLineEdit>
 #include <QComboBox>
 #include <QPainter>
+#include <QSettings>
 #include <QTemporaryDir>
 #include <QPushButton>
 #include <QSlider>
@@ -33,6 +34,7 @@
 #include "doc.h"
 #include "preview3dopenglrenderer.h"
 #include "mmvisualcatalog.h"
+#include "preview3d/preview3d.h"
 #include "screenpanel.h"
 #include "screenscene.h"
 #include "visualmanager.h"
@@ -1319,6 +1321,8 @@ void Visuals_Test::windowsKeepTheirPace()
     watched.window = &preview;
     watched.previewAspect = 16.0 / 9.0;
     config.surfaces << watched;
+    // the 3D preview with the largest pictures for its displays at the same time
+    config.preview = QSize(1920, 1080);
     thread.configure(config);
     QSignalSpy stats(&thread, SIGNAL(statsChanged(RenderStats)));
     double worstTick = 0.0;
@@ -1357,6 +1361,64 @@ void Visuals_Test::windowsKeepTheirPace()
     QTRY_VERIFY_WITH_TIMEOUT(thread.silentMs() < 100.0, 2000);
     QVERIFY(thread.end());
     qDeleteAll(windows);
+}
+
+/** Everybody who looks at the picture gets it as large as wanted, the largest wish counts. */
+void Visuals_Test::previewsHaveTheWantedSize()
+{
+    if (Preview3DOpenGLRenderer::isSupported() == false)
+        QSKIP("OpenGL 3.3 core is not available on this host");
+    Doc doc(this);
+    VisualManager manager(&doc);
+    QSignalSpy pictures(&manager, SIGNAL(previewChanged(QImage)));
+    QObject small, large;
+    auto size = [&]() { return pictures.isEmpty() ? QSize() : pictures.last().first().value<QImage>().size(); };
+    manager.setPreviewWanted(&small, true);
+    QTRY_COMPARE_WITH_TIMEOUT(size(), QSize(480, 270), 15000);     // the first time the driver compiles all worlds
+    manager.setPreviewWanted(&large, true, QSize(1920, 1080));
+    QTRY_COMPARE_WITH_TIMEOUT(size(), QSize(1920, 1080), 3000);
+    manager.setPreviewWanted(&large, true, QSize(960, 540));
+    QTRY_COMPARE_WITH_TIMEOUT(size(), QSize(960, 540), 3000);
+    manager.setPreviewWanted(&large, false);
+    QTRY_COMPARE_WITH_TIMEOUT(size(), QSize(480, 270), 3000);
+    manager.setPreviewWanted(&small, false);
+}
+
+/** The choice in the 3D preview counts at once and is kept. */
+void Visuals_Test::previewPageKeepsTheResolution()
+{
+    QTemporaryDir dir;          // leaves the settings of the user alone
+    QCoreApplication::setOrganizationName("qlcplus-test");
+    QSettings::setDefaultFormat(QSettings::IniFormat);
+    QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, dir.path());
+    Doc doc(this);
+    VisualManager manager(&doc);
+    ScreenSurface screen;
+    screen.placed = true;
+    screen.pos = QVector3D(0, 0, 2);
+    screen.yaw = 180.0;         // towards the camera
+    manager.scene()->add(screen);
+    QSignalSpy pictures(&manager, SIGNAL(previewChanged(QImage)));
+    Preview3D page(NULL, &doc);
+    page.setAttribute(Qt::WA_DontShowOnScreen);
+    page.resize(1500, 800);
+    page.show();
+    manager.scene()->setEnabled(true);
+    QComboBox *combo = page.findChild<QComboBox *>("preview3dScreenSizeCombo");
+    QVERIFY(combo != NULL);
+    QVERIFY(combo->isVisible());
+    QCOMPARE(combo->currentData().toInt(), Preview3DRenderSettings().screenHeight);
+    const int full = combo->findData(1080);
+    QVERIFY(full >= 0);
+    combo->setCurrentIndex(full);
+    QCOMPARE(Preview3DRenderBackendFactory::loadSettings().screenHeight, 1080);
+    if (Preview3DOpenGLRenderer::isSupported())
+    {
+        QTRY_VERIFY_WITH_TIMEOUT(pictures.isEmpty() == false && pictures.last().first().value<QImage>().height() == 1080, 15000);
+        QTest::qWait(300);
+        keep(page.grab().toImage(), "preview3d");
+    }
+    manager.scene()->setEnabled(false);
 }
 
 /** Nobody sends plans any more: dark, then the emergency picture. */

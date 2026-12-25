@@ -23,6 +23,8 @@ private slots:
     void gpuContextLoss();
     void gpuStaticFrame();
     void gpuEffectsFrame();
+    void picturesOnDisplays_data();
+    void picturesOnDisplays();
     void softwareRasterCounters();
 };
 

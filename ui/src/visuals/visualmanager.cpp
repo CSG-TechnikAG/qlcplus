@@ -26,7 +26,6 @@ using namespace MusicMode;
 
 /** The render thread is silent for this long: cover its last picture. */
 static const double kSilentMs = 250.0;
-static const QSize kPreviewSize(480, 270);
 
 VisualManager *VisualManager::s_instance = NULL;
 
@@ -566,7 +565,9 @@ void VisualManager::arrange()
         config.serial = ++m_serial;
         config.settings = m_settings;
         config.logo = m_logo;
-        config.preview = preview ? kPreviewSize : QSize();
+        // one picture for all who look at it: as large as the largest one needs
+        for (const QSize &size : m_previewers)
+            config.preview = config.preview.expandedTo(size);
         for (const ScreenSurface &s : m_scene->screens())
         {
             VisualWindow *window = m_windows.value(m_screenOf.value(s.id));
@@ -662,19 +663,16 @@ SpreadScreen VisualManager::spreadOf(const ScreenSurface &s)
     return p;
 }
 
-void VisualManager::setPreviewWanted(QObject *who, bool wanted)
+void VisualManager::setPreviewWanted(QObject *who, bool wanted, const QSize &size)
 {
-    if (wanted == m_previewers.contains(who))
+    if (wanted == m_previewers.contains(who) && (wanted == false || m_previewers.value(who) == size))
         return;
+    if (wanted && m_previewers.contains(who) == false)
+        connect(who, &QObject::destroyed, this, [this](QObject *gone) { m_previewers.remove(gone); });
     if (wanted)
-    {
-        m_previewers << who;
-        connect(who, &QObject::destroyed, this, [this](QObject *gone) { m_previewers.removeAll(gone); });
-    }
+        m_previewers.insert(who, size);
     else
-    {
-        m_previewers.removeAll(who);
-    }
+        m_previewers.remove(who);
     arrange();
 }
 

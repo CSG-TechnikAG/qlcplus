@@ -20,6 +20,7 @@
 #define SETTINGS_SHOW_STATUS  QStringLiteral("preview3d/showRenderStatus")
 #define SETTINGS_SHOW_FPS     QStringLiteral("preview3d/showFps")
 #define SETTINGS_RESOLUTION   QStringLiteral("preview3d/resolutionScale")
+#define SETTINGS_SCREENS      QStringLiteral("preview3d/screenHeight")
 
 SoftwarePreview3DRenderBackend::SoftwarePreview3DRenderBackend()
 {
@@ -157,6 +158,9 @@ Preview3DRenderSettings Preview3DRenderBackendFactory::loadSettings()
     out.showRenderStatus = settings.value(SETTINGS_SHOW_STATUS, false).toBool();
     out.showFps = settings.value(SETTINGS_SHOW_FPS, false).toBool();
     out.resolutionScale = qBound(0.5, settings.value(SETTINGS_RESOLUTION, 1.0).toDouble(), 2.0);
+    const int lines = settings.value(SETTINGS_SCREENS, out.screenHeight).toInt();
+    if (Preview3DRenderSettings::screenHeights().contains(lines))
+        out.screenHeight = lines;
     return out;
 }
 
@@ -172,6 +176,7 @@ void Preview3DRenderBackendFactory::saveSettings(const Preview3DRenderSettings &
     out.setValue(SETTINGS_SHOW_STATUS, settings.showRenderStatus);
     out.setValue(SETTINGS_SHOW_FPS, settings.showFps);
     out.setValue(SETTINGS_RESOLUTION, settings.resolutionScale);
+    out.setValue(SETTINGS_SCREENS, settings.screenHeight);
 }
 
 QString Preview3DRenderBackendFactory::rendererToString(Preview3DRenderer renderer)
