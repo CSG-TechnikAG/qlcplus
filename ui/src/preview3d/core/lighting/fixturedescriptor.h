@@ -325,11 +325,11 @@ inline double fixturePowerScale(const FixtureDescriptor &descriptor)
     const double perHead = descriptor.powerWatts / double(qMax(1, descriptor.headCount));
     double scale = perHead / 100.0;
     // Perceptual calibration for the preview's surface lighting: regular LED
-    // washes/PARs need more punch, multi-head LED bars slightly more, multi-head
+    // washes/PARs need more punch, multi-head LED bars a little more, multi-head
     // LED floods a lot more, and hybrid pixel bars (NerveStrobe HP) have much
     // dimmer RGBW wash segments.
     if (descriptor.fixtureType == FixtureType::LEDBarBeams)
-        scale *= 1.35;
+        scale *= 1.9;
     else if (descriptor.fixtureType == FixtureType::LEDBarPixels &&
              fixtureHasWhiteBar(descriptor))
         scale *= 0.4;
@@ -337,7 +337,7 @@ inline double fixturePowerScale(const FixtureDescriptor &descriptor)
              descriptor.visualType == FixtureVisualType::Bar)
         scale *= 3.5;
     else if (descriptor.visualType == FixtureVisualType::Par)
-        scale *= 2.0;
+        scale *= 2.5;
     return qBound(0.05, scale, 4.0);
 }
 

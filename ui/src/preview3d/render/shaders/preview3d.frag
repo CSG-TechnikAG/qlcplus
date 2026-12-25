@@ -101,7 +101,7 @@ float ambientOcclusion(vec3 pos, vec3 normal, vec2 fragCoord)
 
 vec3 shade(vec3 pos, vec3 normal, vec3 albedo, vec3 viewDir, vec2 fragCoord,
            float metallic, float roughness, bool legacySpecular, float envOpacity,
-           bool lightOnlyWall, bool doubleSided)
+           bool lightOnlyWall, bool doubleSided, float wallEmission)
 {
     vec3 N = normalize(normal);
     if (doubleSided && dot(N, viewDir) < 0.0)
@@ -160,6 +160,13 @@ vec3 shade(vec3 pos, vec3 normal, vec3 albedo, vec3 viewDir, vec2 fragCoord,
             diffAlbedo = albedo * (1.0 - 0.65 * metallic);
         }
         result += (diffAlbedo * ndl + vec3(spec)) * radiance * cone * atten * shadow;
+        if (wallEmission > 0.0)
+        {
+            // A beam reaching a wall also produces a localized emission spot
+            // on the wall surface (grazing beams keep a soft spill).
+            float spill = wallEmission * (0.22 + 0.78 * ndl);
+            result += vec3(spill) * radiance * cone * atten * shadow;
+        }
     }
 
 #ifdef P3D_RAY_QUERY
@@ -205,21 +212,22 @@ void main()
     float envOpacity = isEnvironment ? clamp(params.z, 0.0, 1.0) : 1.0;
     if (isEnvironment && envOpacity <= 0.001)
         discard;
+    float wallEmission = lightOnlyWall ? 0.28 : (isMolleton ? 0.55 : 0.0);
     vec3 color = shade(vWorldPos, N, albedo, V, gl_FragCoord.xy,
                        vMaterial.y, vMaterial.z, legacySpecular, envOpacity,
-                       lightOnlyWall, isMolleton);
+                       lightOnlyWall, isMolleton, wallEmission);
     if (lightOnlyWall && max(color.r, max(color.g, color.b)) < 0.0005)
         discard;
     if (isMolleton)
     {
-        // Black stage molleton must still read as folded cloth at the low
-        // ambient levels used in show mode, with a soft velvet sheen.
+        // Black stage molleton stays almost black even in ambient light; only
+        // a faint velvet sheen keeps its folds readable in darkness.
         vec3 clothN = dot(N, V) < 0.0 ? -N : N;
         float fold = 0.5 + 0.5 * clamp(dot(clothN, normalize(vec3(0.35, 0.25, 0.9))),
                                        -1.0, 1.0);
         float sheen = pow(1.0 - clamp(dot(clothN, V), 0.0, 1.0), 3.0);
-        color += vec3(0.014, 0.015, 0.018) * (0.45 + 0.55 * fold) +
-                 vec3(0.010, 0.011, 0.013) * sheen;
+        color += vec3(0.0012, 0.0013, 0.0016) * (0.4 + 0.6 * fold) +
+                 vec3(0.0010, 0.0011, 0.0013) * sheen;
     }
     if (emissive)
         color = albedo * 1.5;

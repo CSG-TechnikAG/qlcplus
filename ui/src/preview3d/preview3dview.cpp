@@ -1347,7 +1347,7 @@ void Preview3DView::rasterMolletons(SoftwareRaster &r) const
             const double k = 2.0 * M_PI * folds * (um - 0.5) + phase;
             const double wave = 0.68 * qSin(k) + 0.22 * qSin(2.0 * k + 0.7);
             const QColor cloth = shadedColor(
-                        QColor(42, 44, 50),
+                        QColor(18, 19, 22),
                         (normal + tangent * float(wave * 0.45)).normalized(), 0.72, 0.55);
             rasterPolygon(r, { a, b, c, d }, cloth, QColor(18, 20, 24), 0.5);
         }

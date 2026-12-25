@@ -367,7 +367,7 @@ void appendMolletonCurtain(std::vector<P3DVertex> &out,
         }
     }
 
-    const QVector4D cloth = srgbToLinear(QColor(38, 40, 46));
+    const QVector4D cloth = srgbToLinear(QColor(16, 17, 20));
     for (int j = 0; j < rows; ++j)
     {
         for (int i = 0; i < cols; ++i)

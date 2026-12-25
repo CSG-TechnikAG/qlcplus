@@ -286,7 +286,7 @@ void appendMolletonCurtainGL(QVector<GLVertex> &out,
         pos.setZ(bottom + (topZ - bottom) * float(v));
         return pos;
     };
-    const QColor cloth(42, 44, 50);
+    const QColor cloth(18, 19, 22);
     for (int j = 0; j < rows; ++j)
     {
         const double v0 = double(j) / double(rows);

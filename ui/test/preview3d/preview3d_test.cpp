@@ -841,7 +841,7 @@ void Preview3D_Test::fixtureLayoutAndWhiteBarCalibration()
     QCOMPARE(bar.headCount, 18);
     QCOMPARE(bar.ledCols, 18);
     QCOMPARE(bar.ledRows, 1);
-    QVERIFY(preview3d::fixturePowerScale(bar) > 0.055);
+    QVERIFY(preview3d::fixturePowerScale(bar) > 0.08);
 
     preview3d::FixturePlacement barPlacement = nervePlacement;
     barPlacement.key.fixtureId = 2;
@@ -864,7 +864,7 @@ void Preview3D_Test::fixtureLayoutAndWhiteBarCalibration()
             buildMode("Varytec", "LED Typhoon PAR Outdoor (12x10)",
                       "13 channel", parFx, parMode);
     QVERIFY(parMode != nullptr);
-    QVERIFY(qAbs(preview3d::fixturePowerScale(par) - 2.4) < 0.01);
+    QVERIFY(qAbs(preview3d::fixturePowerScale(par) - 3.0) < 0.01);
 
     // A 3-head ColorChanger flood (CLS-18 style) must use the multi-head bar
     // model and the brighter flood calibration.
@@ -3080,7 +3080,7 @@ void Preview3D_Test::stageMolletonPersistenceAndRender()
     frame.showGrid = false;
     frame.haze = false;
     frame.hazeDensity = 0.0;
-    frame.ambient = 0.85;
+    frame.ambient = 0.05;
     frame.hazeColor = QColor(0, 0, 0);
     frame.resolutionScale = 1.0;
     for (const preview3d::MolletonSurface &surface :
@@ -3121,8 +3121,51 @@ void Preview3D_Test::stageMolletonPersistenceAndRender()
     };
     const double offBrightness = centerBrightness(offImage);
     const double onBrightness = centerBrightness(onImage);
-    QVERIFY2(onBrightness > offBrightness + 6.0,
+    QVERIFY2(onBrightness > offBrightness,
              qPrintable(QString("off=%1 on=%2").arg(offBrightness).arg(onBrightness)));
+    // Black molleton stays nearly black under low show ambient.
+    QVERIFY2(onBrightness < 40.0,
+             qPrintable(QString("black molleton brightness=%1").arg(onBrightness)));
+
+    // LED bar directly in front of the molleton facing down must emit a
+    // coloured beam spill on the curtain surface.
+    Preview3DSceneFrame barFrame = frame;
+    FixtureInstance bar;
+    bar.id = 9;
+    bar.pos = QVector3D(2.0f, 3.85f, 2.4f);
+    bar.size = QVector3D(1.0f, 0.12f, 0.13f);
+    bar.color = QColor(255, 255, 255);
+    bar.model = FixtureModel::Bar;
+    bar.ledCols = 18;
+    bar.ledRows = 1;
+    bar.beamDeg = 23.0;
+    bar.live = true;
+    bar.liveDirValid = true;
+    bar.liveDir = QVector3D(0, 0, -1);
+    bar.liveColor = QColor(255, 40, 40);
+    bar.liveIntensity = 1.0;
+    bar.lightPowerScale = 0.0887;
+    for (int h = 0; h < 18; ++h)
+    {
+        bar.liveHeads << QColor(255, 40, 40);
+        bar.liveHeadIntensity << 1.0;
+    }
+    barFrame.fixtures << bar;
+    QImage barImage;
+    QVERIFY2(backend.renderFrame(barFrame, barImage, &error), qPrintable(error));
+    int redOnMolleton = 0;
+    for (int y = barImage.height() / 4; y < barImage.height() * 3 / 4; ++y)
+        for (int x = barImage.width() / 4; x < barImage.width() * 3 / 4; ++x)
+        {
+            const QColor c = barImage.pixelColor(x, y);
+            if (c.red() > 20 && c.red() > c.blue() + 8)
+                ++redOnMolleton;
+        }
+    QVERIFY2(redOnMolleton > 20,
+             qPrintable(QString("red emission pixels on molleton=%1").arg(redOnMolleton)));
+    QVERIFY2(centerBrightness(barImage) > onBrightness + 1.0,
+             qPrintable(QString("ambient=%1 lit=%2")
+                        .arg(onBrightness).arg(centerBrightness(barImage))));
 
     if (Preview3DRenderBackendFactory::gpuBackendAvailable())
     {

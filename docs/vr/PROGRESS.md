@@ -186,6 +186,11 @@ Post-M8 real-hardware fixes:
   with pleats and an uneven hem that stops slightly below the stage floor
   (never reaching the ground), catch fixture light, and occlude beams; rendered
   in Vulkan, OpenGL and the software fallback.
+- RT lighting refinement: beams hitting walls (including molleton) add a
+  localized emission/spill spot scaled by beam intensity and surface
+  incidence, so nearby downward LED bars visibly wash the molleton; normal LED
+  PARs and LED bar beams are brighter; molleton albedo/sheen is much darker so
+  it reads as black cloth under low show ambient while catching coloured light.
 - VR truss drawing and linking: drawn trusses snap to the world horizontal
   axes (90° increments) or vertical (including port-linked draws); Link tool
   shows port markers in VR (bright free ports, dim linked ports, source ring,
