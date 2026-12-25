@@ -115,8 +115,8 @@ QLC+ owes its success to the dedication and expertise of numerous individuals wh
 ---
 
 <p align="center">
-<a href="https://github.com/mcallegari/qlcplus/graphs/contributors">
-  <img src="https://contrib.rocks/image?repo=mcallegari/qlcplus" />
+<a href="https://github.com/CSG-TechnikAG/qlcplus/graphs/contributors">
+  <img src="https://contrib.rocks/image?repo=CSG-TechnikAG/qlcplus" />
 </a>
 </p>
 
@@ -124,14 +124,14 @@ QLC+ owes its success to the dedication and expertise of numerous individuals wh
 
 
 ## License
-<a href="https://github.com/mcallegari/qlcplus/blob/master/COPYING">
-  <img alt="GitHub License badge" src="https://img.shields.io/github/license/mcallegari/qlcplus?style=flat-square" />
+<a href="https://github.com/CSG-TechnikAG/qlcplus/blob/master/COPYING">
+  <img alt="GitHub License badge" src="https://img.shields.io/github/license/CSG-TechnikAG/qlcplus?style=flat-square" />
 </a>
 
 Licensed under the **Apache 2.0** License.  See [COPYING](COPYING) for details.
 
 ---
-<p align="center">Copyright © Heikki Junnila, Massimo Callegari</p>
+<p align="center">Copyright © CSG-TechnikAG, Heikki Junnila and Massimo Callegari</p>
 <p align="center">
   <img src="https://img.shields.io/badge/c++-%2300599C.svg?style=for-the-badge&logo=c%2B%2B&logoColor=white" alt="C++ badge" />
   <img src="https://img.shields.io/badge/Qt-%23217346.svg?style=for-the-badge&logo=Qt&logoColor=white" alt="Qt badge" />
