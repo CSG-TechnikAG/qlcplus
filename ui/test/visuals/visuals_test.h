@@ -26,6 +26,7 @@ private slots:
     void managerWithoutScreens();
     void managerNeedsOpenGL();
     void panelSetsUpAScreen();
+    void wheelChoosesNothing();
 
     // these need a graphics card and are skipped without one
     void picturesKeepTheirLimits_data();
@@ -37,6 +38,7 @@ private slots:
     void bigPicturesAreFast();
     void windowsKeepTheirPace();
     void doubleClickCloses();
+    void previewWindow();
     void stalledShowGetsDark();
 
 private:

@@ -10,6 +10,7 @@
 #include <QCheckBox>
 #include <QComboBox>
 #include <QDoubleSpinBox>
+#include <QEvent>
 #include <QFormLayout>
 #include <QHBoxLayout>
 #include <QLabel>
@@ -40,7 +41,7 @@ ScreenPanel::ScreenPanel(VisualManager *manager, QWidget *parent)
 
     m_enabled = new QCheckBox(tr("Show the visuals on these screens"), this);
     m_enabled->setObjectName("screensEnabled");
-    m_enabled->setToolTip(tr("In Operate mode every screen opens a window that fills its display. A double click on the visuals closes them"));
+    m_enabled->setToolTip(tr("In Operate mode every screen fills the display you chose for it. Without a display nothing opens. A double click on the visuals closes them"));
     layout->addWidget(m_enabled);
     m_status = new QLabel(this);
     m_status->setObjectName("screensStatus");
@@ -63,6 +64,12 @@ ScreenPanel::ScreenPanel(VisualManager *manager, QWidget *parent)
     buttons->addWidget(m_remove);
     buttons->addWidget(identify);
     layout->addLayout(buttons);
+
+    m_popOut = new QPushButton(tr("Preview window"), this);
+    m_popOut->setObjectName("screenPopOut");
+    m_popOut->setCheckable(true);
+    m_popOut->setToolTip(tr("Shows the visuals of the selected screen in a window of its own. No display is filled for it"));
+    layout->addWidget(m_popOut);
 
     QScrollArea *scroll = new QScrollArea(this);
     scroll->setWidgetResizable(true);
@@ -128,6 +135,11 @@ ScreenPanel::ScreenPanel(VisualManager *manager, QWidget *parent)
     form->addRow(tr("Farthest viewer"), m_distance);
     form->addRow(tr("Delay"), m_latency);
     form->addRow(tr("Brightness"), m_output);
+    // turning the wheel scrolls the list of fields. It must never choose a
+    // display (or anything else) in passing
+    for (QWidget *field : m_form->findChildren<QWidget *>())
+        if (qobject_cast<QComboBox *>(field) != NULL || qobject_cast<QDoubleSpinBox *>(field) != NULL)
+            field->installEventFilter(this);
     scroll->setWidget(m_form);
     layout->addWidget(scroll, 1);
 
@@ -140,6 +152,11 @@ ScreenPanel::ScreenPanel(VisualManager *manager, QWidget *parent)
         emit selectionChanged(selectedId());
     });
     connect(add, &QPushButton::clicked, this, &ScreenPanel::slotAdd);
+    connect(m_popOut, &QPushButton::clicked, this, [this](bool on)
+    {
+        m_manager->setPopOut(selectedId(), on);
+        slotStatus();
+    });
     connect(m_remove, &QPushButton::clicked, this, &ScreenPanel::slotRemove);
     connect(identify, &QPushButton::clicked, m_manager, &VisualManager::identifyDisplays);
     connect(m_name, &QLineEdit::editingFinished, this, &ScreenPanel::slotFieldChanged);
@@ -149,6 +166,21 @@ ScreenPanel::ScreenPanel(VisualManager *manager, QWidget *parent)
     connect(m_scene, &ScreenScene::changed, this, &ScreenPanel::slotSceneChanged);
     connect(m_manager, &VisualManager::statusChanged, this, &ScreenPanel::slotStatus);
     slotSceneChanged();
+}
+
+bool ScreenPanel::eventFilter(QObject *object, QEvent *event)
+{
+    if (event->type() == QEvent::Wheel)
+    {
+        event->ignore();        // goes on to the scroll area
+        return true;
+    }
+    return QWidget::eventFilter(object, event);
+}
+
+void ScreenPanel::setPopOutVisible(bool visible)
+{
+    m_popOut->setVisible(visible);
 }
 
 int ScreenPanel::selectedId() const
@@ -191,6 +223,8 @@ void ScreenPanel::slotStatus()
 {
     m_status->setText(m_manager->statusText());
     const ScreenSurface *s = m_scene->screen(selectedId());
+    m_popOut->setEnabled(s != NULL && m_manager->isSupported());
+    m_popOut->setChecked(s != NULL && m_manager->hasPopOut(s->id));
     const QString issue = s != NULL ? m_manager->screenIssue(*s) : QString();
     m_issue->setText(s == NULL ? QString() : (issue.isEmpty() ? tr("On") : issue));
 }
@@ -200,7 +234,7 @@ void ScreenPanel::fillDisplays(const DisplayIdentity &chosen)
     m_displays = DisplayIdentity::connected();
     int row = chosen.find(m_displays) + 1;
     m_display->clear();
-    m_display->addItem(tr("None"));
+    m_display->addItem(tr("None (no full screen)"));
     for (int i = 0; i < m_displays.size(); i++)
         m_display->addItem(tr("%1: %2").arg(i + 1).arg(m_displays.at(i).label()));
     if (row == 0 && chosen.isSet())

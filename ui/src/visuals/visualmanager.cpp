@@ -13,6 +13,7 @@
 #include <QLabel>
 #include <QScreen>
 #include <QTimer>
+#include <QWidget>
 
 #include "musicdataserver.h"
 #include "musicmodeengine.h"
@@ -65,9 +66,12 @@ VisualManager::~VisualManager()
     m_timer->stop();
     for (VisualWindow *window : m_windows)
         window->hide();
+    for (VisualWindow *window : m_popOuts)
+        window->hide();
     if (m_thread->end())
     {
         qDeleteAll(m_windows);
+        qDeleteAll(m_popOuts);
         for (const QList<VisualWindow *> &list : m_retired)
             qDeleteAll(list);
     }
@@ -257,6 +261,9 @@ void VisualManager::slotCheck()
             m_thread->post(plan, nothing.state.nowMs);
     }
     watch();
+    for (QMap<int, VisualWindow *>::const_iterator it = m_popOuts.constBegin(); it != m_popOuts.constEnd(); ++it)
+        if (const ScreenSurface *s = m_scene->screen(it.key()))
+            it.value()->setTitle(popOutTitle(*s));
     const QString status = statusText();
     if (status != m_lastStatus)
     {
@@ -302,6 +309,41 @@ void VisualManager::slotScreenRemoved(QScreen *screen)
     if (VisualWindow *window = m_windows.take(screen))
         closeWindow(window);
     delete m_covers.take(screen);
+    arrange();
+}
+
+QString VisualManager::popOutTitle(const ScreenSurface &s) const
+{
+    QString title = tr("%1 - preview").arg(s.name);
+    if (operate() == false)
+        title += tr(" (the show starts in Operate mode)");
+    else if (m_widget != NULL && m_widget->liveEnabled() == false)
+        title += tr(" (LIVE is off)");
+    return title;
+}
+
+void VisualManager::setPopOut(int id, bool open)
+{
+    const ScreenSurface *s = m_scene->screen(id);
+    if (open == m_popOuts.contains(id) || (open && s == NULL))
+        return;
+    if (open)
+    {
+        if (isSupported() == false || m_thread->begin(&m_error) == false)
+            return;
+        VisualWindow *window = new VisualWindow(DisplayIdentity());
+        // later: it must not go away in its own event
+        connect(window, &VisualWindow::closeWanted, this, [this, id]() { setPopOut(id, false); }, Qt::QueuedConnection);
+        window->setTitle(popOutTitle(*s));
+        QWidget *main = qobject_cast<QWidget *>(parent());
+        window->openPreview(QSizeF(s->width, s->height).scaled(QSizeF(640, 400), Qt::KeepAspectRatio).toSize().expandedTo(QSize(160, 90)),
+                            main != NULL ? main->windowHandle() : NULL);
+        m_popOuts.insert(id, window);
+    }
+    else
+    {
+        closeWindow(m_popOuts.take(id));
+    }
     arrange();
 }
 
@@ -365,6 +407,15 @@ void VisualManager::arrange()
         m_windows.insert(screen, window);
     }
 
+    for (int id : m_popOuts.keys())
+    {
+        const ScreenSurface *s = m_scene->screen(id);
+        if (s == NULL || m_supported == 0)
+            closeWindow(m_popOuts.take(id));
+        else
+            m_popOuts.value(id)->setTitle(popOutTitle(*s));
+    }
+
     m_settings.screenLatencyMs = int(std::lround(latency));
     m_director.setSettings(m_settings);
 
@@ -388,6 +439,17 @@ void VisualManager::arrange()
             r.latencyMs = s.latencyMs;
             r.visible = takenState(m_screenOf.value(s.id)) == 0;
             r.maxOutput = s.outputLimit(visualVenue(m_venue).maxOutput);
+            config.surfaces << r;
+        }
+        for (QMap<int, VisualWindow *>::const_iterator it = m_popOuts.constBegin(); it != m_popOuts.constEnd(); ++it)
+        {
+            // straight and at full brightness: the monitor of the operator is no projector
+            const ScreenSurface *s = m_scene->screen(it.key());
+            RenderSurface r;
+            r.id = -1 - s->id;
+            r.window = it.value();
+            r.previewAspect = s->width / s->height;
+            r.faces = s->faces;
             config.surfaces << r;
         }
         m_thread->configure(config);

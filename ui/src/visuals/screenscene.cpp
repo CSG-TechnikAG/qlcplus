@@ -67,6 +67,9 @@ int DisplayIdentity::find(const QList<DisplayIdentity> &displays) const
         // another serial number is another display, even of the same model
         if (serial.isEmpty() == false && d.serial.isEmpty() == false && serial != d.serial)
             continue;
+        // a port name alone (DISPLAY2) does not make another monitor the chosen one
+        if (model.isEmpty() == false && d.model.isEmpty() == false && (model != d.model || manufacturer != d.manufacturer))
+            continue;
         int score = 0;
         if (serial.isEmpty() == false && serial == d.serial)
             score += 100;

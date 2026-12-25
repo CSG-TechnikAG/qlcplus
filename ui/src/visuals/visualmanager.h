@@ -58,6 +58,11 @@ public:
     /** `visuals` of the show state in the Music Data API. */
     QJsonObject stateJson() const;
 
+    /** A window of its own that shows what this one screen shows. It needs no
+     *  display and no open screens, and it is not saved. */
+    void setPopOut(int id, bool open);
+    bool hasPopOut(int id) const { return m_popOuts.contains(id); }
+
     /** Show a number on every display for a few seconds. */
     void identifyDisplays();
     /** Somebody wants to see small pictures (previewChanged). */
@@ -108,6 +113,8 @@ private:
     RenderStats m_stats;
     quint32 m_serial;
     QMap<QScreen *, VisualWindow *> m_windows;
+    QMap<int, VisualWindow *> m_popOuts;    //!< id of a surface -> its preview window
+    QString popOutTitle(const ScreenSurface &s) const;
     QHash<QScreen *, VisualCover *> m_covers;
     QHash<int, QScreen *> m_screenOf;       //!< id of a surface -> display that feeds it
     QMap<quint32, QList<VisualWindow *> > m_retired;    //!< deleted as soon as the thread has let go

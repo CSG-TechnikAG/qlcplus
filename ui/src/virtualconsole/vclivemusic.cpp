@@ -12,6 +12,7 @@
 #include <QJsonObject>
 #include <QJsonValue>
 #include <QLabel>
+#include <QMenu>
 #include <QMetaMethod>
 #include <QMouseEvent>
 #include <QPainter>
@@ -299,6 +300,7 @@ VCLiveMusic::VCLiveMusic(QWidget *parent, Doc *doc)
     , m_visualBar(NULL)
     , m_visualPreview(NULL)
     , m_visualStatus(NULL)
+    , m_popOutButton(NULL)
     , m_controlBank(NULL)
     , m_allAutoButton(NULL)
     , m_controlColumns(0)
@@ -2441,6 +2443,19 @@ void VCLiveMusic::buildVisualBar()
     f.setPixelSize(10);
     m_visualStatus->setFont(f);
     layout->addWidget(m_visualStatus, 1);
+    m_popOutButton = new QToolButton(m_visualBar);
+    m_popOutButton->setObjectName("popOutButton");
+    m_popOutButton->setText(tr("PREVIEW"));
+    m_popOutButton->setToolTip(tr("Shows the visuals of one screen in a window of its own. No display is filled for it"));
+    QFont small = font();
+    small.setPixelSize(9);
+    small.setBold(true);
+    m_popOutButton->setFont(small);
+    m_popOutButton->setFixedHeight(20);
+    m_popOutButton->setCheckable(true);
+    m_popOutButton->setFocusPolicy(Qt::TabFocus);
+    layout->addWidget(m_popOutButton);
+    connect(m_popOutButton, &QToolButton::clicked, this, &VCLiveMusic::slotPopOut);
     m_visualPreview->setVisible(false);
     m_visualBar->setVisible(false);
     if (VisualManager *visuals = VisualManager::instance())
@@ -2452,6 +2467,32 @@ void VCLiveMusic::buildVisualBar()
                 m_visualPreview->setPixmap(QPixmap::fromImage(image.scaled(m_visualPreview->size() * devicePixelRatioF(),
                                                               Qt::IgnoreAspectRatio, Qt::SmoothTransformation)));
         });
+    }
+    updateVisualBar();
+}
+
+void VCLiveMusic::slotPopOut()
+{
+    VisualManager *visuals = VisualManager::instance();
+    if (visuals == NULL)
+        return;
+    const QList<ScreenSurface> screens = visuals->scene()->screens();
+    if (screens.size() == 1)
+    {
+        visuals->setPopOut(screens.first().id, visuals->hasPopOut(screens.first().id) == false);
+    }
+    else
+    {
+        QMenu menu(this);
+        for (const ScreenSurface &s : screens)
+        {
+            QAction *action = menu.addAction(s.name);
+            action->setCheckable(true);
+            action->setChecked(visuals->hasPopOut(s.id));
+            action->setData(s.id);
+        }
+        if (const QAction *chosen = menu.exec(m_popOutButton->mapToGlobal(QPoint(0, m_popOutButton->height()))))
+            visuals->setPopOut(chosen->data().toInt(), chosen->isChecked());
     }
     updateVisualBar();
 }
@@ -2482,6 +2523,11 @@ void VCLiveMusic::updateVisualBar()
         visuals->setPreviewWanted(this, preview && isVisible());
     if (show)
     {
+        bool open = false;
+        for (const ScreenSurface &s : visuals->scene()->screens())
+            open = open || visuals->hasPopOut(s.id);
+        m_popOutButton->setChecked(open);
+        m_popOutButton->setEnabled(visuals->isSupported());
         const QString text = visuals->statusText();
         m_visualStatus->setText(m_visualStatus->fontMetrics().elidedText(text, Qt::ElideRight, qMax(40, m_visualStatus->width() - 2)));
         m_visualStatus->setToolTip(text);

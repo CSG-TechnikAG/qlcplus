@@ -41,6 +41,10 @@ struct RenderSurface
     double latencyMs = 0.0;
     double maxOutput = 1.0;
     bool visible = true;                    //!< false: fade out, somebody else needs the display
+    double previewAspect = 0.0;             //!< > 0: window of the operator, the picture keeps this shape in it
+
+    /** The pixels of the window this surface fills. */
+    QRect area(const QSize &window) const;
 };
 
 struct RenderConfig

@@ -31,6 +31,10 @@ public:
     explicit ScreenPanel(VisualManager *manager, QWidget *parent = NULL);
     int selectedId() const;
     void setSelectedId(int id);
+    /** Not in a dialog that blocks all other windows. */
+    void setPopOutVisible(bool visible);
+
+    bool eventFilter(QObject *object, QEvent *event) override;
 
 signals:
     void selectionChanged(int id);
@@ -51,7 +55,7 @@ private:
     QCheckBox *m_enabled;
     QLabel *m_status, *m_issue;
     QListWidget *m_list;
-    QPushButton *m_remove;
+    QPushButton *m_remove, *m_popOut;
     QWidget *m_form;
     QLineEdit *m_name;
     QComboBox *m_type, *m_role, *m_display;

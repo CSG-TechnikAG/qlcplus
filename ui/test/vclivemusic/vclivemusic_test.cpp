@@ -2252,6 +2252,13 @@ void VCLiveMusic_Test::visualBar()
     live.enableWidgetUI(true);          // the bar works in Operate mode
     screens->click();
     QVERIFY(visuals.scene()->isEnabled());
+    // no display chosen: SCREENS alone fills none
+    m_doc->setMode(Doc::Operate);
+    for (const QWindow *w : QGuiApplication::allWindows())
+        QVERIFY(w->title() != "QLC+ Visuals");
+    m_doc->setMode(Doc::Design);
+    live.enableWidgetUI(true);
+    QVERIFY(live.m_popOutButton->isVisible() && live.m_popOutButton->isEnabled() == visuals.isSupported());
     dark->click();
     QVERIFY(visuals.director().blackout());
     QCOMPARE(live.conceptEngine()->director().blackout(), false);       // the lamps go on

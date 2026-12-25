@@ -150,6 +150,9 @@ void Visuals_Test::displaysAreFoundAgain()
     // gone: no picture for the operator's display instead
     QCOMPARE(beamer.find({ desk, wallA }), -1);
     QCOMPARE(wallA.find({ desk, wallB }), -1);
+    // another monitor on the port of the projector was never chosen
+    DisplayIdentity port1 = display(1, "DISPLAY2", "Epson", "EB-X", ""), port2 = display(1, "DISPLAY2", "Dell", "U2720Q", "");
+    QCOMPARE(port1.find({ desk, port2 }), -1);
     // two of a kind without serial numbers: the port decides
     DisplayIdentity tv1 = display(1, "TV", "LG", "C2", ""), tv2 = display(2, "TV", "LG", "C2", "");
     QCOMPARE(tv2.find({ desk, tv1, tv2 }), 2);
@@ -318,6 +321,35 @@ void Visuals_Test::panelSetsUpAScreen()
     panel.findChild<QPushButton *>("screensRemove")->click();
     QVERIFY(manager.scene()->screens().isEmpty());
     QCOMPARE(panel.selectedId(), -1);
+}
+
+/** Scrolling through the fields must not choose a display in passing. */
+void Visuals_Test::wheelChoosesNothing()
+{
+    Doc doc(this);
+    VisualManager manager(&doc);
+    ScreenPanel panel(&manager);
+    panel.resize(320, 500);
+    panel.setAttribute(Qt::WA_DontShowOnScreen);
+    panel.show();
+    panel.findChild<QPushButton *>("screensAdd")->click();
+    const int id = panel.selectedId();
+    QComboBox *display = panel.findChild<QComboBox *>("screenDisplay");
+    QDoubleSpinBox *width = panel.findChild<QDoubleSpinBox *>("screenWidth");
+    const double before = width->value();
+    display->setFocus();
+    for (QWidget *w : QList<QWidget *>{ display, width })
+    {
+        for (int delta : { -120, 120, -120 })
+        {
+            const QPointF middle = w->rect().center();
+            QWheelEvent wheel(middle, w->mapToGlobal(middle), QPoint(), QPoint(0, delta), Qt::NoButton, Qt::NoModifier, Qt::NoScrollPhase, false);
+            QApplication::sendEvent(w, &wheel);
+            QCOMPARE(display->currentIndex(), 0);
+        }
+    }
+    QCOMPARE(width->value(), before);
+    QVERIFY(manager.scene()->screen(id)->display.isSet() == false);
 }
 
 /*****************************************************************************
@@ -589,6 +621,68 @@ void Visuals_Test::doubleClickCloses()
     doc.setMode(Doc::Design);
 }
 
+/** The window of the operator needs neither a display nor open screens. */
+void Visuals_Test::previewWindow()
+{
+    RenderSurface shape;
+    shape.previewAspect = 2.0;
+    QCOMPARE(shape.area(QSize(400, 400)), QRect(0, 100, 400, 200));
+    QCOMPARE(shape.area(QSize(800, 200)), QRect(200, 0, 400, 200));
+    if (Preview3DOpenGLRenderer::isSupported() == false)
+        QSKIP("OpenGL 3.3 core is not available on this host");
+    if (qEnvironmentVariableIsSet("VISUALS_WINDOWS") == false)
+        QSKIP("set VISUALS_WINDOWS to open a small window");
+    Doc doc(this);
+    QWidget main;
+    main.setWindowTitle("QLC+ test");
+    main.setGeometry(60, 60, 200, 100);
+    main.show();
+    VisualManager *manager = new VisualManager(&doc, &main);
+    ScreenSurface s;
+    s.name = "Wand";
+    s.width = 4.0;
+    s.height = 2.0;
+    const int id = manager->scene()->add(s), other = manager->scene()->add(s);
+    auto windows = []()
+    {
+        QList<VisualWindow *> list;
+        for (QWindow *w : QGuiApplication::allWindows())
+            if (qobject_cast<VisualWindow *>(w) != NULL && w->isVisible())
+                list << static_cast<VisualWindow *>(w);
+        return list;
+    };
+    manager->setPopOut(id, true);
+    QCOMPARE(windows().size(), 1);
+    VisualWindow *window = windows().first();
+    QVERIFY(window->transientParent() == main.windowHandle());      // closes with QLC+
+    QVERIFY(window->title().startsWith("Wand") && window->title().contains("Operate"));
+    QTRY_VERIFY_WITH_TIMEOUT(window->ready() && manager->stats().fps > 0.0, 4000);
+    doc.setMode(Doc::Operate);
+    QCOMPARE(windows().size(), 1);          // nothing is filled: no display was chosen
+    QCOMPARE(manager->scene()->isEnabled(), false);
+    QCOMPARE(manager->screensOnline(), 0);
+    QTest::qWait(1500);                     // no show: the idle card fades in
+    QVERIFY(window->title().contains("Operate") == false);
+    const QImage picture = window->screen()->grabWindow(0, window->x(), window->y(), window->width(), window->height()).toImage();
+    QVERIFY2(brightness(picture) > 0.0005, qPrintable(QString::number(brightness(picture))));
+    keep(picture, "previewWindow");
+    manager->setPopOut(other, true);
+    QCOMPARE(windows().size(), 2);
+    // the X of the window
+    window->close();
+    QTRY_VERIFY_WITH_TIMEOUT(manager->hasPopOut(id) == false, 1000);
+    QCOMPARE(windows().size(), 1);
+    QTest::qWait(200);
+    manager->scene()->remove(other);
+    QVERIFY(manager->hasPopOut(other) == false && windows().isEmpty());
+    // open while the program ends
+    manager->setPopOut(id, true);
+    QTest::qWait(200);
+    delete manager;
+    QVERIFY(windows().isEmpty());
+    doc.setMode(Doc::Design);
+}
+
 void Visuals_Test::windowsKeepTheirPace()
 {
     if (Preview3DOpenGLRenderer::isSupported() == false)
@@ -615,6 +709,14 @@ void Visuals_Test::windowsKeepTheirPace()
         s.latencyMs = 20 * i;       // three different pictures
         config.surfaces << s;
     }
+    // and the operator watches one of them
+    VisualWindow preview{DisplayIdentity()};
+    preview.openPreview(QSize(480, 270), NULL);
+    RenderSurface watched;
+    watched.id = -1;
+    watched.window = &preview;
+    watched.previewAspect = 16.0 / 9.0;
+    config.surfaces << watched;
     thread.configure(config);
     QSignalSpy stats(&thread, SIGNAL(statsChanged(RenderStats)));
     double worstTick = 0.0;
@@ -631,7 +733,7 @@ void Visuals_Test::windowsKeepTheirPace()
     const RenderStats last = stats.last().first().value<RenderStats>();
     qInfo() << "fps" << last.fps << "of" << last.target << "windows" << last.windowFps << "work" << last.frameMs << "ms, late" << last.late
             << "worst post" << worstTick << "ms";
-    QCOMPARE(last.windowFps.size(), 3);
+    QCOMPARE(last.windowFps.size(), 4);
     for (double fps : last.windowFps)
         QVERIFY2(fps > 0.95 * last.target, qPrintable(QString::number(fps)));
     QVERIFY2(worstTick < 2.0, qPrintable(QString::number(worstTick)));
@@ -639,6 +741,7 @@ void Visuals_Test::windowsKeepTheirPace()
     // a window goes away only after the thread has let go of it
     QSignalSpy configured(&thread, SIGNAL(configured(quint32)));
     config.serial = 2;
+    config.surfaces.removeLast();       // the preview
     config.surfaces.removeLast();
     thread.configure(config);
     QTRY_COMPARE(configured.count(), 1);

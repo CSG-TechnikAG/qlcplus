@@ -32,6 +32,20 @@ using namespace MusicMode;
 /** No plan for this long: the show has stopped thinking. */
 static const double kPlanTimeoutMs = 1000.0;
 
+/** A preview is drawn with this many pixels at most: the screens come first. */
+static const int kPreviewWidth = 1280;
+
+QRect RenderSurface::area(const QSize &window) const
+{
+    if (previewAspect > 0.0)
+    {
+        const QSize size = QSizeF(previewAspect, 1.0).scaled(window, Qt::KeepAspectRatio).toSize();
+        return QRect(QPoint((window.width() - size.width()) / 2, (window.height() - size.height()) / 2), size);
+    }
+    return QRect(int(region.x() * window.width()), int(region.y() * window.height()),
+                 int(std::lround(region.width() * window.width())), int(std::lround(region.height() * window.height())));
+}
+
 VisualThread::VisualThread(QObject *parent)
     : QThread(parent)
     , m_context(NULL)
@@ -261,9 +275,16 @@ void VisualThread::loop(VisualRenderer &renderer)
             if (s.window != NULL && s.window->ready() && windows.contains(s.window) == false)
                 windows << s.window;
         VisualWindow *pace = NULL;
-        for (VisualWindow *w : windows)
-            if (pace == NULL || w->refreshRate() > pace->refreshRate())
-                pace = w;
+        // a preview only sets the pace when it is alone
+        for (bool previews : { false, true })
+        {
+            for (const RenderSurface &s : config.surfaces)
+                if (windows.contains(s.window) && (s.previewAspect > 0.0) == previews
+                        && (pace == NULL || (pace != s.window && s.window->refreshRate() > pace->refreshRate())))
+                    pace = s.window;
+            if (pace != NULL)
+                break;
+        }
         const double refresh = pace != NULL ? pace->refreshRate() : (windows.isEmpty() ? config.previewFps : 60.0);
         const double budget = 1000.0 / qMax(1.0, refresh);
 
@@ -307,9 +328,10 @@ void VisualThread::loop(VisualRenderer &renderer)
             const RenderSurface &s = config.surfaces.at(i);
             if (windows.contains(s.window) == false)
                 continue;
-            const QSize window = s.window->pixels();
-            keyOf.insert(i, draw(s.latencyMs, QSizeF(window.width() * s.region.width(), window.height() * s.region.height())
-                                 .toSize().expandedTo(QSize(16, 9))));
+            QSize size = s.area(s.window->pixels()).size();
+            if (s.previewAspect > 0.0 && size.width() > kPreviewWidth)
+                size = QSize(kPreviewWidth, int(std::lround(kPreviewWidth / s.previewAspect)));
+            keyOf.insert(i, draw(s.latencyMs, size.expandedTo(QSize(16, 9))));
         }
         const bool wantsPreview = config.preview.isEmpty() == false && start - previewAt >= 1000.0 / config.previewFps - 1.0;
         if (wantsPreview)
@@ -344,13 +366,10 @@ void VisualThread::loop(VisualRenderer &renderer)
                 const RenderSurface &s = config.surfaces.at(i);
                 if (s.window != w || keyOf.contains(i) == false)
                     continue;
-                const QRect area(int(s.region.x() * size.width()), int(s.region.y() * size.height()),
-                                 int(std::lround(s.region.width() * size.width())),
-                                 int(std::lround(s.region.height() * size.height())));
                 double &gain = gains[s.id];
                 const double step = budget / 500.0;
                 gain = qBound(0.0, gain + (s.visible ? step : -step), 1.0);
-                renderer.present(keyOf.value(i), size, area, s.corners, s.faces, s.maxOutput * gain);
+                renderer.present(keyOf.value(i), size, s.area(size), s.corners, s.faces, s.maxOutput * gain);
             }
             work += nowMs() - t0;
             setSwapInterval(m_context, w == pace ? 1 : 0);

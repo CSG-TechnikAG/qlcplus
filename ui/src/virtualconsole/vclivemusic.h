@@ -247,6 +247,8 @@ private:
      *  workspace has screens. */
     void buildVisualBar();
     void updateVisualBar();
+    /** Preview window of a screen; with several screens a menu asks for which one. */
+    void slotPopOut();
 
     static int s_widgetCount;
     static QList<VCLiveMusic *> s_widgets;
@@ -316,6 +318,7 @@ private:
     QWidget *m_visualBar;
     QLabel *m_visualPreview;
     QLabel *m_visualStatus;
+    QToolButton *m_popOutButton;
     QWidget *m_controlBank;
     QToolButton *m_allAutoButton;
     int m_controlColumns;

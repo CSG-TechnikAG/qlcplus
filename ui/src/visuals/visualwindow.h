@@ -30,6 +30,9 @@ public:
 
     /** Fill a display. */
     void openOn(QScreen *screen);
+    /** An ordinary window with a frame that shows one screen to the operator.
+     *  It belongs to \a owner and closes with it. */
+    void openPreview(const QSize &size, QWindow *owner);
     /** For tests: a small window that does not take the focus. */
     void openAt(const QRect &geometry);
     const DisplayIdentity &display() const { return m_display; }
@@ -40,11 +43,13 @@ public:
     double refreshRate() const { return m_refresh.load(); }
 
 signals:
-    /** Double click: the way out when it covers the only display. */
+    /** Double click: the way out when it covers the only display. A preview
+     *  has the usual button for it. */
     void closeWanted();
 
 protected:
     void mouseDoubleClickEvent(QMouseEvent *event) override;
+    void closeEvent(QCloseEvent *event) override;
     void exposeEvent(QExposeEvent *event) override;
     void resizeEvent(QResizeEvent *event) override;
 
@@ -52,6 +57,7 @@ private:
     void update();
 
     DisplayIdentity m_display;
+    bool m_preview;
     std::atomic<bool> m_exposed;
     std::atomic<int> m_width, m_height;
     std::atomic<double> m_refresh;

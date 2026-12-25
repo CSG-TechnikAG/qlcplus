@@ -17,6 +17,8 @@ than its wording suggests.
 | 2026-12-25 | Moving heads and projection (6.4, 25.5) | The lights stay as they are: moving heads do not avoid projection screens. |
 | 2026-12-25 | Switches (25.3) | "SCREENS" and the control `visuals` open and close the windows. For a dark screen there is "SCREENS BO" (`screens_blackout`), its windows stay open. The buttons only exist when the workspace has screens. |
 | 2026-12-25 | Text and input controls (25.3) | `show_title`, `lyrics`, `text`, `logo_sting`, `countdown` come with milestone 5, `input_profile` with milestone 6, `fx_amount` and the coupling bias with milestone 4: a control that does nothing would only confuse. |
+| 2026-12-25 | Full screen only on request (6.1) | A display is only filled when it was picked for a screen. New screens have none, the mouse wheel never changes the choice, and another monitor on the same port does not count as the chosen one. |
+| 2026-12-25 | Preview window | Every screen can show its picture in an ordinary window ("PREVIEW" in the widget, "Preview window" in the 3D preview). It needs no display and no open screens, is not saved, and never sets the pace of the real ones. |
 
 ## State
 

@@ -681,7 +681,9 @@ void VCLiveMusicProperties::buildScreensPage()
                                  "In the 3D Preview you can also drag them into place."), page);
     hint->setWordWrap(true);
     layout->addWidget(hint);
-    layout->addWidget(new ScreenPanel(visuals, page), 1);
+    ScreenPanel *panel = new ScreenPanel(visuals, page);
+    panel->setPopOutVisible(false);     // this dialog would block the window; the widget has a button
+    layout->addWidget(panel, 1);
     m_tabs->addTab(page, tr("Screens"));
 }
 

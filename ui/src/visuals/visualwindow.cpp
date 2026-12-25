@@ -17,6 +17,7 @@
 
 VisualWindow::VisualWindow(const DisplayIdentity &display)
     : m_display(display)
+    , m_preview(false)
     , m_exposed(false)
     , m_width(0)
     , m_height(0)
@@ -36,6 +37,25 @@ void VisualWindow::openOn(QScreen *screen)
 {
     setScreen(screen);
     setGeometry(screen->geometry());
+    show();
+    update();
+}
+
+void VisualWindow::openPreview(const QSize &size, QWindow *owner)
+{
+    m_preview = true;
+    setFlags(Qt::Window);
+    unsetCursor();
+    setMinimumSize(QSize(160, 90));
+    setTransientParent(owner);
+    resize(size);
+    if (owner != NULL)
+    {
+        setScreen(owner->screen());
+        const QRect room = owner->screen()->availableGeometry();
+        // the corner where it covers the least
+        setPosition(room.right() - size.width() - 24, room.bottom() - size.height() - 24);
+    }
     show();
     update();
 }
@@ -65,6 +85,14 @@ void VisualWindow::exposeEvent(QExposeEvent *event)
 void VisualWindow::mouseDoubleClickEvent(QMouseEvent *event)
 {
     event->accept();
+    if (m_preview == false)
+        emit closeWanted();
+}
+
+void VisualWindow::closeEvent(QCloseEvent *event)
+{
+    // Qt would destroy the surface while the render thread draws into it
+    event->ignore();
     emit closeWanted();
 }
 
