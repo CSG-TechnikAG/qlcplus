@@ -15,6 +15,7 @@
 #include <QList>
 
 #include "mmdirector.h"
+#include "mmflash.h"
 #include "mmrender.h"
 #include "mmrig.h"
 #include "mmsources.h"
@@ -24,6 +25,8 @@ class Doc;
 
 namespace MusicMode
 {
+
+struct VisualSnapshot;
 
 class MusicModeEngine
 {
@@ -55,6 +58,12 @@ public:
     const Renderer &renderer() const { return m_renderer; }
     QJsonObject showStateJson() const;
 
+    /** Large-area flashes of the lights and the screens. */
+    FlashLedger &flashLedger() { return *m_ledger; }
+    const FlashLedger &flashLedger() const { return *m_ledger; }
+    /** The last frame as the screens see it. \a output: the show is live. */
+    VisualSnapshot snapshot(bool output) const;
+
     /** Rig description + warnings for the setup UI. */
     QStringList rigSummary() const;
     QStringList rigWarnings() const;
@@ -68,7 +77,9 @@ private:
     StateBuilder m_builder;
     ShowDirector m_director;
     Renderer m_renderer;
+    QSharedPointer<FlashLedger> m_ledger;
     qint64 m_lastFrameMs;
+    quint32 m_serial;
 };
 
 } // namespace MusicMode

@@ -57,6 +57,10 @@ void VideoProvider::slotFunctionAdded(quint32 id)
     {
         VideoWidget *vWidget = new VideoWidget(qobject_cast<Video *>(func));
         m_videoMap[id] = vWidget;
+        connect(vWidget, &VideoWidget::fullscreenChanged, this, [this, vWidget](QScreen *screen)
+        {
+            emit displayTaken(vWidget, screen, screen != NULL);
+        });
     }
 }
 
@@ -135,6 +139,11 @@ VideoWidget::VideoWidget(Video *video, QObject *parent)
     qDebug() << "Video source URL:" << sourceURL;
 }
 
+VideoWidget::~VideoWidget()
+{
+    emit fullscreenChanged(NULL);
+}
+
 void VideoWidget::slotSourceUrlChanged(QString url)
 {
     qDebug() << "Video source URL changed:" << url;
@@ -188,6 +197,7 @@ void VideoWidget::slotStatusChanged(QMediaPlayer::MediaStatus status)
 
             if (m_videoWidget != NULL)
                 m_videoWidget->hide();
+            emit fullscreenChanged(NULL);
 
             m_video->stop(functionParent());
             break;
@@ -277,6 +287,7 @@ void VideoWidget::slotPlaybackVideo()
         m_videoWidget->setFullScreen(true);
 #endif
     }
+    emit fullscreenChanged(m_video->fullscreen() ? scr : NULL);
 
     if (m_videoPlayer->isSeekable())
         m_videoPlayer->setPosition(m_video->elapsed());
@@ -306,6 +317,7 @@ void VideoWidget::slotStopVideo()
             m_videoWidget->setFullScreen(false);
         m_videoWidget->hide();
     }
+    emit fullscreenChanged(NULL);
 
     m_video->stop(functionParent());
 }

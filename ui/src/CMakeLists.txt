@@ -50,6 +50,8 @@ add_library(${module_name}
     musicdataserver.cpp musicdataserver.h
     musicplaylistdialog.cpp musicplaylistdialog.h
     musicplaylistplayer.cpp musicplaylistplayer.h
+    musicplaylistview.cpp musicplaylistview.h
+    musicshowlist.cpp musicshowlist.h
     songrequestclient.cpp songrequestclient.h
     songrequestdialog.cpp songrequestdialog.h
     audiotriggerwidget.cpp audiotriggerwidget.h
@@ -140,14 +142,28 @@ add_library(${module_name}
     preview3d/preview3draster.cpp preview3d/preview3draster.h
     preview3d/preview3drenderbackend.cpp preview3d/preview3drenderbackend.h
     preview3d/preview3dopenglrenderer.cpp preview3d/preview3dopenglrenderer.h
+    preview3d/openglfunctions.h
     preview3d/preview3dsceneframe.h
     preview3d/preview3dbeamutils.cpp preview3d/preview3dbeamutils.h
+    preview3d/fixturedescriptoradapter.cpp preview3d/fixturedescriptoradapter.h
+    preview3d/preview3deditadapter.cpp preview3d/preview3deditadapter.h
     preview3d/preview3dsettingsdialog.cpp preview3d/preview3dsettingsdialog.h
+    preview3d/preview3denvironmentdialog.cpp preview3d/preview3denvironmentdialog.h
     preview3d/truss.cpp preview3d/truss.h
     preview3d/trussscene.cpp preview3d/trussscene.h
     preview3d/trusspanel.cpp preview3d/trusspanel.h
     preview3d/fixturescene.cpp preview3d/fixturescene.h
     preview3d/fixturepanel.cpp preview3d/fixturepanel.h
+    visuals/screenscene.cpp visuals/screenscene.h
+    visuals/visualstage.cpp visuals/visualstage.h
+    visuals/visualrenderer.cpp visuals/visualrenderer.h
+    visuals/visualscenes.cpp visuals/visualscenes.h
+    visuals/visualspread.cpp visuals/visualspread.h
+    visuals/visualfinish.cpp visuals/visualfinish.h
+    visuals/visualwindow.cpp visuals/visualwindow.h
+    visuals/visualthread.cpp visuals/visualthread.h
+    visuals/visualmanager.cpp visuals/visualmanager.h
+    visuals/screenpanel.cpp visuals/screenpanel.h
     speeddial.cpp speeddial.h
     speeddialwidget.cpp speeddialwidget.h
     universeitemwidget.cpp universeitemwidget.h
@@ -164,7 +180,10 @@ add_library(${module_name}
     virtualconsole/vclivemusic.cpp virtualconsole/vclivemusic.h
     virtualconsole/vclivemusicpreset.cpp virtualconsole/vclivemusicpreset.h
     virtualconsole/vclivemusicproperties.cpp virtualconsole/vclivemusicproperties.h
+    virtualconsole/musicfocusdialog.cpp virtualconsole/musicfocusdialog.h
     virtualconsole/vcstagemap.cpp virtualconsole/vcstagemap.h
+    virtualconsole/vcvisuals.cpp virtualconsole/vcvisuals.h
+    virtualconsole/vcvisualsproperties.cpp virtualconsole/vcvisualsproperties.h
     virtualconsole/vccuelist.cpp virtualconsole/vccuelist.h
     virtualconsole/vccuelistproperties.cpp virtualconsole/vccuelistproperties.h virtualconsole/vccuelistproperties.ui
     virtualconsole/vcdockarea.cpp virtualconsole/vcdockarea.h
@@ -209,6 +228,8 @@ target_include_directories(${module_name} PUBLIC
     showmanager
     stagegeometry
     preview3d
+    visuals
+    preview3d/core
     virtualconsole
 )
 
@@ -226,17 +247,25 @@ target_link_libraries(${module_name} PUBLIC
     qlcplusengine
 )
 
+if(TARGET qlcpluspreview3dcore)
+    target_link_libraries(${module_name} PUBLIC qlcpluspreview3dcore)
+endif()
+if(TARGET qlcplusvripc)
+    target_link_libraries(${module_name} PUBLIC qlcplusvripc)
+endif()
+if(TARGET qlcpluspreview3drender)
+    target_link_libraries(${module_name} PUBLIC qlcpluspreview3drender)
+    target_compile_definitions(${module_name} PRIVATE QLC_PREVIEW3D_VULKAN)
+    target_include_directories(${module_name} PUBLIC preview3d/render)
+endif()
+
 # The GPU 3D preview is a first-class part of QLC+ 4. Qt's OpenGL module is
 # required above, so an OpenGL-less Qt installation fails the configure step
 # instead of silently producing a software-only binary (which is what made CI
 # releases differ from local builds).
-if(QT_VERSION_MAJOR GREATER 5)
-    target_link_libraries(${module_name} PRIVATE Qt${QT_VERSION_MAJOR}::OpenGL)
-    target_compile_definitions(${module_name} PRIVATE QLC_PREVIEW3D_OPENGL)
-    message(STATUS "3D preview: OpenGL GPU renderer enabled")
-else()
-    target_link_libraries(${module_name} PRIVATE Qt${QT_VERSION_MAJOR}::OpenGL)
-endif()
+target_link_libraries(${module_name} PRIVATE Qt${QT_VERSION_MAJOR}::OpenGL)
+target_compile_definitions(${module_name} PRIVATE QLC_PREVIEW3D_OPENGL)
+message(STATUS "3D preview: OpenGL GPU renderer enabled")
 
 # Add resources and RGB Script deps
 if(QT_VERSION_MAJOR GREATER 5)

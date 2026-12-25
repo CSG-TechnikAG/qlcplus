@@ -475,7 +475,8 @@ void VCLiveMusicProperties::buildRoomPage()
     roomLayout->setContentsMargins(0, 0, 0, 0);
     layout->addWidget(m_roomPage);
     layout->addStretch(1);
-    QLabel *note = new QLabel(tr("Positions are metres in the 3D view (Stage Geometry)."), m_roomPage);
+    QLabel *note = new QLabel(tr("Positions are metres in the 3D view (Stage Geometry).\n"
+                                 "The DJ booth can also be dragged in the 3D Preview."), m_roomPage);
     note->setWordWrap(true);
     roomLayout->addWidget(note);
 

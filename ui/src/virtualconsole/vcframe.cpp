@@ -55,6 +55,7 @@
 #include "vcclock.h"
 #include "vcstagemap.h"
 #include "vclivemusic.h"
+#include "vcvisuals.h"
 #include "apputil.h"
 #include "doc.h"
 
@@ -1307,6 +1308,18 @@ bool VCFrame::loadXML(QXmlStreamReader &root)
             {
                 addWidgetToPageMap(live);
                 live->show();
+            }
+        }
+        else if (root.name() == KXMLQLCVCVisuals)
+        {
+            /* Create a new Visuals widget into its parent */
+            VCVisuals* visuals = new VCVisuals(this, m_doc);
+            if (visuals->loadXML(root) == false)
+                delete visuals;
+            else
+            {
+                addWidgetToPageMap(visuals);
+                visuals->show();
             }
         }
         else if (root.name() == KXMLQLCVCMatrix)

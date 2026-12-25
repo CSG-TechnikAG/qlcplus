@@ -80,6 +80,9 @@ public:
     /** Remove everything (used on a new/loaded project). */
     void clear();
 
+    /** Replace all trusses/links atomically (core snapshot adapter). */
+    void setState(const QList<Truss> &trusses, const QList<TrussLink> &links);
+
     /*********************************************************************
      * Load & Save
      *********************************************************************/

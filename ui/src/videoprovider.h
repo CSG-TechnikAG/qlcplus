@@ -28,6 +28,7 @@
 
 class Doc;
 class QVideoWidget;
+class QScreen;
 
 class VideoWidget final : public QObject
 {
@@ -35,6 +36,11 @@ class VideoWidget final : public QObject
 
 public:
     VideoWidget(Video *video, QObject *parent = NULL);
+    ~VideoWidget();
+
+signals:
+    /** The video fills a display, or gives it back (\a screen NULL). */
+    void fullscreenChanged(QScreen *screen);
 
 protected slots:
     void slotSourceUrlChanged(QString url);
@@ -74,6 +80,10 @@ class VideoProvider final : public QObject
 public:
     VideoProvider(Doc *doc, QObject *parent);
     ~VideoProvider();
+
+signals:
+    /** A video fills a display, or \a on = false: it does not any more. */
+    void displayTaken(QObject *video, QScreen *screen, bool on);
 
 protected slots:
     void slotFunctionAdded(quint32 id);

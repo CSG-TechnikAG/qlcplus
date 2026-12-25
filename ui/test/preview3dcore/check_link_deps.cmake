@@ -1,0 +1,8 @@
+if(NOT DEFINED LINK_TXT)
+    message(FATAL_ERROR "LINK_TXT not set")
+endif()
+file(READ "${LINK_TXT}" _link_line)
+if(_link_line MATCHES "Qt6::Widgets|Qt5::Widgets|qlcplusengine|qlcplusui")
+    message(FATAL_ERROR "qlcpluspreview3dcore links a forbidden dependency: ${_link_line}")
+endif()
+message(STATUS "Preview3D core link dependencies are clean")

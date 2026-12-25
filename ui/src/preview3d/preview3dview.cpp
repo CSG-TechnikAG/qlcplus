@@ -26,9 +26,12 @@
 #include <algorithm>
 
 #include "preview3dview.h"
+#include "preview3deditadapter.h"
 #include "trussscene.h"
 #include "fixturescene.h"
+#include "visuals/screenscene.h"
 #include "preview3dbeamutils.h"
+#include "scene/molleton.h"
 
 namespace
 {
@@ -164,12 +167,19 @@ Preview3DView::Preview3DView(QWidget *parent)
     , m_fixtureInteractive(false)
     , m_selectedFixture(-1)
     , m_dragFixture(false)
+    , m_boothVisible(false)
+    , m_boothHover(false)
+    , m_boothSign(1.0)
+    , m_screenInteractive(false)
+    , m_selectedScreen(-1)
     , m_occludersDirty(true)
+    , m_useBvhCollision(!qEnvironmentVariableIsSet("QLC_PREVIEW3D_LEGACY_BEAM_COLLISION"))
     , m_fpsFrames(0)
     , m_fps(0.0)
     , m_lastFrameMs(0.0)
 {
     setMinimumSize(320, 240);
+    setMouseTracking(true);     // the DJ booth lights up under the mouse
     setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
     setFocusPolicy(Qt::StrongFocus);
 
@@ -212,6 +222,7 @@ void Preview3DView::setScene(double roomX0, double roomX1,
     m_zTop = qMax(zTop, zFloor + 0.01);
     m_stageX = qMax(0.0, stageX);
     m_stageY = qMax(0.0, stageY);
+    m_occludersDirty = true;
 
     // Keep the whole room in view while the size is being edited, unless the
     // user has already taken control of the camera.
@@ -312,6 +323,11 @@ void Preview3DView::setSelectedTruss(int id)
     update();
 }
 
+void Preview3DView::setEditCommands(Preview3DCommands *commands)
+{
+    m_editCommands = commands;
+}
+
 void Preview3DView::setFixtureScene(FixtureScene *scene)
 {
     if (m_fixtureScene == scene)
@@ -330,6 +346,43 @@ void Preview3DView::setFixtureScene(FixtureScene *scene)
 void Preview3DView::setRenderBackend(Preview3DRenderBackend *backend)
 {
     m_renderBackend = backend;
+}
+
+void Preview3DView::setAmbientLevel(double level)
+{
+    m_ambientLevel = qBound(0.0, level, 1.0);
+    update();
+}
+
+void Preview3DView::setEnvironment(const preview3d::EnvironmentDesc &environment,
+                                   const QSharedPointer<const preview3d::EnvironmentAsset> &asset,
+                                   const QString &fallbackNotice)
+{
+    const bool changed = !(m_environment == environment) ||
+                         (m_environmentAsset.data() != asset.data()) ||
+                         (m_environmentFallbackNotice != fallbackNotice);
+    m_environment = environment;
+    m_environmentAsset = asset;
+    m_environmentFallbackNotice = fallbackNotice;
+    if (m_environmentAsset.isNull() || !m_environmentAsset->isValid() ||
+        m_environment.mode != preview3d::EnvironmentMode::Imported)
+        m_environmentAsset.clear();
+    if (changed)
+    {
+        m_occludersDirty = true;
+        update();
+    }
+}
+
+QString Preview3DView::environmentNotice() const
+{
+    if (m_environment.mode != preview3d::EnvironmentMode::Imported)
+        return QString();
+    if (!m_environmentFallbackNotice.isEmpty())
+        return m_environmentFallbackNotice;
+    if (m_environmentAsset.isNull())
+        return tr("Imported environment is unavailable; using the room cuboid.");
+    return QString();
 }
 
 void Preview3DView::setRenderSettings(const Preview3DRenderSettings &settings)
@@ -391,7 +444,7 @@ QVector3D Preview3DView::toCamera(const QVector3D &world) const
 QPointF Preview3DView::projectCamera(const QVector3D &cam) const
 {
     const double f = (height() * 0.5) / qTan(m_fovY * 0.5);
-    const double z = qMax(cam.z(), 1e-6);
+    const double z = qMax<double>(cam.z(), 1e-6);
     return QPointF(width() * 0.5 + cam.x() * f / z,
                    height() * 0.5 - cam.y() * f / z);
 }
@@ -403,6 +456,53 @@ bool Preview3DView::project(const QVector3D &world, QPointF &out) const
         return false;
     out = projectCamera(cam);
     return true;
+}
+
+QList<Preview3DMolletonSurfaceSnapshot> Preview3DView::molletonSurfaceSnapshots() const
+{
+    QList<Preview3DMolletonSurfaceSnapshot> out;
+    preview3d::Preview3DScene scene;
+    if (m_editCommands != NULL)
+        scene = m_editCommands->controller()->scene();
+    else if (m_scene != NULL)
+    {
+        for (const Truss &truss : m_scene->trusses())
+        {
+            preview3d::TrussPiece piece;
+            piece.id = truss.id;
+            piece.type = static_cast<preview3d::TrussType>(int(truss.type));
+            piece.profile = static_cast<preview3d::TrussType>(int(truss.profile));
+            piece.length = truss.length;
+            piece.width = truss.width;
+            piece.height = truss.height;
+            piece.bayLength = truss.bayLength;
+            piece.pos = truss.pos;
+            piece.rot = truss.rot;
+            piece.visible = truss.visible;
+            piece.color = truss.color;
+            scene.trusses << piece;
+        }
+    }
+    scene.room = preview3d::RoomBounds{
+        m_rx0, m_rx1, m_ry0, m_ry1, m_zFloor, m_zTop, m_stageX, m_stageY
+    };
+    for (const preview3d::MolletonSurface &surface :
+         preview3d::detectMolletonSurfaces(scene))
+    {
+        Preview3DMolletonSurfaceSnapshot snap;
+        snap.side = surface.side;
+        snap.center = surface.center;
+        snap.normal = surface.normal;
+        snap.tangent = surface.tangent;
+        snap.width = surface.width;
+        snap.height = surface.height;
+        snap.topZ = surface.topZ;
+        snap.bottomZ = surface.bottomZ;
+        snap.enabled = preview3d::molletonSideEnabled(scene.molletonSides,
+                                                      int(surface.side));
+        out << snap;
+    }
+    return out;
 }
 
 Preview3DSceneFrame Preview3DView::sceneFrame() const
@@ -430,9 +530,21 @@ Preview3DSceneFrame Preview3DView::sceneFrame() const
     frame.stageY = m_stageY;
     frame.showGrid = m_showGrid;
     frame.beamPreview = m_beamPreview;
+    frame.ambient = m_ambientLevel;
+    frame.environment = m_environment;
+    frame.environmentAsset = m_environmentAsset;
+    switch (m_renderSettings.quality)
+    {
+    case Preview3DQuality::Low: frame.environmentLod = 2; break;
+    case Preview3DQuality::Medium: frame.environmentLod = 1; break;
+    default: frame.environmentLod = 0; break;
+    }
     frame.live = (m_fixtureScene != NULL && m_fixtureScene->isLive());
     frame.fixtureInteractive = m_fixtureInteractive;
     frame.selectedFixture = (m_selectedFixture >= 0) ? quint32(m_selectedFixture) : 0xFFFFFFFFu;
+    frame.props = boothProps() + screenProps();
+    frame.screens = litScreens();
+    frame.screenPicture = m_screenPicture;
     frame.shadows = m_renderSettings.shadows;
     frame.haze = m_renderSettings.haze;
     frame.adaptiveQuality = true;
@@ -526,6 +638,8 @@ Preview3DSceneFrame Preview3DView::sceneFrame() const
             Q_UNUSED(b)
         }
     }
+
+    frame.molletonSurfaces = molletonSurfaceSnapshots();
 
     // Build light beams for the GPU pass. Beam lengths stop at the room, stage
     // and truss occluders; surface shadows are handled by the GPU shadow map.
@@ -622,7 +736,7 @@ Preview3DSceneFrame Preview3DView::sceneFrame() const
             case FixtureModel::Lamp:
             {
                 const double radius = qMax(0.05, 0.5 * qMax(fi.size.x(), fi.size.z()));
-                const double len = qMax(fi.size.y(), radius * 1.3);
+                const double len = qMax<double>(fi.size.y(), radius * 1.3);
                 const QVector3D front = fi.pos + rot.rotatedVector(QVector3D(0.0, len * 0.5 + 0.022, 0.0));
                 addFixtureBeam(front, rot, fi.beamDeg, gel, alpha);
                 break;
@@ -630,26 +744,37 @@ Preview3DSceneFrame Preview3DView::sceneFrame() const
             case FixtureModel::Bar:
             {
                 const double sx = fi.size.x();
-                const double len = qMax(fi.size.y(), fi.size.z());
+                const double sz = fi.size.z();
+                const double len = qMax<double>(fi.size.y(), sz);
                 const int cols = qMax(1, fi.ledCols);
+                const int rows = qMax(1, fi.ledRows);
                 const double dx = sx / cols;
+                const double dz = sz / rows;
                 for (int cix = 0; cix < cols; ++cix)
                 {
-                    const double lx = -sx * 0.5 + dx * (cix + 0.5);
-                    const QVector3D o = fi.pos + rot.rotatedVector(QVector3D(lx, len * 0.5 + 0.006, 0.0));
-                    QColor bc = gel;
-                    double bi = inten;
-                    if (live && fi.liveHeads.isEmpty() == false)
+                    for (int rix = 0; rix < rows; ++rix)
                     {
-                        const int idx = cix % fi.liveHeads.size();
-                        bc = fi.liveHeads.at(idx);
-                        if (idx < fi.liveHeadIntensity.size())
-                            bi = fi.liveHeadIntensity.at(idx);
+                        const double lx = -sx * 0.5 + dx * (cix + 0.5);
+                        const double lz = -sz * 0.5 + dz * (rix + 0.5);
+                        const QVector3D o = fi.pos + rot.rotatedVector(
+                                    QVector3D(lx, len * 0.5 + 0.006, lz));
+                        QColor bc = gel;
+                        double bi = inten;
+                        const int idx = rix * cols + cix;
+                        if (live && fi.liveHeads.isEmpty() == false)
+                        {
+                            const int hidx = idx % fi.liveHeads.size();
+                            bc = fi.liveHeads.at(hidx);
+                            if (hidx < fi.liveHeadIntensity.size())
+                                bi = fi.liveHeadIntensity.at(hidx);
+                        }
+                        const int a = qBound(0, int(55.0 * bi), 70);
+                        const double beamDeg = fi.hasWhiteBar
+                                ? qMin(fi.beamDeg, 22.0) : fi.beamDeg;
+                        if (a > 0)
+                            addRectBeam(o, rot, qBound(6.0, beamDeg, 45.0),
+                                        dx * 0.45, dz * 0.45, bc, a);
                     }
-                    const int a = qBound(0, int(55.0 * bi), 70);
-                    if (a > 0)
-                        addRectBeam(o, rot, qBound(6.0, fi.beamDeg, 45.0),
-                                    dx * 0.45, fi.size.z() * 0.5, bc, a);
                 }
                 break;
             }
@@ -714,6 +839,13 @@ Preview3DSceneFrame Preview3DView::sceneFrame() const
             }
             case FixtureModel::Strobe:
             {
+                if (fi.ledCols * fi.ledRows > 1)
+                {
+                    for (const StrobePanelBeam &beam : strobePanelBeams(fi, rot, gel))
+                        addRectBeam(beam.origin, rot, beam.beamDeg, beam.halfWidth, beam.halfHeight,
+                                    beam.color, beam.alpha);
+                    break;
+                }
                 const QVector3D origin = fi.pos + rot.rotatedVector(QVector3D(0.0, fi.size.y() * 0.5 + 0.01, 0.0));
                 addRectBeam(origin, rot, qBound(24.0, fi.beamDeg, 90.0),
                             fi.size.x() * 0.42, fi.size.z() * 0.3, gel,
@@ -760,7 +892,7 @@ Preview3DSceneFrame Preview3DView::sceneFrame() const
             default:
             {
                 const double radius = qMax(0.05, 0.5 * qMax(fi.size.x(), fi.size.z()));
-                const double len = qMax(fi.size.y(), radius * 1.1);
+                const double len = qMax<double>(fi.size.y(), radius * 1.1);
                 const QVector3D front = fi.pos + rot.rotatedVector(QVector3D(0.0, len * 0.5 + 0.02, 0.0));
                 addFixtureBeam(front, rot, fi.beamDeg, gel, alpha);
                 break;
@@ -1192,6 +1324,53 @@ void Preview3DView::rasterStage(SoftwareRaster &r) const
                    m_stageTopGrid, 1.0);
 }
 
+void Preview3DView::rasterMolletons(SoftwareRaster &r) const
+{
+    const QList<Preview3DMolletonSurfaceSnapshot> surfaces = molletonSurfaceSnapshots();
+    for (const Preview3DMolletonSurfaceSnapshot &surface : surfaces)
+    {
+        if (!surface.enabled || surface.width < 0.05 || surface.height < 0.05)
+            continue;
+        const QVector3D tangent = surface.tangent.normalized();
+        QVector3D normal = surface.normal.normalized();
+        if (normal.lengthSquared() < 1e-6f)
+            normal = QVector3D::crossProduct(QVector3D(0, 0, 1), tangent).normalized();
+        const int cols = qBound(8, int(qRound(surface.width / 0.32)), 28);
+        const double folds = qMax(2.0, surface.width / 0.48);
+        const double phase = double(int(surface.side)) * 1.7 + 0.4;
+        const QVector3D base(surface.center.x(), surface.center.y(), 0.0f);
+        auto pointAt = [&](double u, double v) {
+            const double k = 2.0 * M_PI * folds * (u - 0.5) + phase;
+            const float envelope = float(0.55 + 0.45 * (1.0 - v));
+            const double wave = 0.68 * qSin(k) + 0.22 * qSin(2.0 * k + 0.7) +
+                    0.10 * qSin(3.0 * k + 1.6);
+            const float depth = 0.016f * envelope * float(wave);
+            const float hem = float(0.004 * qSin(k * 0.5 + phase * 0.7));
+            const float bottom = float(surface.bottomZ) + hem;
+            QVector3D pos = base + tangent * float((u - 0.5) * surface.width) +
+                    normal * depth;
+            pos.setZ(bottom + (float(surface.topZ) - bottom) * float(v));
+            return pos;
+        };
+        for (int i = 0; i < cols; ++i)
+        {
+            const double u0 = double(i) / double(cols);
+            const double u1 = double(i + 1) / double(cols);
+            const double um = (u0 + u1) * 0.5;
+            const QVector3D a = pointAt(u0, 0.0);
+            const QVector3D b = pointAt(u1, 0.0);
+            const QVector3D c = pointAt(u1, 1.0);
+            const QVector3D d = pointAt(u0, 1.0);
+            const double k = 2.0 * M_PI * folds * (um - 0.5) + phase;
+            const double wave = 0.68 * qSin(k) + 0.22 * qSin(2.0 * k + 0.7);
+            const QColor cloth = shadedColor(
+                        QColor(18, 19, 22),
+                        (normal + tangent * float(wave * 0.45)).normalized(), 0.72, 0.55);
+            rasterPolygon(r, { a, b, c, d }, cloth, QColor(18, 20, 24), 0.5);
+        }
+    }
+}
+
 void Preview3DView::rasterTrusses(SoftwareRaster &r) const
 {
     if (m_scene == NULL)
@@ -1361,6 +1540,24 @@ void Preview3DView::rasterDome(SoftwareRaster &r, const QVector3D &base, const Q
 Preview3DView::BeamHit Preview3DView::beamHit(const QVector3D &origin, const QVector3D &dir) const
 {
     BeamHit hit;
+    if (m_useBvhCollision)
+    {
+        rebuildOccluders();
+        preview3d::CollisionQuery query;
+        query.includeEmissive = false;
+        const preview3d::CollisionHit ch = m_beamCollision.closestHit(origin, dir, query);
+        if (ch.hit)
+        {
+            hit.t = qMax(0.05, ch.t);
+            hit.point = origin + dir * float(hit.t);
+            hit.normal = ch.normal;
+            return hit;
+        }
+        hit.t = 0.05;
+        hit.point = origin + dir * 0.05f;
+        hit.normal = QVector3D(0.0, 0.0, 1.0);
+        return hit;
+    }
 
     // Slab test against the room box: find where the ray leaves it.
     double tmax = 1e9;
@@ -1498,6 +1695,16 @@ bool rayCapsule(const QVector3D &o, const QVector3D &d,
 
 double Preview3DView::beamRay(const QVector3D &origin, const QVector3D &dir) const
 {
+    if (m_useBvhCollision)
+    {
+        rebuildOccluders();
+        preview3d::CollisionQuery query;
+        query.includeEmissive = false;
+        const preview3d::CollisionHit ch = m_beamCollision.closestHit(origin, dir, query);
+        return ch.hit ? qMax(0.05, ch.t) : 1e9;
+    }
+
+    rebuildOccluders();
     double t = 1e9;
     double tb;
 
@@ -1705,13 +1912,100 @@ void Preview3DView::invalidateOccluders()
     m_occludersDirty = true;
 }
 
+void Preview3DView::setBvhBeamCollision(bool on)
+{
+    if (m_useBvhCollision == on)
+        return;
+    m_useBvhCollision = on;
+    m_occludersDirty = true;
+    update();
+}
+
 void Preview3DView::rebuildOccluders() const
 {
     if (m_occludersDirty == false)
         return;
 
     m_occluders.clear();
-    if (m_scene != NULL)
+    if (m_useBvhCollision)
+    {
+        m_beamCollision.clear();
+        preview3d::RoomBounds bounds;
+        bounds.minX = m_rx0;
+        bounds.maxX = m_rx1;
+        bounds.minY = m_ry0;
+        bounds.maxY = m_ry1;
+        bounds.minZ = m_zFloor;
+        bounds.maxZ = m_zTop;
+        bounds.stageX = m_stageX;
+        bounds.stageY = m_stageY;
+        const bool imported = (m_environment.mode == preview3d::EnvironmentMode::Imported &&
+                               !m_environmentAsset.isNull() && m_environmentAsset->isValid());
+        if (imported)
+        {
+            m_beamCollision.addStage(bounds);
+            if (m_environment.collision)
+                m_beamCollision.addEnvironment(m_environment, bounds,
+                                               m_environmentAsset->model);
+        }
+        else
+        {
+            m_beamCollision.addRoomStage(bounds);
+        }
+        if (m_scene != NULL)
+        {
+            for (const Truss &t : m_scene->trusses())
+            {
+                if (!t.visible)
+                    continue;
+                preview3d::TrussPiece piece;
+                piece.id = t.id;
+                piece.type = static_cast<preview3d::TrussType>(int(t.type));
+                piece.profile = static_cast<preview3d::TrussType>(int(t.profile));
+                piece.length = t.length;
+                piece.width = t.width;
+                piece.height = t.height;
+                piece.bayLength = t.bayLength;
+                piece.pos = t.pos;
+                piece.rot = t.rot;
+                piece.visible = t.visible;
+                m_beamCollision.addTruss(piece);
+            }
+        }
+        for (const Preview3DMolletonSurfaceSnapshot &surface : molletonSurfaceSnapshots())
+        {
+            if (!surface.enabled || surface.width < 0.05 || surface.height < 0.05)
+                continue;
+            const QVector3D halfT = surface.tangent.normalized() * float(surface.width * 0.5);
+            const QVector3D c0(surface.center.x(), surface.center.y(),
+                               float(surface.bottomZ));
+            const QVector3D c1(surface.center.x(), surface.center.y(),
+                               float(surface.topZ));
+            preview3d::CollisionMesh mesh;
+            mesh.name = QStringLiteral("molleton:%1").arg(int(surface.side));
+            preview3d::CollisionTriangle t1;
+            t1.a = c0 - halfT; t1.b = c0 + halfT; t1.c = c1 + halfT;
+            preview3d::CollisionTriangle t2;
+            t2.a = c0 - halfT; t2.b = c1 + halfT; t2.c = c1 - halfT;
+            mesh.triangles << t1 << t2;
+            mesh.bounds = preview3d::computeMeshBounds(mesh.triangles);
+            const QString key = QStringLiteral("molleton:%1:%2:%3:%4:%5:%6:%7")
+                    .arg(int(surface.side))
+                    .arg(double(surface.center.x()), 0, 'f', 3)
+                    .arg(double(surface.center.y()), 0, 'f', 3)
+                    .arg(double(surface.width), 0, 'f', 3)
+                    .arg(double(surface.bottomZ), 0, 'f', 3)
+                    .arg(double(surface.topZ), 0, 'f', 3)
+                    .arg(double(surface.height), 0, 'f', 3);
+            if (!m_beamCollision.hasPrototype(key))
+                m_beamCollision.addPrototype(key, mesh);
+            m_beamCollision.addInstance(preview3d::CollisionObjectKey{
+                                            preview3d::CollisionObjectType::Molleton,
+                                            int(surface.side), 0 },
+                                        key, QQuaternion(), QVector3D());
+        }
+    }
+    else if (m_scene != NULL)
     {
         for (const Truss &t : m_scene->trusses())
         {
@@ -1799,7 +2093,7 @@ void Preview3DView::rasterFixtures(SoftwareRaster &r) const
         case FixtureModel::Lamp:
         {
             const double radius = qMax(0.05, 0.5 * qMax(fi.size.x(), fi.size.z()));
-            const double len = qMax(fi.size.y(), radius * 1.3);
+            const double len = qMax<double>(fi.size.y(), radius * 1.3);
 
             // Yoke: base plate + two side arms.
             rasterBox(r, fi.pos + rot.rotatedVector(QVector3D(0.0, -len * 0.1, -(radius + 0.022))),
@@ -1862,6 +2156,15 @@ void Preview3DView::rasterFixtures(SoftwareRaster &r) const
                     rasterDisk(r, fi.pos + rot.rotatedVector(QVector3D(lx, len * 0.5 + 0.004, lz)),
                                rot, lr, pc, shellEdge.darker(130));
                 }
+            }
+            if (fi.hasWhiteBar)
+            {
+                const QColor barColor = sel ? m_selectColor
+                        : ((live && fi.whiteBarIntensity > 0.02)
+                           ? fi.whiteBarColor : QColor(10, 10, 12));
+                rasterBox(r, fi.pos + rot.rotatedVector(QVector3D(0.0, len * 0.5 + 0.006, 0.0)),
+                          rot, QVector3D(sx * 0.9, 0.012, qMax(0.012, sz * 0.12)),
+                          barColor, shellEdge.darker(130));
             }
             break;
         }
@@ -1975,6 +2278,12 @@ void Preview3DView::rasterFixtures(SoftwareRaster &r) const
 
             rasterBox(r, fi.pos, rot, QVector3D(sx, sy, sz), shell, shellEdge);
 
+            const QList<Preview3DPropSnapshot> segments = strobeSegments(fi, rot);
+            for (const Preview3DPropSnapshot &segment : segments)
+                rasterBox(r, segment.pos, segment.rotation, segment.size, segment.color, shellEdge.darker(130));
+            if (segments.isEmpty() == false)
+                break;
+
             // Recessed reflector and a linear xenon tube.
             rasterBox(r, fi.pos + rot.rotatedVector(QVector3D(0.0, sy * 0.5 + 0.004, 0.0)),
                       rot, QVector3D(sx * 0.88, 0.008, sz * 0.62),
@@ -2052,7 +2361,7 @@ void Preview3DView::rasterFixtures(SoftwareRaster &r) const
         default: // Par
         {
             const double radius = qMax(0.05, 0.5 * qMax(fi.size.x(), fi.size.z()));
-            const double len = qMax(fi.size.y(), radius * 1.1);
+            const double len = qMax<double>(fi.size.y(), radius * 1.1);
 
             // Yoke: base plate + two side arms (drawn before the can).
             rasterBox(r, fi.pos + rot.rotatedVector(QVector3D(0.0, -len * 0.12, -(radius + 0.022))),
@@ -2136,7 +2445,7 @@ void Preview3DView::rasterFixtures(SoftwareRaster &r) const
         case FixtureModel::Lamp:
         {
             const double radius = qMax(0.05, 0.5 * qMax(fi.size.x(), fi.size.z()));
-            const double len = qMax(fi.size.y(), radius * 1.3);
+            const double len = qMax<double>(fi.size.y(), radius * 1.3);
             const QVector3D front = fi.pos + rot.rotatedVector(QVector3D(0.0, len * 0.5 + 0.022, 0.0));
             fixtureBeam(front, rot, fi.beamDeg, gel,
                         qBound(0, int(80.0 * inten), 90));
@@ -2146,28 +2455,40 @@ void Preview3DView::rasterFixtures(SoftwareRaster &r) const
         {
             const double sx = fi.size.x();
             const double sz = fi.size.z();
-            const double len = qMax(fi.size.y(), sz);
+            const double len = qMax<double>(fi.size.y(), sz);
             const int cols = qMax(1, fi.ledCols);
+            const int rows = qMax(1, fi.ledRows);
             const double dx = sx / cols;
+            const double dz = sz / rows;
             const QVector3D dir = rot.rotatedVector(QVector3D(0.0, 1.0, 0.0));
             for (int cix = 0; cix < cols; ++cix)
             {
-                const double lx = -sx * 0.5 + dx * (cix + 0.5);
-                const QVector3D o = fi.pos + rot.rotatedVector(QVector3D(lx, len * 0.5 + 0.006, 0.0));
-                const double blen = beamLength(o, dir);
-                const double spread = qTan(qDegreesToRadians(qBound(6.0, fi.beamDeg, 45.0) * 0.5)) * blen;
-                QColor bc = gel;
-                double bi = inten;
-                if (live && !fi.liveHeads.isEmpty())
+                for (int rix = 0; rix < rows; ++rix)
                 {
-                    const int idx = cix % fi.liveHeads.size();
-                    bc = fi.liveHeads.at(idx);
-                    if (idx < fi.liveHeadIntensity.size())
-                        bi = fi.liveHeadIntensity.at(idx);
+                    const double lx = -sx * 0.5 + dx * (cix + 0.5);
+                    const double lz = -sz * 0.5 + dz * (rix + 0.5);
+                    const QVector3D o = fi.pos + rot.rotatedVector(
+                                QVector3D(lx, len * 0.5 + 0.006, lz));
+                    const double blen = beamLength(o, dir);
+                    const double beamDeg = fi.hasWhiteBar
+                            ? qMin(fi.beamDeg, 22.0) : fi.beamDeg;
+                    const double spread = qTan(qDegreesToRadians(
+                                qBound(6.0, beamDeg, 45.0) * 0.5)) * blen;
+                    QColor bc = gel;
+                    double bi = inten;
+                    const int idx = rix * cols + cix;
+                    if (live && !fi.liveHeads.isEmpty())
+                    {
+                        const int hidx = idx % fi.liveHeads.size();
+                        bc = fi.liveHeads.at(hidx);
+                        if (hidx < fi.liveHeadIntensity.size())
+                            bi = fi.liveHeadIntensity.at(hidx);
+                    }
+                    const int a = qBound(0, int(55.0 * bi), 70);
+                    if (a > 0)
+                        rasterRectBeam(r, o, rot, dx * 0.45, dz * 0.45,
+                                       blen, spread, bc, a);
                 }
-                const int a = qBound(0, int(55.0 * bi), 70);
-                if (a > 0)
-                    rasterRectBeam(r, o, rot, dx * 0.45, sz * 0.5, blen, spread, bc, a);
             }
             break;
         }
@@ -2250,6 +2571,16 @@ void Preview3DView::rasterFixtures(SoftwareRaster &r) const
             const double sy = fi.size.y();
             const double sz = fi.size.z();
             const QVector3D dir = rot.rotatedVector(QVector3D(0.0, 1.0, 0.0));
+            if (fi.ledCols * fi.ledRows > 1)
+            {
+                for (const StrobePanelBeam &beam : strobePanelBeams(fi, rot, gel))
+                {
+                    const double length = beamLength(beam.origin, dir);
+                    rasterRectBeam(r, beam.origin, rot, beam.halfWidth, beam.halfHeight, length,
+                                   qTan(qDegreesToRadians(beam.beamDeg * 0.5)) * length, beam.color, beam.alpha);
+                }
+                break;
+            }
             const QVector3D origin = fi.pos + rot.rotatedVector(QVector3D(0.0, sy * 0.5 + 0.01, 0.0));
             const double blen = beamLength(origin, dir);
             const double spread = qTan(qDegreesToRadians(qBound(24.0, fi.beamDeg, 90.0) * 0.5)) * blen;
@@ -2301,7 +2632,7 @@ void Preview3DView::rasterFixtures(SoftwareRaster &r) const
         default: // Par
         {
             const double radius = qMax(0.05, 0.5 * qMax(fi.size.x(), fi.size.z()));
-            const double len = qMax(fi.size.y(), radius * 1.1);
+            const double len = qMax<double>(fi.size.y(), radius * 1.1);
             const QVector3D front = fi.pos + rot.rotatedVector(QVector3D(0.0, len * 0.5 + 0.02, 0.0));
             fixtureBeam(front, rot, fi.beamDeg, gel,
                         qBound(0, int(80.0 * inten), 90));
@@ -2351,6 +2682,305 @@ void Preview3DView::rasterFixtures(SoftwareRaster &r) const
     for (const Puff &pf : puffs)
         r.sprite(pf.sp, pf.iw, pf.radius, pf.color);
     r.setDepthWrite(true);
+}
+
+/*****************************************************************************
+ * DJ booth
+ *****************************************************************************/
+
+void Preview3DView::setBooth(const QPointF &front, double audienceSign, const QString &label)
+{
+    if (m_dragMode == DragBooth)
+        return;     // the hand on the mouse knows better
+    m_boothVisible = true;
+    m_booth = front;
+    m_boothSign = audienceSign < 0.0 ? -1.0 : 1.0;
+    m_boothLabel = label;
+    update();
+}
+
+void Preview3DView::hideBooth()
+{
+    m_boothVisible = false;
+    m_boothHover = false;
+    if (m_dragMode == DragBooth)
+        m_dragMode = DragNone;
+    update();
+}
+
+double Preview3DView::boothGround(const QPointF &front) const
+{
+    const double e = 0.05;
+    const bool onStage = front.x() >= -e && front.x() <= m_stageX + e && front.y() >= -e && front.y() <= m_stageY + e;
+    return onStage ? 0.0 : m_zFloor;
+}
+
+QList<Preview3DPropSnapshot> Preview3DView::boothProps() const
+{
+    QList<Preview3DPropSnapshot> props;
+    if (m_boothVisible == false)
+        return props;
+    const double z0 = boothGround(m_booth);
+    const bool active = m_boothHover || m_dragMode == DragBooth;
+    // x to the side, y towards the audience from the front edge, z up
+    auto add = [&](double x, double y, double z, const QVector3D &size, const QColor &color, double tilt = 0.0)
+    {
+        Preview3DPropSnapshot prop;
+        prop.pos = QVector3D(m_booth.x() + x, m_booth.y() + m_boothSign * y, z0 + z);
+        prop.rotation = QQuaternion::fromAxisAndAngle(QVector3D(1, 0, 0), m_boothSign * tilt);
+        prop.size = size;
+        prop.color = color;
+        props << prop;
+    };
+    auto addRound = [&](double x, double y, double z, double diameter, double height, const QColor &color)
+    {
+        add(x, y, z, QVector3D(diameter, height, 0), color);
+        props.last().rotation = QQuaternion::fromAxisAndAngle(QVector3D(1, 0, 0), 90.0);
+        props.last().cylinder = true;
+    };
+    const QColor panel = active ? QColor(52, 74, 92) : QColor(38, 42, 50), top(66, 70, 80), device(24, 25, 29);
+    const QColor accent = active ? m_selectColor : QColor(64, 150, 190);
+    add(0.0, -0.03, 0.475, QVector3D(1.6, 0.06, 0.95), panel);
+    add(-0.78, -0.35, 0.475, QVector3D(0.04, 0.58, 0.95), panel);
+    add(0.78, -0.35, 0.475, QVector3D(0.04, 0.58, 0.95), panel);
+    add(0.0, -0.35, 0.97, QVector3D(1.6, 0.70, 0.04), top);
+    add(0.0, 0.005, 0.84, QVector3D(1.5, 0.012, 0.03), accent);
+    for (double side : { -1.0, 1.0 })
+    {
+        add(side * 0.42, -0.36, 1.03, QVector3D(0.34, 0.42, 0.08), device);
+        addRound(side * 0.42, -0.34, 1.08, 0.24, 0.02, QColor(150, 156, 166));
+        // legs, arms on the decks
+        add(side * 0.10, -0.85, 0.42, QVector3D(0.15, 0.18, 0.84), QColor(40, 46, 66));
+        add(side * 0.27, -0.66, 1.22, QVector3D(0.09, 0.46, 0.09), QColor(188, 140, 112), -30.0);
+        add(side * 0.12, -0.85, 1.63, QVector3D(0.05, 0.09, 0.10), QColor(20, 20, 22));    // headphones
+    }
+    add(0.0, -0.36, 1.035, QVector3D(0.28, 0.42, 0.09), QColor(46, 48, 54));
+    add(0.0, -0.85, 1.14, QVector3D(0.42, 0.24, 0.60), QColor(132, 58, 66));
+    addRound(0.0, -0.85, 1.48, 0.11, 0.10, QColor(188, 140, 112));
+    addRound(0.0, -0.85, 1.63, 0.20, 0.23, QColor(204, 154, 124));
+    addRound(0.0, -0.85, 1.75, 0.21, 0.04, QColor(56, 40, 32));
+    return props;
+}
+
+void Preview3DView::rasterProps(SoftwareRaster &r) const
+{
+    for (const Preview3DPropSnapshot &prop : boothProps() + screenProps())
+    {
+        const QColor edge = prop.color.darker(135);
+        if (prop.cylinder)
+            rasterCylinder(r, prop.pos, prop.rotation, prop.size.x() * 0.5, prop.size.y(), prop.color, edge, 14);
+        else
+            rasterBox(r, prop.pos, prop.rotation, prop.size, prop.color, edge);
+    }
+}
+
+bool Preview3DView::pickBooth(const QPoint &screen) const
+{
+    if (m_boothVisible == false)
+        return false;
+    // booth and DJ each have their own outline: no big empty box around both
+    const double z = boothGround(m_booth);
+    const double boxes[2][5] = { { 0.80, 0.0, -0.70, 0.0, 1.12 }, { 0.30, -0.70, -1.0, 0.0, 1.80 } };
+    for (const double *b : boxes)
+    {
+        QRectF bounds;
+        bool visible = true;
+        for (int i = 0; i < 8 && visible; ++i)
+        {
+            QPointF at;
+            visible = project(QVector3D(m_booth.x() + ((i & 1) ? b[0] : -b[0]),
+                                        m_booth.y() + m_boothSign * ((i & 2) ? b[1] : b[2]),
+                                        z + ((i & 4) ? b[4] : b[3])), at);
+            const QRectF point(at, QSizeF(0.01, 0.01));
+            bounds = i == 0 ? point : bounds.united(point);
+        }
+        if (visible && bounds.adjusted(-3, -3, 3, 3).contains(QPointF(screen)))
+            return true;
+    }
+    return false;
+}
+
+/*****************************************************************************
+ * Screens of the visuals
+ *****************************************************************************/
+
+void Preview3DView::setScreenScene(ScreenScene *scene)
+{
+    m_screenScene = scene;
+    if (scene != NULL)
+        connect(scene, &ScreenScene::changed, this, [this]() { update(); });
+    update();
+}
+
+void Preview3DView::setScreenPicture(const QImage &picture)
+{
+    m_screenPicture = picture.isNull() ? QImage() : picture.convertToFormat(QImage::Format_RGB32);
+    m_screenLevels.clear();
+    update();
+}
+
+void Preview3DView::setScreenInteractive(bool on)
+{
+    m_screenInteractive = on;
+    update();
+}
+
+void Preview3DView::setSelectedScreen(int id)
+{
+    m_selectedScreen = id;
+    update();
+}
+
+QList<Preview3DPropSnapshot> Preview3DView::screenProps() const
+{
+    QList<Preview3DPropSnapshot> props;
+    if (m_screenScene == NULL)
+        return props;
+    for (const ScreenSurface &s : m_screenScene->screens())
+    {
+        if (s.placed == false)
+            continue;
+        const QQuaternion rot = s.rotation();
+        auto add = [&](double x, double y, double z, double w, double d, double h, const QColor &color)
+        {
+            Preview3DPropSnapshot prop;
+            prop.pos = s.pos + rot.rotatedVector(QVector3D(float(x), float(y), float(z)));
+            prop.rotation = rot;
+            prop.size = QVector3D(float(w), float(d), float(h));
+            prop.color = color;
+            props << prop;
+        };
+        const bool selected = m_screenInteractive && s.id == m_selectedScreen;
+        add(0, -0.03, 0, s.width + 0.06, 0.05, s.height + 0.06, selected ? m_selectColor : QColor(44, 48, 56));
+        if (m_screenPicture.isNull() || s.enabled == false)
+            add(0, 0.0, 0, s.width, 0.02, s.height, QColor(16, 18, 24));
+    }
+    return props;
+}
+
+QList<Preview3DScreenSnapshot> Preview3DView::litScreens() const
+{
+    QList<Preview3DScreenSnapshot> screens;
+    if (m_screenScene == NULL || m_screenPicture.isNull())
+        return screens;
+    for (const ScreenSurface &s : m_screenScene->screens())
+    {
+        if (s.placed == false || s.enabled == false || s.width <= 0.0 || s.height <= 0.0)
+            continue;
+        Preview3DScreenSnapshot screen;
+        const QQuaternion rot = s.rotation();
+        // the screen looks along +y: seen from the front +x is on the left
+        for (int i = 0; i < 4; i++)
+            screen.corners[i] = s.pos + rot.rotatedVector(QVector3D(float((i == 0 || i == 3 ? 0.5 : -0.5) * s.width), 0.012f,
+                                                                    float((i < 2 ? 0.5 : -0.5) * s.height)));
+        // another shape shows the middle of the picture, nothing gets stretched
+        const double shape = s.width / s.height * m_screenPicture.height() / m_screenPicture.width();
+        if (shape > 1.0)
+            screen.part = QRectF(0.0, 0.5 - 0.5 / shape, 1.0, 1.0 / shape);
+        else
+            screen.part = QRectF(0.5 - 0.5 * shape, 0.0, shape, 1.0);
+        screens << screen;
+    }
+    return screens;
+}
+
+void Preview3DView::rasterScreens(SoftwareRaster &r)
+{
+    // small pieces, so that a display that starts behind the camera is still drawn
+    static const int kColumns = 16, kRows = 9;
+    for (const Preview3DScreenSnapshot &screen : litScreens())
+    {
+        auto at = [&screen](double u, double v)
+        {
+            const QVector3D top = screen.corners[0] + (screen.corners[1] - screen.corners[0]) * float(u);
+            const QVector3D bottom = screen.corners[3] + (screen.corners[2] - screen.corners[3]) * float(u);
+            return top + (bottom - top) * float(v);
+        };
+        // seen from behind it is a dark panel
+        const QVector3D front = QVector3D::crossProduct(screen.corners[3] - screen.corners[0], screen.corners[1] - screen.corners[0]);
+        if (QVector3D::dotProduct(front, m_eye - at(0.5, 0.5)) <= 0.0f)
+            continue;
+        // far away a smaller copy looks calmer
+        const double seen = 0.5 * double((screen.corners[1] - screen.corners[0]).length()) * height() / qTan(m_fovY * 0.5)
+                / qMax(0.1, double((m_eye - at(0.5, 0.5)).length()));
+        if (m_screenLevels.isEmpty())
+            m_screenLevels << m_screenPicture;
+        while (m_screenLevels.last().width() > 32)
+            m_screenLevels << m_screenLevels.last().scaled(m_screenLevels.last().size() / 2, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+        int level = 0;
+        while (level + 1 < m_screenLevels.size() && m_screenLevels.at(level).width() * screen.part.width() > 2.5 * seen)
+            level++;
+        const QImage &image = m_screenLevels.at(level);
+        for (int row = 0; row < kRows; row++)
+        {
+            for (int column = 0; column < kColumns; column++)
+            {
+                QPointF p[4], uv[4];
+                double iw[4];
+                bool visible = true;
+                for (int i = 0; i < 4 && visible; i++)
+                {
+                    const double u = double(column + (i == 1 || i == 2 ? 1 : 0)) / kColumns, v = double(row + (i >= 2 ? 1 : 0)) / kRows;
+                    visible = projectDepth(at(u, v), p[i], iw[i]);
+                    uv[i] = QPointF(screen.part.x() + u * screen.part.width(), screen.part.y() + v * screen.part.height());
+                }
+                if (visible == false)
+                    continue;
+                r.picture({ p[0], p[1], p[2] }, { iw[0], iw[1], iw[2] }, { uv[0], uv[1], uv[2] }, image);
+                r.picture({ p[0], p[2], p[3] }, { iw[0], iw[2], iw[3] }, { uv[0], uv[2], uv[3] }, image);
+            }
+        }
+    }
+}
+
+int Preview3DView::pickScreen(const QPoint &screen) const
+{
+    int best = -1;
+    double nearest = 1e9;
+    if (m_screenScene == NULL)
+        return best;
+    for (const ScreenSurface &s : m_screenScene->screens())
+    {
+        QPolygonF outline;
+        bool visible = s.placed;
+        for (int i = 0; i < 4 && visible; i++)
+        {
+            QPointF at;
+            const QVector3D corner(float((i == 0 || i == 3 ? -0.5 : 0.5) * s.width), 0.0f, float((i < 2 ? -0.5 : 0.5) * s.height));
+            visible = project(s.pos + s.rotation().rotatedVector(corner), at);
+            outline << at;
+        }
+        const double distance = double((s.pos - m_eye).length());
+        if (visible && outline.containsPoint(screen, Qt::OddEvenFill) && distance < nearest)
+        {
+            nearest = distance;
+            best = s.id;
+        }
+    }
+    return best;
+}
+
+void Preview3DView::renderBoothLabel(QPainter &p)
+{
+    if (m_boothVisible == false || (m_boothHover == false && m_dragMode != DragBooth))
+        return;
+    QPointF at;
+    if (project(QVector3D(m_booth.x(), m_booth.y() - 0.85 * m_boothSign, boothGround(m_booth) + 1.95), at) == false)
+        return;
+    QString text = tr("DJ booth");
+    if (m_boothLabel.isEmpty() == false)
+        text += QStringLiteral(" \u00b7 %1").arg(m_boothLabel);
+    text += QLatin1Char('\n') + (m_dragMode == DragBooth
+            ? tr("X %1 m   Y %2 m").arg(m_booth.x(), 0, 'f', 2).arg(m_booth.y(), 0, 'f', 2) : tr("Drag to move"));
+    const QFontMetrics fm(p.font());
+    QRectF box = fm.boundingRect(QRect(0, 0, 400, 100), Qt::AlignCenter, text).adjusted(-8, -4, 8, 4);
+    box.moveCenter(QPointF(at.x(), at.y() - box.height() * 0.5));
+    box.moveTop(qMax(4.0, box.top()));
+    p.setPen(Qt::NoPen);
+    p.setBrush(QColor(0, 0, 0, 150));
+    p.drawRoundedRect(box, 5, 5);
+    p.setPen(QColor(210, 224, 236));
+    p.drawText(box, Qt::AlignCenter, text);
 }
 
 bool Preview3DView::pickFixture(const QPoint &screen, int &id, double &dist) const
@@ -2483,6 +3113,34 @@ void Preview3DView::renderTrussGizmos(QPainter &p)
     }
 }
 
+void Preview3DView::renderEnvironmentNotice(QPainter &p, bool gpuFrame)
+{
+    if (m_environment.mode != preview3d::EnvironmentMode::Imported)
+        return;
+    QString notice = m_environmentFallbackNotice;
+    if (notice.isEmpty() && !gpuFrame)
+        notice = tr("Imported environment needs Vulkan or OpenGL - showing the room cuboid.");
+    if (notice.isEmpty() && m_environmentAsset.isNull())
+        notice = tr("Imported environment is unavailable - showing the room cuboid.");
+    if (notice.isEmpty())
+        return;
+
+    QFont f = p.font();
+    f.setPointSizeF(qMax(8.0, f.pointSizeF() - 0.5));
+    f.setBold(true);
+    p.setFont(f);
+    const QFontMetrics fm(f);
+    const int pad = 8;
+    const int tw = fm.horizontalAdvance(notice);
+    const QRect box(pad, pad, qMin(width() - pad * 2, tw + pad * 2), fm.height() + pad);
+    p.setPen(Qt::NoPen);
+    p.setBrush(QColor(58, 34, 12, 210));
+    p.drawRoundedRect(box, 5, 5);
+    p.setPen(QColor(255, 214, 150));
+    p.drawText(box, Qt::AlignCenter,
+               fm.elidedText(notice, Qt::ElideRight, box.width() - pad));
+}
+
 void Preview3DView::renderOverlay(QPainter &p)
 {
     if (m_renderSettings.showHints == false && m_renderSettings.showFps == false)
@@ -2500,6 +3158,8 @@ void Preview3DView::renderOverlay(QPainter &p)
         p.setBrush(QColor(0, 0, 0, 110));
 
         QString hint = tr("Drag: rotate    \u00b7    Right / Middle drag: pan    \u00b7    Wheel: zoom");
+        if (m_boothVisible)
+            hint += tr("    \u00b7    Drag the DJ booth: move");
         if (m_trussInteractive)
             hint = tr("Drag a truss: move    \u00b7    Drag a ring: link    \u00b7    Empty: rotate    \u00b7    Wheel: zoom");
 
@@ -2554,6 +3214,9 @@ void Preview3DView::renderScene(QPainter &p)
         rasterFloor(m_raster);
         rasterRoomBox(m_raster);
         rasterStage(m_raster);
+        rasterProps(m_raster);
+        rasterScreens(m_raster);
+        rasterMolletons(m_raster);
         rasterTrusses(m_raster);
         rasterFixtures(m_raster);
         p.drawImage(0, 0, m_raster.finish());
@@ -2602,6 +3265,8 @@ void Preview3DView::renderScene(QPainter &p)
     }
 
     renderTrussGizmos(p);
+    renderBoothLabel(p);
+    renderEnvironmentNotice(p, gpuFrame);
     renderOverlay(p);
 }
 
@@ -2752,6 +3417,8 @@ void Preview3DView::mousePressEvent(QMouseEvent *event)
             m_dragMode = DragMove;
             m_dragTrussId = tid;
             m_dragFixture = false;
+            if (m_editCommands != NULL)
+                m_editCommands->beginTrussDrag(tid);
             setCursor(Qt::SizeAllCursor);
             update();
             return;
@@ -2775,6 +3442,40 @@ void Preview3DView::mousePressEvent(QMouseEvent *event)
             m_dragMode = DragMove;
             m_dragFixture = true;
             m_dragTrussId = id;
+            if (m_editCommands != NULL)
+                m_editCommands->beginFixtureDrag(quint32(id));
+            setCursor(Qt::SizeAllCursor);
+            update();
+            return;
+        }
+    }
+
+    if (event->button() == Qt::LeftButton && !(event->modifiers() & Qt::ShiftModifier) && m_screenInteractive)
+    {
+        const int id = pickScreen(event->pos());
+        const ScreenSurface *s = id >= 0 ? m_screenScene->screen(id) : NULL;
+        if (s != NULL)
+        {
+            m_selectedScreen = id;
+            emit screenSelected(id);
+            if (screenToGround(event->pos(), s->pos.z(), m_dragLastGround))
+            {
+                m_dragMode = DragScreen;
+                setCursor(Qt::SizeAllCursor);
+            }
+            update();
+            return;
+        }
+    }
+
+    if (event->button() == Qt::LeftButton && !(event->modifiers() & Qt::ShiftModifier)
+        && pickBooth(event->pos()))
+    {
+        QVector3D ground;
+        if (screenToGround(event->pos(), boothGround(m_booth), ground))
+        {
+            m_boothGrab = m_booth - QPointF(ground.x(), ground.y());
+            m_dragMode = DragBooth;
             setCursor(Qt::SizeAllCursor);
             update();
             return;
@@ -2812,7 +3513,11 @@ void Preview3DView::mouseMoveEvent(QMouseEvent *event)
             QVector3D g;
             if (fi != NULL && screenToGround(event->pos(), fi->pos.z(), g))
             {
-                m_fixtureScene->setPosition(m_dragTrussId, fi->pos + (g - m_dragLastGround));
+                const QVector3D next = fi->pos + (g - m_dragLastGround);
+                if (m_editCommands != NULL)
+                    m_editCommands->dragFixture(quint32(m_dragTrussId), next);
+                else
+                    m_fixtureScene->setPosition(m_dragTrussId, next);
                 m_dragLastGround = g;
             }
             return;
@@ -2822,9 +3527,46 @@ void Preview3DView::mouseMoveEvent(QMouseEvent *event)
         QVector3D g;
         if (t != NULL && screenToGround(event->pos(), t->pos.z(), g))
         {
-            m_scene->translate(m_dragTrussId, g - m_dragLastGround);
+            if (m_editCommands != NULL)
+                m_editCommands->dragTruss(m_dragTrussId, g - m_dragLastGround);
+            else
+                m_scene->translate(m_dragTrussId, g - m_dragLastGround);
             m_dragLastGround = g;
         }
+        return;
+    }
+
+    if (m_dragMode == DragScreen)
+    {
+        m_lastMouse = event->pos();
+        const ScreenSurface *s = m_screenScene != NULL ? m_screenScene->screen(m_selectedScreen) : NULL;
+        QVector3D g;
+        if (s != NULL && screenToGround(event->pos(), s->pos.z(), g))
+        {
+            m_screenScene->setPosition(m_selectedScreen, s->pos + (g - m_dragLastGround));
+            m_dragLastGround = g;
+        }
+        return;
+    }
+
+    if (m_dragMode == DragBooth)
+    {
+        m_lastMouse = event->pos();
+        // first try the stage: beside it the booth stands on the floor of the room
+        for (double z : { 0.0, m_zFloor })
+        {
+            QVector3D ground;
+            if (screenToGround(event->pos(), z, ground) == false)
+                continue;
+            QPointF at = QPointF(ground.x(), ground.y()) + m_boothGrab;
+            at.setX(qBound(m_rx0, qRound(at.x() * 20.0) / 20.0, m_rx1));
+            at.setY(qBound(m_ry0, qRound(at.y() * 20.0) / 20.0, m_ry1));
+            if (qAbs(boothGround(at) - z) > 0.001 && z > m_zFloor + 0.001)
+                continue;
+            m_booth = at;
+            break;
+        }
+        update();
         return;
     }
 
@@ -2849,6 +3591,16 @@ void Preview3DView::mouseMoveEvent(QMouseEvent *event)
 
     if (m_dragMode != DragOrbit && m_dragMode != DragPan)
     {
+        const bool hover = pickBooth(event->pos());
+        if (hover != m_boothHover)
+        {
+            m_boothHover = hover;
+            if (hover)
+                setCursor(Qt::OpenHandCursor);
+            else
+                unsetCursor();
+            update();
+        }
         m_lastMouse = event->pos();
         return;
     }
@@ -2882,10 +3634,26 @@ void Preview3DView::mouseReleaseEvent(QMouseEvent *event)
     if (m_dragMode == DragLink && m_scene != NULL)
     {
         if (m_hoverTrussId != 0 && m_hoverPort >= 0)
-            m_scene->link(m_dragTrussId, m_dragPort, m_hoverTrussId, m_hoverPort);
+        {
+            if (m_editCommands != NULL)
+                m_editCommands->linkTrusses(m_dragTrussId, m_dragPort,
+                                            m_hoverTrussId, m_hoverPort);
+            else
+                m_scene->link(m_dragTrussId, m_dragPort, m_hoverTrussId, m_hoverPort);
+        }
+    }
+    else if (m_dragMode == DragMove && m_editCommands != NULL)
+    {
+        if (m_dragFixture)
+            m_editCommands->endFixtureDrag();
+        else
+            m_editCommands->endTrussDrag();
     }
 
+    const bool booth = m_dragMode == DragBooth;
     m_dragMode = DragNone;
+    if (booth)
+        emit boothMoved(m_booth.x(), m_booth.y());
     m_dragFixture = false;
     m_hoverTrussId = 0;
     m_hoverPort = -1;

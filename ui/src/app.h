@@ -33,6 +33,7 @@
 
 class QProgressDialog;
 class VideoProvider;
+class VisualManager;
 class QMessageBox;
 class QToolButton;
 class QFileDialog;
@@ -302,6 +303,7 @@ private:
 private:
     DmxDumpFactoryProperties *m_dumpProperties;
     VideoProvider *m_videoProvider;
+    VisualManager *m_visuals;       //!< screens of the Music Mode
 
     /*********************************************************************
      * Load & Save

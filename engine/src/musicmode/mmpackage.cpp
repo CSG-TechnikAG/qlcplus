@@ -18,6 +18,7 @@
 #include <QDateTime>
 #include <QDir>
 #include <QSet>
+#include <QVersionNumber>
 
 #include "mmpackage.h"
 #include "mmzip.h"
@@ -212,6 +213,7 @@ SongPackage SongPackage::load(const QString &path)
     if (lsDoc.isEmpty() == false)
     {
         pkg.hasLightshow = true;
+        pkg.analyzerVersion = lsDoc.value("analyzer").toObject().value("version").toString();
         const QJsonObject trackObj = lsDoc.value("track").toObject();
         pkg.track = SourceRegistry::parseTrackInfo(trackObj);
         if (pkg.track.id.isEmpty())
@@ -380,6 +382,90 @@ QString SongPackage::mixPath(const QString &cacheDir, QString *error) const
     if (zip.extract(root + mixFile, target, error) == false)
         return QString();
     return target;
+}
+
+/*****************************************************************************
+ * Comparing songs
+ *****************************************************************************/
+
+QString SongPackage::folded(const QString &text)
+{
+    static const QRegularExpression accents(QStringLiteral("[\\x{0300}-\\x{036f}]"));
+    static const QRegularExpression other(QStringLiteral("[^\\p{L}\\p{N}]+"));
+    QString out = text.toLower().normalized(QString::NormalizationForm_D);
+    out.remove(accents);
+    // apostrophes belong to the word: "don't" is "dont"
+    out.remove(QLatin1Char('\''));
+    out.remove(QChar(0x2019));
+    out.replace(other, QStringLiteral(" "));
+    return out.simplified();
+}
+
+QString SongPackage::baseTitle(const QString &title)
+{
+    static const QString words = QStringLiteral("remix|rmx|mix|edit|version|remaster|remastered|live|extended|radio|club|"
+            "instrumental|acoustic|unplugged|bootleg|mashup|rework|vip|dub|flip|refix|original|demo|karaoke|cover|"
+            "feat|ft|featuring|with|sped up|slowed|mono|stereo|deluxe");
+    static const QRegularExpression brackets(QStringLiteral("[\\(\\[][^\\)\\]]*\\b(?:%1)\\b[^\\)\\]]*[\\)\\]]").arg(words),
+                                             QRegularExpression::CaseInsensitiveOption);
+    static const QRegularExpression tail(QStringLiteral("\\s[-\\x{2013}]\\s[^-\\x{2013}]*\\b(?:%1)\\b.*$").arg(QString(words).remove(QStringLiteral("|with"))),
+                                         QRegularExpression::CaseInsensitiveOption);
+    static const QRegularExpression guest(QStringLiteral("\\s(?:feat|ft|featuring)\\b.*$"),
+                                          QRegularExpression::CaseInsensitiveOption);
+    QString out = title;
+    out.remove(brackets);
+    out.remove(tail);
+    out.remove(guest);
+    const QString base = folded(out);
+    return base.isEmpty() ? folded(title) : base;
+}
+
+SongPackage::Relation SongPackage::compare(const SongPackage &a, const SongPackage &b)
+{
+    for (const QString &id : a.ids)
+        if (id.isEmpty() == false && b.ids.contains(id))
+            return Same;
+    const QString baseA = baseTitle(a.title), baseB = baseTitle(b.title);
+    if (baseA.isEmpty() || baseA != baseB)
+        return Different;
+
+    const QStringList artistsA = TrackLibrary::nameTokens(a.artist, QString());
+    const QStringList artistsB = TrackLibrary::nameTokens(b.artist, QString());
+    const QString namesA = QLatin1Char(' ') + folded(a.artist + QLatin1Char(' ') + a.title) + QLatin1Char(' ');
+    const QString namesB = QLatin1Char(' ') + folded(b.artist + QLatin1Char(' ') + b.title) + QLatin1Char(' ');
+    bool shared = artistsA.isEmpty() || artistsB.isEmpty();
+    for (const QString &name : artistsA)
+        shared = shared || (name.size() > 2 && namesB.contains(QLatin1Char(' ') + name + QLatin1Char(' ')));
+    for (const QString &name : artistsB)
+        shared = shared || (name.size() > 2 && namesA.contains(QLatin1Char(' ') + name + QLatin1Char(' ')));
+    // "Hello" by two different artists are two songs
+    if (shared == false)
+        return Different;
+
+    // another file of the same recording: same full title and length
+    const QStringList full = TrackLibrary::nameTokens(QString(), a.title), other = TrackLibrary::nameTokens(QString(), b.title);
+    const bool lengths = a.durationSec > 0 && b.durationSec > 0 && qAbs(a.durationSec - b.durationSec) <= 2.5;
+    const bool artists = QSet<QString>(artistsA.begin(), artistsA.end()) == QSet<QString>(artistsB.begin(), artistsB.end());
+    if (lengths && artists && artistsA.isEmpty() == false && folded(a.title) == folded(b.title) && full == other)
+        return Same;
+    return Similar;
+}
+
+int SongPackage::compareAnalysis(const SongPackage &a, const SongPackage &b)
+{
+    // a song that cannot be played helps nobody, however new its analysis is
+    if (a.valid != b.valid)
+        return a.valid ? 1 : -1;
+    if (a.hasMix() != b.hasMix())
+        return a.hasMix() ? 1 : -1;
+    if (a.hasLightshow != b.hasLightshow)
+        return a.hasLightshow ? 1 : -1;
+    // 4.14 is newer than 4.9
+    const int version = QVersionNumber::compare(QVersionNumber::fromString(a.analyzerVersion).normalized(),
+                                                QVersionNumber::fromString(b.analyzerVersion).normalized());
+    if (version != 0)
+        return version;
+    return a.analysis.tier - b.analysis.tier;
 }
 
 /*****************************************************************************

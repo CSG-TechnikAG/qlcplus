@@ -15,11 +15,14 @@
 #include <QElapsedTimer>
 #include <QHash>
 #include <QList>
+#include <QMap>
+#include <QPointer>
 #include <QSharedPointer>
 
 #include "vcwidget.h"
 #include "livemusicengine.h"
 #include "vclivemusicpreset.h"
+#include "mmfocus.h"
 
 class QXmlStreamReader;
 class QXmlStreamWriter;
@@ -36,12 +39,15 @@ class FlowLayout;
 class VCLiveMusicProperties;
 class AppSwitch;
 class ThumbnailWidget;
+class MusicFocusDialog;
 class QImage;
 class QJsonValue;
 
 namespace MusicMode
 {
 class MusicModeEngine;
+struct RigFixture;
+struct VisualSnapshot;
 }
 
 /** @addtogroup ui_vc_widgets
@@ -52,6 +58,8 @@ class MusicModeEngine;
 #define KXMLQLCVCLiveMusicEnabled       QStringLiteral("Enabled")
 #define KXMLQLCVCLiveMusicCurrentPreset QStringLiteral("CurrentPreset")
 #define KXMLQLCVCLiveMusicEnableInput   QStringLiteral("EnableInput")
+#define KXMLQLCVCLiveMusicFocus         QStringLiteral("GoboFocus")
+#define KXMLQLCVCLiveMusicFocusPoint    QStringLiteral("Point")
 
 class VCLiveMusic final : public VCWidget
 {
@@ -113,10 +121,32 @@ public:
     static VCLiveMusic *showWidget();
 
     /** True when the current preset runs the Music Mode concept engine. */
+    /** Cover of the song with this title, null = unknown. */
+    QImage coverOf(const QString &title) const;
     bool conceptMode() const;
     MusicMode::MusicModeEngine *conceptEngine() const { return m_concept; }
+    /** Middle of the DJ booth's front edge in metres (Stage Geometry), +1/-1 = side
+     *  of the audience, name of the preset. False without a Music Mode preset. */
+    bool booth(QPointF &front, double &audienceSign, QString &preset) const;
+    /** The booth of the current preset stands here from now on. */
+    void setBooth(const QPointF &front);
+
+    /** Sharp focus values, measured once per type of moving head. */
+    MusicMode::FocusCurve focusCurve(const QString &lampType) const { return m_focusCurves.value(lampType); }
+    void setFocusCurve(const QString &lampType, const MusicMode::FocusCurve &curve);
+    /** Lamps with the same type share their focus values. */
+    static QString lampType(const Fixture *fixture);
+    /** A moving head with gobos and a focus channel. */
+    static bool canFocusGobos(const MusicMode::RigFixture &rf);
+
     /** Operator control for the concept engine (blackout, strobe, ...). */
     void conceptControl(const QString &action, const QJsonValue &value);
+
+signals:
+    /** After every frame of the lights: what the screens need to know. */
+    void engineFrame(const MusicMode::VisualSnapshot &snapshot);
+    /** The operator pressed something here. */
+    void operatorControl(const QString &action, const QJsonValue &value);
 
 private:
     void rebuildPresetWidgets();
@@ -202,6 +232,8 @@ private:
     void updateLocalAudio();
     void buildOperatorBar();
     void updateOperatorBar();
+    void updateFocusButton();
+    void showFocusDialog();
     /** One slider for every live control: it moves on its own until somebody takes it. */
     void buildControlBank();
     /** Show the sliders if they are wanted and fit. `grow`: make the widget taller for them
@@ -235,6 +267,8 @@ private:
     int m_consumer;
     bool m_localAudio;
     bool m_conceptLayoutDirty;
+    QMap<QString, MusicMode::FocusCurve> m_focusCurves;     //!< by lampType()
+    QPointer<MusicFocusDialog> m_focusDialog;
 
     /** The fixtures of the workspace the show was last set up for. */
     QList<QPair<quint32, const void *> > fixtureStamp() const;
@@ -278,6 +312,7 @@ private:
     int m_controlColumns;
     QList<ControlRow> m_controlRows;    //!< by MusicMode::LiveControl
     QToolButton *m_playlistButton;
+    QToolButton *m_showListButton;  //!< Operate mode only
     QHash<QString, QToolButton *> m_operatorButtons;
 
     /*********************************************************************

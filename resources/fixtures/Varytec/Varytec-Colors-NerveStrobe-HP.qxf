@@ -499,7 +499,7 @@
   <Dimensions Weight="5.5" Width="446" Height="248" Depth="100"/>
   <Lens Name="Other" DegreesMin="120" DegreesMax="120"/>
   <Focus Type="Fixed" PanMax="0" TiltMax="0"/>
-  <Layout Width="6" Height="1"/>
+  <Layout Width="6" Height="2"/>
   <Technical PowerConsumption="250" DmxConnector="3-pin and 5-pin"/>
  </Physical>
 </FixtureDefinition>

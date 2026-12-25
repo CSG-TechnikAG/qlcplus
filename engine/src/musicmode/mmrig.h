@@ -8,8 +8,9 @@
   Stage Geometry calibration (layout levels L0..L3), and knows the focus rig
   specifics (wheel slot values, macros, speed polarity).
 
-  Coordinates follow the concept (8.3.1): metres, origin at the DJ booth
-  front edge, +x right, +y into the audience, +z up.
+  Coordinates follow the concept (8.3.1): metres, origin in the middle of the
+  front edge of the stage, +x right, +y into the audience, +z up. The DJ booth
+  may stand anywhere.
 
   Licensed under the Apache License, Version 2.0
 */
@@ -27,6 +28,7 @@
 #include <cmath>
 
 #include "livemusicengine.h"
+#include "mmfocus.h"
 #include "mmtypes.h"
 
 class Doc;
@@ -59,6 +61,7 @@ struct RigFixtureConfig
     LiveMusic::FixtureConfig config;
     int role;           //!< RoleAuto or a fixed role
     int fixtureClass;   //!< -1 auto
+    FocusCurve focus;   //!< measured focus values, empty = never measured
 };
 
 /** Position data of one fixture as provided by the UI (3D preview, Fixture
@@ -88,7 +91,7 @@ struct RoomInput
     bool valid;
     double stageWidth, stageDepth;
     double minX, maxX, minY, maxY, minZ, maxZ;
-    double djX, djY;            //!< booth front edge (world); -1e9 = stage front centre
+    double djX, djY;            //!< middle of the booth's front edge (world); -1e9 = stage front centre
     double audienceSign;        //!< +1: audience at +y of the world, -1: at -y
     double eyeLow, eyeHigh;
 };
@@ -104,10 +107,11 @@ struct WheelSlot
 
 struct GoboSlot
 {
-    GoboSlot() : value(0), category(GoboOpen) { }
-    GoboSlot(int v, int c) : value(v), category(c) { }
+    GoboSlot() : value(0), category(GoboOpen), use(GoboSurface | GoboAir | GoboSoft | GoboEdgy) { }
+    GoboSlot(int v, int c, int u = GoboSurface | GoboAir | GoboSoft | GoboEdgy) : value(v), category(c), use(u) { }
     int value;
     int category;
+    int use;                    //!< mask of GoboUse
 };
 
 struct Vec3
@@ -127,7 +131,7 @@ struct Emitter
 {
     Emitter() : xn(0), yn(0.5), zn(0.5), azimuth(0), radiusDj(0), heightLayer(HeightMid),
                 side(0), order(0.5), checker(0), rank(0), count(1), u(0.5), field(-1),
-                cell(0), cells(1), line(0), lines(1), fx(0.5), fy(0.5) { }
+                cell(0), cells(1), line(0), lines(1), fx(0.5), fy(0.5), panel(false) { }
     Vec3 pos;           //!< concept coordinates (m)
     double xn;          //!< -1..1 across the rig
     double yn;          //!< 0 back .. 1 front
@@ -145,17 +149,19 @@ struct Emitter
     int cell, cells;    //!< place in its line of the row / matrix, left to right
     int line, lines;    //!< line of a matrix, bottom to top
     double fx, fy;      //!< the same as 0..1
+    bool panel;         //!< the field is a single small matrix with pictures of its own
 };
 
 /** LED bars that hang next to each other (or above each other) work as one. */
 struct PixelField
 {
-    PixelField() : cells(0), lines(1), centerX(0), flip(false) { }
+    PixelField() : cells(0), lines(1), centerX(0), flip(false), panel(false) { }
     QList<int> bars;    //!< fixture indices, left to right
     int cells;          //!< LEDs of the longest line
     int lines;
     double centerX;
     bool flip;          //!< mirrors a twin on the other side of the stage
+    bool panel;         //!< a single lamp with several lines, like the segments of a strobe
 };
 
 struct RigHead
@@ -208,6 +214,7 @@ struct RigFixture
     QList<quint32> prism, prismRotation;
     int prismOff, prismOn;
     QList<quint32> focus, zoom;
+    FocusCurve focusCurve;  //!< measured at the real stage
     QList<quint32> motor;
     QList<quint32> smoke;
     QList<quint32> whiteBarDimmer, whiteBarStrobe, whiteBarPulse;
@@ -286,6 +293,9 @@ public:
     int lampCount() const { return m_lampCount; }
     /** Rows and matrices of LED bars, the largest first. */
     const QList<PixelField> &pixelFields() const { return m_fields; }
+    /** True if there are small matrices / rows and big matrices. */
+    bool hasPanels() const;
+    bool hasRows() const;
     /** Footprint of the stage in metres (0 = unknown); it lies behind y = 0. */
     double stageWidth() const { return m_stageWidth; }
     double stageDepth() const { return m_stageDepth; }
@@ -295,7 +305,14 @@ public:
     Vec3 toConcept(const Vec3 &world) const;
 
     /** Named focus points (concept coordinates). */
-    Vec3 djPoint() const { return m_djPoint; }
+    Vec3 djPoint() const { return m_djPoint; }          //!< the face of the DJ
+    /** Middle of the front edge of the booth, on the floor it stands on. */
+    Vec3 boothPoint() const { return m_booth; }
+    /** Metres a beam travels from \a from towards \a dir until it meets the
+     *  stage, the floor, a wall or the ceiling. */
+    double throwDistance(const Vec3 &from, const Vec3 &dir) const;
+    /** Up to four places at different distances where a head can show a sharp gobo, the nearest first. */
+    QVector<Vec3> focusSpots(const RigFixture &rf) const;
     Vec3 danceFloorCenter() const { return m_floorCenter; }
     double roomDepth() const { return m_roomMax.y - m_roomMin.y; }
     Vec3 roomMin() const { return m_roomMin; }
@@ -331,8 +348,8 @@ private:
     QList<RigFixture> m_fixtures;
     int m_layoutLevel;
     RoleMask m_roles;
-    double m_djWorldX, m_djWorldY, m_sign;
-    Vec3 m_djPoint;
+    double m_originX, m_originY, m_sign;    //!< world place of the concept origin: front centre of the stage
+    Vec3 m_djPoint, m_booth;
     Vec3 m_floorCenter;
     Vec3 m_roomMin, m_roomMax;
     double m_eyeLow, m_eyeHigh;

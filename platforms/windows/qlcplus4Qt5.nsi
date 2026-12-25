@@ -15,7 +15,7 @@
 ;--------------------------------
 ;General
 Name "Q Light Controller ++"
-OutFile "QLC++_4_20_Windows.exe"
+OutFile "QLC++_4_21_Windows.exe"
 InstallDir C:\QLC+
 InstallDirRegKey HKCU "Software\qlcplus" "Install_Dir"
 RequestExecutionLevel user

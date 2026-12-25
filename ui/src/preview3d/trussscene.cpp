@@ -122,7 +122,7 @@ void TrussScene::placeOnFloor(int id, double floorZ)
         if (t == NULL)
             continue;
         for (const TrussSegment &s : t->segments())
-            minZ = qMin(minZ, qMin(s.a.z(), s.b.z()));
+            minZ = qMin<double>(minZ, qMin(s.a.z(), s.b.z()));
     }
 
     if (minZ > 1e17 || qAbs(minZ - floorZ) < 1e-6)
@@ -304,6 +304,16 @@ QSet<int> TrussScene::linkedPorts(int id) const
             s.insert(l.bPort);
     }
     return s;
+}
+
+void TrussScene::setState(const QList<Truss> &trusses, const QList<TrussLink> &links)
+{
+    m_trusses = trusses;
+    m_links = links;
+    m_nextId = 1;
+    for (const Truss &t : m_trusses)
+        m_nextId = qMax(m_nextId, t.id + 1);
+    emit changed();
 }
 
 void TrussScene::clear()

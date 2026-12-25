@@ -297,6 +297,9 @@ bool pixelShowFits(int show, int style)
                 || (show == ShowFire && style == StyleFestival);
     case ShowCrossing: case ShowScanner: return style != StyleCalm && style != StyleConcert;
     case ShowRipple: case ShowMeter: case ShowStems: return style != StyleCalm;
+    case PanelChecker: case PanelSeesaw: return style != StyleCalm && style != StyleConcert;
+    case PanelTurn: case PanelRain: return isClubStyle(style) || style == StylePop;
+    case PanelHeart: case PanelDrums: case PanelColumns: case PanelPinch: return style != StyleCalm;
     default: return true;
     }
 }

@@ -168,7 +168,11 @@ enum DjFxType
     FxReverb,
     FxScratch,
     FxGate,
-    FxOther
+    FxOther,
+    FxFlanger,      //!< also phaser
+    FxPitch,
+    FxNoise,
+    FxCrush
 };
 int djFxFromName(const QString &name);
 
@@ -400,6 +404,17 @@ enum Field
 QString fieldName(int f);
 
 enum GoboCategory { GoboOpen = 0, GoboBreakup, GoboGeometric, GoboRotating, GoboCount };
+
+/** What a gobo picture is good for (bit mask). */
+enum GoboUse
+{
+    GoboNoUse = 0,
+    GoboSurface = 1,        //!< a clear picture on the floor, a wall or the ceiling
+    GoboAir = 2,            //!< splits the beam into several ones in the haze
+    GoboSoft = 4,           //!< organic: calm and warm songs
+    GoboEdgy = 8,           //!< hard lines and shapes
+    GoboFlames = 16
+};
 
 enum PaletteSlot { SlotP1 = 0, SlotP2, SlotP3, SlotAcc, SlotFloor, SlotWarmWhite, SlotCount };
 

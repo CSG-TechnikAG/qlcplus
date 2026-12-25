@@ -23,6 +23,8 @@
 #include <QWidget>
 #include <QVector3D>
 #include <QPointF>
+#include <QPointer>
+#include <QImage>
 #include <QList>
 #include <QColor>
 #include <QString>
@@ -32,10 +34,13 @@
 #include "preview3draster.h"
 #include "preview3dsceneframe.h"
 #include "preview3drenderbackend.h"
+#include "collision/collisionworld.h"
 
 class QPainter;
 class TrussScene;
 class FixtureScene;
+class ScreenScene;
+class Preview3DCommands;
 
 /**
  * A small software 3D renderer used by the "3D Preview" tab.
@@ -80,6 +85,10 @@ public:
     void setTrussScene(TrussScene *scene);
     /** Mark the static beam occluders as changed (truss edits/load). */
     void invalidateOccluders();
+
+    /** Switch beam collision between the CPU BVH world (default) and the legacy capsule test. */
+    void setBvhBeamCollision(bool on);
+    bool bvhBeamCollision() const { return m_useBvhCollision; }
     /** Enable/disable truss picking, dragging and linking. */
     void setTrussInteractive(bool on);
     bool isTrussInteractive() const { return m_trussInteractive; }
@@ -87,6 +96,8 @@ public:
     void setSelectedTruss(int id);
     int selectedTruss() const { return m_selectedId; }
 
+    /** Route viewport edits through the command/undo controller. */
+    void setEditCommands(Preview3DCommands *commands);
     /** Fixtures to render. */
     void setFixtureScene(FixtureScene *scene);
 
@@ -96,11 +107,34 @@ public:
 
     /** Shadow/haze options used by GPU scene snapshots. */
     void setRenderSettings(const Preview3DRenderSettings &settings);
+    /** Ambient base light level (0..1), independent from fixture output. */
+    void setAmbientLevel(double level);
+    /** Imported environment descriptor/model and fallback notice (empty = usable). */
+    void setEnvironment(const preview3d::EnvironmentDesc &environment,
+                        const QSharedPointer<const preview3d::EnvironmentAsset> &asset,
+                        const QString &fallbackNotice);
+    preview3d::EnvironmentDesc environmentDescriptor() const { return m_environment; }
+    QString environmentNotice() const;
     /** Enable/disable fixture picking and dragging. */
     void setFixtureInteractive(bool on);
     bool isFixtureInteractive() const { return m_fixtureInteractive; }
     void setSelectedFixture(int id);
     int selectedFixture() const { return m_selectedFixture; }
+
+    /** The DJ booth: middle of its front edge in metres. The DJ behind it looks
+     *  to +y (\a audienceSign 1) or -y (-1). It can always be dragged. */
+    void setBooth(const QPointF &front, double audienceSign, const QString &label = QString());
+    void hideBooth();
+    bool hasBooth() const { return m_boothVisible; }
+    QPointF booth() const { return m_booth; }
+
+    /** Screens of the visuals, drawn with the picture they show now. */
+    void setScreenScene(ScreenScene *scene);
+    void setScreenPicture(const QImage &picture);
+    /** Enable/disable picking and dragging of screens. */
+    void setScreenInteractive(bool on);
+    void setSelectedScreen(int id);
+    int selectedScreen() const { return m_selectedScreen; }
 
     /** Project a world point to widget coordinates (false if behind the camera). */
     bool worldToScreen(const QVector3D &world, QPointF &screen) const;
@@ -115,6 +149,19 @@ public:
     void camera(double &yaw, double &pitch, double &dist, QVector3D &target) const;
     void setCamera(double yaw, double pitch, double dist, const QVector3D &target);
 
+    /** Where a beam stops: distance, world point and the surface normal. */
+    struct BeamHit
+    {
+        double t = 0.0;
+        QVector3D point;
+        QVector3D normal = QVector3D(0.0, 0.0, 1.0);
+    };
+    BeamHit beamHit(const QVector3D &origin, const QVector3D &dir) const;
+    /** Nearest occluder/surface distance for one beam ray (per-edge collision). */
+    double beamRay(const QVector3D &origin, const QVector3D &dir) const;
+    /** Distance a beam travels before hitting the stage deck, floor, wall or truss. */
+    double beamLength(const QVector3D &origin, const QVector3D &dir) const;
+
 signals:
     /** Emitted when the user changes the camera (rotate / pan / zoom). */
     void viewChanged();
@@ -122,6 +169,10 @@ signals:
     void trussSelected(int id);
     /** Emitted when the selected fixture changes (click in the viewport). */
     void fixtureSelected(int id);
+    /** Emitted when the user has put the DJ booth somewhere else. */
+    void boothMoved(double x, double y);
+    /** Emitted when the selected screen changes (click in the viewport). */
+    void screenSelected(int id);
 
 protected:
     void paintEvent(QPaintEvent *event) override;
@@ -133,7 +184,7 @@ protected:
     void wheelEvent(QWheelEvent *event) override;
 
 private:
-    enum DragMode { DragNone, DragOrbit, DragPan, DragMove, DragLink };
+    enum DragMode { DragNone, DragOrbit, DragPan, DragMove, DragLink, DragBooth, DragScreen };
 
     void updateCamera();
     QVector3D toCamera(const QVector3D &world) const;
@@ -167,9 +218,11 @@ private:
     /** Dashed wireframe of the room volume (12 edges), to show the height. */
     void rasterRoomBox(SoftwareRaster &r) const;
     void rasterStage(SoftwareRaster &r) const;
+    void rasterMolletons(SoftwareRaster &r) const;
     void rasterTrusses(SoftwareRaster &r) const;
     void rasterFixtures(SoftwareRaster &r) const;
     void rebuildOccluders() const;
+    QList<Preview3DMolletonSurfaceSnapshot> molletonSurfaceSnapshots() const;
     void rasterBox(SoftwareRaster &r, const QVector3D &center, const QQuaternion &rot,
                    const QVector3D &size, const QColor &fill, const QColor &edge) const;
     /** A capped cylinder whose axis is the rotated local +Y (beam direction). */
@@ -190,22 +243,6 @@ private:
                            const QString &gobo = QString(),
                            double goboRotation = 0.0,
                            double colorWheelPhase = 0.0) const;
-    /**
-     * Distance a beam travels from `origin` along `dir` before hitting the stage
-     * deck, the room floor, or leaving the room. Used to avoid beams being cut
-     * off at an arbitrary length.
-     */
-    double beamLength(const QVector3D &origin, const QVector3D &dir) const;
-    /** Where a beam stops: distance, world point and the surface normal. */
-    struct BeamHit
-    {
-        double t = 0.0;
-        QVector3D point;
-        QVector3D normal = QVector3D(0.0, 0.0, 1.0);
-    };
-    BeamHit beamHit(const QVector3D &origin, const QVector3D &dir) const;
-    /** Nearest occluder/surface distance for one beam ray (per-edge collision). */
-    double beamRay(const QVector3D &origin, const QVector3D &dir) const;
     /** A translucent rectangular beam (frustum) emitted along the rotated local +Y. */
     void rasterRectBeam(SoftwareRaster &r, const QVector3D &origin, const QQuaternion &rot,
                         double halfW, double halfH, double length, double spread,
@@ -214,8 +251,22 @@ private:
     void rasterBarnDoors(SoftwareRaster &r, const QVector3D &center, const QQuaternion &rot,
                          double radius, double length, double tilt) const;
     bool pickFixture(const QPoint &screen, int &id, double &dist) const;
+    /** Booth, equipment and DJ as simple bodies. */
+    QList<Preview3DPropSnapshot> boothProps() const;
+    /** Height of the ground the booth stands on: stage or floor of the room. */
+    double boothGround(const QPointF &front) const;
+    bool pickBooth(const QPoint &screen) const;
+    /** Frame and picture of every screen as simple bodies. */
+    QList<Preview3DPropSnapshot> screenProps() const;
+    QList<Preview3DScreenSnapshot> litScreens() const;
+    void rasterScreens(SoftwareRaster &r);
+    /** Id of the nearest screen under the mouse, -1 = none. */
+    int pickScreen(const QPoint &screen) const;
+    void rasterProps(SoftwareRaster &r) const;
+    void renderBoothLabel(QPainter &p);
     void renderTrussGizmos(QPainter &p);
     void renderOverlay(QPainter &p);
+    void renderEnvironmentNotice(QPainter &p, bool gpuFrame);
 
     // geometry (metres)
     double m_rx0, m_rx1, m_ry0, m_ry1;
@@ -248,11 +299,31 @@ private:
 
     // fixture interaction
     FixtureScene *m_fixtureScene;
+    Preview3DCommands *m_editCommands = NULL;
     Preview3DRenderBackend *m_renderBackend;
     Preview3DRenderSettings m_renderSettings;
+    double m_ambientLevel = 0.15;
+    preview3d::EnvironmentDesc m_environment;
+    QSharedPointer<const preview3d::EnvironmentAsset> m_environmentAsset;
+    QString m_environmentFallbackNotice;
     bool m_fixtureInteractive;
     int m_selectedFixture;
     bool m_dragFixture;
+
+    // DJ booth
+    bool m_boothVisible;
+    bool m_boothHover;
+    QPointF m_booth;
+    QPointF m_boothGrab;        //!< from the mouse to the booth while dragging
+    double m_boothSign;
+    QString m_boothLabel;
+
+    // screens of the visuals
+    QPointer<ScreenScene> m_screenScene;
+    QImage m_screenPicture;     //!< what the visuals show
+    QList<QImage> m_screenLevels;   //!< and smaller copies of it, for the software renderer
+    bool m_screenInteractive;
+    int m_selectedScreen;
 
     // palette
     QColor m_bgTop, m_bgBottom;
@@ -275,6 +346,8 @@ private:
     };
     mutable QList<Occluder> m_occluders;
     mutable bool m_occludersDirty;
+    bool m_useBvhCollision;
+    mutable preview3d::CollisionWorld m_beamCollision;
 
     QElapsedTimer m_fpsTimer;
     QElapsedTimer m_frameTimer;

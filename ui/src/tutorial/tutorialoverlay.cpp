@@ -378,12 +378,21 @@ void TutorialPanel::applyTheme()
     updateTexts();
 }
 
+static QPoint globalMouse(const QMouseEvent *event)
+{
+#if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
+    return event->globalPosition().toPoint();
+#else
+    return event->globalPos();
+#endif
+}
+
 void TutorialPanel::mousePressEvent(QMouseEvent *event)
 {
     if (m_data.movable == true && event->button() == Qt::LeftButton)
     {
         m_dragging = true;
-        m_dragOffsetGlobal = event->globalPosition().toPoint() - frameGeometry().topLeft();
+        m_dragOffsetGlobal = globalMouse(event) - frameGeometry().topLeft();
         setProperty("userMoved", true);
         setCursor(Qt::ClosedHandCursor);
         event->accept();
@@ -396,7 +405,7 @@ void TutorialPanel::mouseMoveEvent(QMouseEvent *event)
 {
     if (m_dragging == true)
     {
-        const QPoint target = event->globalPosition().toPoint() - m_dragOffsetGlobal;
+        const QPoint target = globalMouse(event) - m_dragOffsetGlobal;
         QWidget *host = parentWidget();
         if (host != NULL)
         {

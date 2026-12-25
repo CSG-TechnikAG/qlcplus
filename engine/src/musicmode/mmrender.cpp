@@ -141,24 +141,37 @@ int lampOnValue(const QLCChannel *ch)
     return 255;
 }
 
-int goboRotationValue(const QLCChannel *ch, bool rotating)
+/** \a speed 0 = stop .. 1 = as fast as it gets; negative: the other way round. */
+int goboRotationValue(const QLCChannel *ch, double speed)
 {
     if (ch == NULL)
         return 0;
-    if (rotating)
+    if (qAbs(speed) > 0.001)
     {
+        const double v = clamp01(qAbs(speed));
+        for (QLCCapability *cap : ch->capabilities())
+        {
+            if (speed > 0.0)
+                break;
+            const QString n = cap->name().toLower();
+            const bool counter = n.contains("counter");
+            if (cap->preset() == QLCCapability::RotationCounterClockwiseSlowToFast || (counter && n.contains("slow to fast")))
+                return int(lerp(cap->min(), cap->max(), v));
+            if (cap->preset() == QLCCapability::RotationCounterClockwiseFastToSlow || (counter && n.contains("fast to slow")))
+                return int(lerp(cap->max(), cap->min(), v));
+        }
         for (QLCCapability *cap : ch->capabilities())
         {
             const QString n = cap->name().toLower();
             if (cap->preset() == QLCCapability::RotationClockwiseSlowToFast
                     || (n.contains("clockwise") && n.contains("counter") == false && n.contains("slow to fast")))
-                return int(lerp(cap->min(), cap->max(), 0.15));
+                return int(lerp(cap->min(), cap->max(), v));
             if (cap->preset() == QLCCapability::RotationClockwiseFastToSlow
                     || (n.contains("clockwise") && n.contains("counter") == false && n.contains("fast to slow")))
-                return int(lerp(cap->min(), cap->max(), 0.85));
+                return int(lerp(cap->max(), cap->min(), v));
             if ((n.contains("rotat") || n.contains("spin")) && n.contains("stop") == false
                     && cap->preset() != QLCCapability::RotationStop)
-                return int(lerp(cap->min(), cap->max(), 0.15));
+                return int(lerp(cap->min(), cap->max(), v));
         }
     }
     for (QLCCapability *cap : ch->capabilities())
@@ -280,6 +293,7 @@ static const double kFollowGain = 8.0;
  *****************************************************************************/
 
 Renderer::Renderer()
+    : m_ledger(new FlashLedger())
 {
     reset();
 }
@@ -306,19 +320,15 @@ void Renderer::reset()
     m_lastCycleRate = 0;
     m_travel.clear();
     m_testSinceMs = -1;
-    m_globalFlashes.clear();
+    m_hop = HopNone;
+    m_hopLight = 1.0;
+    m_hopDirect = false;
+    m_moveKey.clear();
+    m_otherLight = 0.0;
+    m_ledger->clearLights();
     m_suppressed = 0;
     m_state.clear();
     m_outputs.clear();
-}
-
-int Renderer::flashesLastSecond(qint64 nowMs) const
-{
-    int n = 0;
-    for (qint64 t : m_globalFlashes)
-        if (nowMs - t <= 1000)
-            n++;
-    return n;
 }
 
 /** Looks without music: the picture stands still and nothing follows a beat. */
@@ -632,12 +642,15 @@ void Renderer::applyPixelShow(const ShowPlan &p, const RoleCard &c, const Emitte
             o.color = LightColor::mix(o.color, LightColor::white(6500), light.white * p.pixelWhite);
         return o;
     };
-    EmitterOut now = picture(p.pixelShow);
-    if (p.pixelBlend < 0.999 && p.pixelFrom.type != ShowNone)
+    const bool panel = e.panel && p.panelShow.type != ShowNone;
+    const PixelCard &from = panel ? p.panelFrom : p.pixelFrom;
+    const double blend = panel ? p.panelBlend : p.pixelBlend;
+    EmitterOut now = picture(panel ? p.panelShow : p.pixelShow);
+    if (blend < 0.999 && from.type != ShowNone)
     {
-        const EmitterOut before = picture(p.pixelFrom);
-        now.intensity = lerp(before.intensity, now.intensity, p.pixelBlend);
-        now.color = LightColor::mix(before.color, now.color, p.pixelBlend);
+        const EmitterOut before = picture(from);
+        now.intensity = lerp(before.intensity, now.intensity, blend);
+        now.color = LightColor::mix(before.color, now.color, blend);
     }
     out.picture = now.intensity;
     out.color = now.color;
@@ -656,6 +669,109 @@ double Renderer::hookLevel(const ShowPlan &p, const MusicalState &s, int lamp, i
         return 0.0;
     const double ring = p.hook.vocals ? qMax(0.9, 1.3 * s.hookLength) : qMax(0.45, 1.1 * s.hookLength);
     return (0.6 + 0.4 * s.hookStrength) * std::exp(-s.hookSince / ring);
+}
+
+/** Which picture, how fast it turns, and the focus that belongs to the way the
+ *  beam has to go right now. */
+void Renderer::renderGobos(const ShowPlan &plan, const MusicalState &s, const RigFixture &rf, const Rig &rig, double light,
+                           double dt, FixtureState &st, DmxFrame &frame)
+{
+    Fixture *fx = rf.fixture;
+    const bool test = plan.focusTest.on && plan.focusTest.fixture == rf.id;
+    const MoveCard &mv = plan.move;
+    const bool open = plan.houseLights || (test == false && (mv.gobo == GoboOpen || plan.focusTest.on));
+    const bool rotating = open == false && (test ? plan.focusTest.wheel == 2 : mv.gobo == GoboRotating || mv.goboRotate);
+    int wheel = 1;
+    if (rf.gobo1.isEmpty() == false || rf.gobo2.isEmpty() == false)
+    {
+        int g1 = rf.gobo1Open, g2 = rf.gobo2Open;
+        if (open == false)
+        {
+            const bool second = rotating && rf.gobo2Slots.isEmpty() == false;
+            const QList<GoboSlot> &pool = second ? rf.gobo2Slots : rf.gobo1Slots;
+            // pictures that suit the place and the song, then the place, then any
+            QList<int> matches;
+            for (int pass = 0; pass < 3 && matches.isEmpty(); pass++)
+            {
+                for (const GoboSlot &gs : pool)
+                {
+                    const bool place = test || mv.goboUse == GoboNoUse
+                            ? (test || gs.category == mv.gobo || mv.gobo == GoboRotating) : (gs.use & mv.goboUse) != 0;
+                    const bool mood = mv.goboMood == 0 || ((gs.use & mv.goboMood) != 0
+                            && ((gs.use & GoboFlames) == 0 || (mv.goboMood & GoboFlames) != 0));
+                    if (pass == 2 || (place && (pass == 1 || mood)))
+                        matches << gs.value;
+                }
+            }
+            if (matches.isEmpty() == false)
+            {
+                quint32 pick = mv.goboUse == GoboNoUse ? hashMix(rf.id, quint32(qMax(0, s.phraseIndex) / 2)) : mv.goboPick;
+                if (mv.goboUse != GoboNoUse && mv.goboPairs)
+                    pick += quint32(qMin(rf.moverIndex, rig.moverCount() - 1 - rf.moverIndex) & 1);
+                const int value = matches.at(test ? 0 : int(pick % quint32(matches.size())));
+                if (second)
+                    g2 = value;
+                else
+                    g1 = value;
+                wheel = second ? 2 : 1;
+            }
+        }
+        // the wheel only turns on a downbeat, and nobody sees the pictures in between
+        const bool now = light < 0.05 || s.isDownbeat || test;
+        const bool turns = (st.gobo1 >= 0 && g1 != st.gobo1) || (st.gobo2 >= 0 && g2 != st.gobo2);
+        if (st.gobo1 < 0 || st.gobo2 < 0 || (turns && now))
+        {
+            if (turns && light >= 0.05 && test == false)
+                st.dipUntilMs = s.nowMs + 120;
+            st.gobo1 = g1;
+            st.gobo2 = g2;
+        }
+        if (rf.gobo2.isEmpty() == false && st.gobo2 != rf.gobo2Open)
+            wheel = 2;
+        for (quint32 ch : rf.gobo1)
+            put(frame, rf, ch, st.gobo1);
+        for (quint32 ch : rf.gobo2)
+            put(frame, rf, ch, st.gobo2);
+    }
+    // both sides turn towards each other
+    double speed = 0.0;
+    if (rotating && test == false)
+        speed = (mv.goboUse == GoboNoUse ? 0.15 : qMax(0.03, mv.goboSpeed)) * (rf.emitter.side > 0 ? -1.0 : 1.0);
+    for (quint32 ch : rf.goboRotation)
+        put(frame, rf, ch, goboRotationValue(fx->channel(ch), speed));
+    const bool prism = mv.prism && plan.houseLights == false && plan.focusTest.on == false && rf.prismOn >= 0;
+    for (quint32 ch : rf.prism)
+        put(frame, rf, ch, prism ? rf.prismOn : rf.prismOff);
+    for (quint32 ch : rf.prismRotation)
+        put(frame, rf, ch, goboRotationValue(fx->channel(ch), 0.0));
+
+    if (rf.focus.isEmpty())
+        return;
+    double want = 127.0;
+    if (test)
+        want = plan.focusTest.value;
+    else if (rf.focusCurve.isEmpty() == false && st.pan >= 0.0)
+    {
+        const Vec3 dir = beamDirection(rf, st.pan, st.tilt, rig);
+        double distance = rig.throwDistance(rf.emitter.pos, dir);
+        // in the haze the picture has to be sharp above the crowd, not on the wall behind it
+        const double crowd = rig.danceFloorCenter().y - rf.emitter.pos.y;
+        if (mv.goboUse == GoboAir && dir.y > 0.05 && crowd > 0.5)
+            distance = qMin(distance, crowd / dir.y);
+        want = focusValue(rf.focusCurve, wheel, distance);
+    }
+    // the lens is a motor too: it glides along with the head, and jumps in the dark
+    if (st.focus < 0.0 || light < 0.02 || test)
+        st.focus = want;
+    else
+        st.focus += (want - st.focus) * (1.0 - std::exp(-dt / 0.12));
+    for (quint32 ch : rf.focus)
+    {
+        const QLCChannel *channel = fx->channel(ch);
+        const bool iris = channel != NULL && channel->name().contains(QLatin1String("iris"), Qt::CaseInsensitive);
+        const bool fine = channel != NULL && channel->controlByte() == QLCChannel::LSB;
+        put(frame, rf, ch, iris ? 127 : (fine ? 0 : int(std::lround(st.focus))));
+    }
 }
 
 /** Real bulbs glow and breathe. Their level never jumps: a filament is slow, and
@@ -717,6 +833,14 @@ Renderer::EmitterOut Renderer::baseEmitter(const ShowPlan &p, const RoleCard &c,
                                            const Emitter &e, int head, int heads, const MusicalState &s,
                                            const Rig &rig) const
 {
+    if (e.panel && (c.alternation != AltUnison || c.field != FieldNone))
+    {
+        // both strobes follow the beat together, the picture is mirrored already
+        RoleCard same = c;
+        same.alternation = AltUnison;
+        same.field = FieldNone;
+        return baseEmitter(p, same, rf, e, head, heads, s, rig);
+    }
     EmitterOut out;
     const double u = effectU(e, p.reverse);
     out.color = slotColor(p, c, e, u, head, s);
@@ -942,7 +1066,9 @@ Vec3 Renderer::moveTarget(const ShowPlan &p, const MoveCard &m, const RigFixture
     {
         if (p.focusTarget == PosFloor)
             return Vec3(0.0, rig.danceFloorCenter().y * 0.7, 0.0);
-        return rig.djPoint();
+        // next to the performer: he stands in the light, but nothing shines into his eyes
+        const Vec3 dj = rig.djPoint();
+        return Vec3(dj.x + (rf.emitter.pos.x < dj.x ? -0.75 : 0.75), dj.y + 0.1, rig.boothPoint().z);
     }
     // the head answers late: ask for the position it has to reach (8.5)
     const double beat = s.beat + (rf.latencyMs / 1000.0 + 1.0 / kFollowGain) / qMax(0.05, s.beatSec);
@@ -960,6 +1086,17 @@ Vec3 Renderer::shapeTarget(const ShowPlan &p, const MoveCard &m, const RigFixtur
         if (m.reverse && isStepPath(m.path) == false)
             cycles = -cycles;
         const PathPoint pt = pathPoint(m.path, isStepPath(m.path) ? steps : cycles, rf.moverIndex, rig.moverCount());
+        if (m.zone == ZoneDj || m.zone == ZoneCrown)
+        {
+            const Vec3 dj = rig.djPoint();
+            const double floor = rig.boothPoint().z;
+            if (m.zone == ZoneCrown)    // the beams meet above him and go on to the ceiling
+                return Vec3(dj.x - 1.3 * pt.a, dj.y, dj.z + 1.1 + 0.25 * pt.b);
+            // every head has its own part of the ring, so no beam has to cross the DJ
+            const double angle = 2.1 * pt.a, radius = lerp(0.95, 2.6, clamp01(m.size)) * (1.0 + 0.12 * pt.b);
+            const double front = qMax(0.25, rig.boothPoint().y + 0.25);
+            return Vec3(dj.x + radius * std::sin(angle), qMin(front, dj.y + radius * std::cos(angle)), floor);
+        }
         const double a = pt.a * m.size, b = pt.b * m.size;
         Vec3 t;
         const double halfW = qMax(1.5, (rig.roomMax().x - rig.roomMin().x) / 2.0);
@@ -1093,6 +1230,36 @@ Vec3 Renderer::clearOfCrowd(const RigFixture &rf, const Vec3 &target, const Rig 
         eyes = eyes || (z > rig.eyeLow() - 0.3 && z < rig.eyeHigh() + 0.2);
     }
     return eyes ? Vec3(target.x, target.y, 0.0) : target;
+}
+
+Vec3 Renderer::beamDirection(const RigFixture &rf, double pan, double tilt, const Rig &rig)
+{
+    if (rf.calibrated)
+    {
+        const double p = rf.panK * pan + rf.panT, t = rf.tiltK * tilt + rf.tiltT;
+        const Vec3 world(std::sin(t) * std::cos(p), std::sin(t) * std::sin(p), -std::cos(t));
+        return rig.toConcept(world) - rig.toConcept(Vec3());
+    }
+    // the way back from solve()
+    const double range = qMax(0.01, rf.config.movementRange / 100.0);
+    double pn = pan / 255.0 - 0.5, tn = tilt / 255.0 - 0.5;
+    if (rf.config.invertPan) pn = -pn;
+    if (rf.config.invertTilt) tn = -tn;
+    const double p = qDegreesToRadians(pn / range * qMax(90, rf.panMax) + rf.yaw);
+    const double t = qDegreesToRadians(tn / range * qMax(90, rf.tiltMax));
+    const double z = std::cos(t);
+    return Vec3(std::sin(t) * std::sin(p), std::sin(t) * std::cos(p), rf.mounting == MountHanging ? -z : z);
+}
+
+double Renderer::clearOfFace(const RigFixture &rf, const Vec3 &direction, const Rig &rig)
+{
+    const Vec3 way = rig.djPoint() - rf.emitter.pos;
+    const double along = way.x * direction.x + way.y * direction.y + way.z * direction.z;
+    if (along <= 0.0)
+        return 1.0;
+    const double miss = (way - direction * along).length();
+    const double beam = along * std::tan(qDegreesToRadians(0.5 * qBound(2.0, rf.beamDeg, 40.0)));
+    return smooth01((miss - beam - 0.12) / 0.15);
 }
 
 Vec3 Renderer::beamSafety(const ShowPlan &p, const RigFixture &rf, const Vec3 &target, const Rig &rig,
@@ -1233,8 +1400,10 @@ void Renderer::aim(const RigFixture &rf, const Vec3 &target, const Rig &rig, dou
 {
     // a moving target keeps its way of turning; a new one takes the shortest way
     const bool moving = st.aimPan >= 0.0 && (target - st.aimed).length() < 0.6;
+    const double pan = st.aimPan, tilt = st.aimTilt;
     solve(rf, target, rig, moving ? st.aimPan : st.pan, moving ? st.aimTilt : st.tilt, st.aimPan, st.aimTilt);
     st.aimed = target;
+    st.aimSpeed = moving && dt > 0.001 ? std::hypot((st.aimPan - pan) * rf.panDegrees(), (st.aimTilt - tilt) * rf.tiltDegrees()) / dt : 0.0;
     follow(rf, st.aimPan, st.aimTilt, speed, dt, st);
 }
 
@@ -1339,6 +1508,111 @@ void Renderer::testHeads(const ShowPlan &plan, const MusicalState &s, const RigF
     light = after >= 0.0 && after < 0.45 && std::fmod(after, 0.3) < 0.15 ? 0.0 : 1.0;
 }
 
+double Renderer::aimError(const RigFixture &rf, const FixtureState &st)
+{
+    if (st.pan < 0.0 || st.aimPan < 0.0)
+        return 0.0;
+    return qMax(qAbs(st.aimPan - st.pan) * rf.panDegrees(), qAbs(st.aimTilt - st.tilt) * rf.tiltDegrees());
+}
+
+void Renderer::updateHop(const ShowPlan &plan, const MusicalState &s, const Rig &rig, double dt)
+{
+    const MoveCard &m = plan.move;
+    if (plan.houseLights || plan.headTest || plan.focusTest.on || halted(plan.look) || m.freeze)
+    {
+        m_hop = HopNone;
+        m_hopLight = 1.0;
+        return;
+    }
+    QByteArray key;
+    for (int v : { m.path, m.zone, m.shape, m.preset, m.formation, int(m.mirror), int(m.reverse) })
+        key += QByteArray::number(v) + ',';
+    for (int step : m.steps)
+        key += QByteArray::number(step) + ',';
+
+    const bool quick = plan.energyBand >= 4 || isPeakSection(s.section);
+    if (key != m_moveKey || plan.lookChanged)
+    {
+        const bool first = m_moveKey.isEmpty();
+        m_moveKey = key;
+        // how far away is the new picture?
+        double far = 0.0;
+        for (const RigFixture &rf : rig.fixtures())
+        {
+            const FixtureState st = m_state.value(rf.id);
+            if (rf.isMover == false || rf.steered() == false || st.pan < 0.0 || st.focusOn)
+                continue;
+            double pan, tilt;
+            solve(rf, moveTarget(plan, m, rf, s, rig, false), rig, st.pan, st.tilt, pan, tilt);
+            far = qMax(far, qMax(qAbs(pan - st.pan) * rf.panDegrees(), qAbs(tilt - st.tilt) * rf.tiltDegrees()));
+        }
+        // the beams that burst out on the first beat of a drop are meant to be seen
+        const bool burst = isPeakSection(s.section) && s.beat - s.sectionStartBeat < 1.0;
+        // heads that are the only light have to stay on
+        if (first == false && burst == false && far > 25.0 && m_otherLight > 0.12)
+        {
+            if (m_hop == HopNone || m_hop == HopIn)
+                m_hopStartMs = s.nowMs;
+            m_hop = m_hop == HopNone || m_hop == HopIn ? HopFade : (m_hop == HopWait ? HopTravel : m_hop);
+            m_hopMs = s.nowMs;
+            m_hopDirect = true;
+        }
+    }
+
+    // nobody else gives light any more: come back at once
+    if (m_hop != HopNone && m_otherLight < 0.12)
+        m_hop = HopIn;
+
+    switch (m_hop)
+    {
+    case HopFade:
+        m_hopLight = qMax(0.0, m_hopLight - dt / (quick ? 0.12 : 0.35));
+        if (m_hopLight <= 0.0)
+        {
+            m_hop = HopTravel;
+            m_hopMs = s.nowMs;
+        }
+        break;
+    case HopTravel:
+    {
+        double error = 0.0;
+        for (const RigFixture &rf : rig.fixtures())
+        {
+            if (rf.isMover == false || rf.steered() == false || m_state.contains(rf.id) == false)
+                continue;
+            // the dark half of a jump does not count
+            if (m.path == PathJump && pathPoint(m.path, s.beat / qMax(0.25, m.stepBeats), rf.moverIndex, rig.moverCount()).gate < 0.5)
+                continue;
+            // a head that follows a moving picture is always a little behind it
+            const FixtureState &st = m_state[rf.id];
+            error = qMax(error, aimError(rf, st) - qMin(st.aimSpeed, plan.headSpeed) / kFollowGain);
+        }
+        const qint64 since = s.nowMs - m_hopMs;
+        if ((since < 100 || error > 4.0) && s.nowMs - m_hopStartMs < 2000)
+            break;
+        // back on the beat, if the next one is near
+        m_hopBeat = plan.beatCoupled && s.hasClock ? std::ceil(s.beat - 0.1) : s.beat;
+        if ((m_hopBeat - s.beat) * s.beatSec > 0.65)
+            m_hopBeat = s.beat;
+        m_hop = HopWait;
+        m_hopMs = s.nowMs;
+        break;
+    }
+    case HopWait:
+        if (s.beat >= m_hopBeat - 0.016 / qMax(0.1, s.beatSec) || s.nowMs - m_hopMs > 700)
+            m_hop = HopIn;
+        break;
+    default:
+        break;
+    }
+    if (m_hop == HopIn || m_hop == HopNone)
+    {
+        m_hopLight = qMin(1.0, m_hopLight + dt / (quick ? 0.08 : 0.5));
+        if (m_hopLight >= 1.0)
+            m_hop = HopNone;
+    }
+}
+
 /*****************************************************************************
  * Frame
  *****************************************************************************/
@@ -1359,6 +1633,7 @@ DmxFrame Renderer::render(const ShowPlan &directed, const MusicalState &s, const
                 - moveCycles(plan.move, s, s.beat);
     m_lastCycleRate = moveCycles(plan.move, s, 1.0);
     m_outputs.clear();
+    m_focusTestDistance = -1.0;
     const double dt = m_lastMs > 0 ? qBound(0.0, (s.nowMs - m_lastMs) / 1000.0, 0.5) : 0.033;
     m_lastMs = s.nowMs;
 
@@ -1449,6 +1724,7 @@ DmxFrame Renderer::render(const ShowPlan &directed, const MusicalState &s, const
                 m_fromTargets.insert(it.key(), it.value().target);
         }
         m_blendStartMs = s.nowMs;
+        m_hopDirect = false;
         // real time: the fade has to go on when the beat stops
         m_blendSec = qMax(plan.blendBeats, plan.paletteChanged && m_fromFrozen == false ? 8.0 : 0.0) * s.beatSec;
         if (hold)
@@ -1458,6 +1734,7 @@ DmxFrame Renderer::render(const ShowPlan &directed, const MusicalState &s, const
     if (m_blendSec > 0.0)
         blend = smooth01((s.nowMs - m_blendStartMs) / 1000.0 / m_blendSec);
     const bool blending = blend < 0.999;
+    updateHop(plan, s, rig, dt);
 
     // accents
     for (const Accent &a : plan.accents)
@@ -1675,8 +1952,6 @@ DmxFrame Renderer::render(const ShowPlan &directed, const MusicalState &s, const
 
     // --- safety limiter: flash caps (19.1) ---
     const double cap = qMin(plan.flashCapHz, 10.0);
-    while (m_globalFlashes.isEmpty() == false && s.nowMs - m_globalFlashes.first() > 1000)
-        m_globalFlashes.removeFirst();
     double risingWeight = 0;
     QList<int> rising;
     for (int i = 0; i < pend.size(); i++)
@@ -1694,10 +1969,8 @@ DmxFrame Renderer::render(const ShowPlan &directed, const MusicalState &s, const
     bool groupRed = false;
     for (int i : rising)
         groupRed = groupRed || pend[i].red;
-    const double groupCap = groupRed ? qMin(cap, 3.0) : cap;
-    const bool groupAllowed = groupFlash == false || flashesLastSecond(s.nowMs) < int(std::floor(groupCap + 1e-6));
-    if (groupFlash && groupAllowed)
-        m_globalFlashes << s.nowMs;
+    // one list for the lights and the screens
+    const bool groupAllowed = groupFlash == false || m_ledger->addLights(s.nowMs, groupRed, cap);
 
     for (int i = 0; i < pend.size(); i++)
     {
@@ -1788,6 +2061,15 @@ DmxFrame Renderer::render(const ShowPlan &directed, const MusicalState &s, const
             whiteBarLevel[rf.id] = 0.0;
         }
 
+        if (plan.focusTest.on && rf.isMover == false)
+        {
+            // only the head somebody looks at gives light
+            floor = 0.0;
+            for (int h = 0; h < outs.size(); h++)
+                outs[h].intensity = 0.0;
+            whiteBarLevel[rf.id] = 0.0;
+        }
+
         // movement
         double beamScale = 1.0;
         if (rf.isMover && rf.steered())
@@ -1796,12 +2078,12 @@ DmxFrame Renderer::render(const ShowPlan &directed, const MusicalState &s, const
             const double focus = focusUse.value(rf.id, 0.0);
             if (plan.houseLights)
                 target = presetPoint(PosHome, rf, rig, FormNone);
-            else if (plan.move.freeze && st.hasTarget)
-                target = st.target;
+            else if ((plan.move.freeze || m_hop == HopFade) && st.hasTarget)
+                target = st.target;     // first dark, then away
             else
                 target = moveTarget(plan, plan.move, rf, s, rig, false);
             const bool held = m_from.move.freeze || m_fromFrozen;
-            if (blending && plan.houseLights == false
+            if (blending && m_hopDirect == false && plan.houseLights == false
                     && plan.move.freeze == false && (held == false || m_fromTargets.contains(rf.id)))
             {
                 const Vec3 from = held ? m_fromTargets.value(rf.id)
@@ -1815,11 +2097,38 @@ DmxFrame Renderer::render(const ShowPlan &directed, const MusicalState &s, const
             if (focus > 0.0 && plan.houseLights == false)
             {
                 const Vec3 performer = clearOfCrowd(rf, moveTarget(plan, plan.move, rf, s, rig, true), rig);
+                if (focus > 0.02 && focus < 0.98 && m_otherLight > 0.12)
+                {
+                    const Vec3 one = performer - rf.emitter.pos, other = target - rf.emitter.pos;
+                    const double cosine = (one.x * other.x + one.y * other.y + one.z * other.z)
+                            / qMax(0.01, one.length() * other.length());
+                    st.away = st.away || cosine < 0.966;    // 15 degrees
+                }
                 target = target + (performer - target) * focus;
                 beamScale = focus < 1.0 ? lerp(beamScale, 1.0, focus) : 1.0;
             }
             const double speed = qMin(rf.moveSpeedDegPerSec, plan.headSpeed);
-            if (plan.headTest && plan.houseLights == false)
+            if (plan.focusTest.on)
+            {
+                const bool own = plan.focusTest.fixture == rf.id;
+                const QVector<Vec3> spots = own ? rig.focusSpots(rf) : QVector<Vec3>();
+                if (spots.isEmpty() == false)
+                {
+                    aim(rf, spots.at(qMin(plan.focusTest.spot, int(spots.size()) - 1)), rig, speed, dt, st);
+                    // on its way the head points anywhere: that distance would spoil the curve
+                    if (qAbs(st.aimPan - st.pan) * rf.panDegrees() + qAbs(st.aimTilt - st.tilt) * rf.tiltDegrees() < 1.0)
+                        m_focusTestDistance = rig.throwDistance(rf.emitter.pos, beamDirection(rf, st.pan, st.tilt, rig));
+                }
+                st.hasTarget = false;
+                beamScale = 1.0;
+                for (int h = 0; h < outs.size(); h++)
+                {
+                    outs[h].intensity = own && plan.blackout == false ? 1.0 : 0.0;
+                    outs[h].color = LightColor::white(6500);
+                }
+                fixtureColor[rf.id] = LightColor::white(6500);
+            }
+            else if (plan.headTest && plan.houseLights == false)
             {
                 double light = 1.0;
                 testHeads(plan, s, rf, rig, dt, st, light);
@@ -1839,8 +2148,19 @@ DmxFrame Renderer::render(const ShowPlan &directed, const MusicalState &s, const
                     || (blending && m_from.move.path != PathNone && m_from.move.zone == ZoneCrowd);
             if (crowd && st.target.y > 0.3 && st.target.z < rig.eyeHigh() && plan.houseLights == false && plan.headTest == false)
                 beamScale *= 0.7 * smooth01((std::hypot(st.panVel, st.tiltVel) - 5.0) / 14.0);
+            // the way to the performer and back is dark, too
+            if (st.away && (focus <= 0.02 || focus >= 0.98) && aimError(rf, st) < 5.0)
+                st.away = false;
+            if (plan.houseLights || plan.headTest || plan.focusTest.on || halted(plan.look))
+                st.away = false;
+            st.awayLight = qBound(0.0, st.awayLight + (st.away ? -dt : dt) / 0.25, 1.0);
+            beamScale *= m_hopLight * st.awayLight;
+            floor *= m_hopLight * st.awayLight;
             if (plan.houseLights)
                 beamScale = 0.0;
+            // while the heads are with the DJ (or on their way) none of them blinds him
+            if (plan.djMoment != DjNone || focus > 0.0)
+                beamScale *= clearOfFace(rf, beamDirection(rf, st.pan, st.tilt, rig), rig);
         }
 
         // dip for colour wheel changes (24.3)
@@ -1879,8 +2199,6 @@ DmxFrame Renderer::render(const ShowPlan &directed, const MusicalState &s, const
             put(frame, rf, ch, shutterOpenValue(fx->channel(ch)));
         for (quint32 ch : rf.whiteBarDimmer)
             put(frame, rf, ch, dimmerValue(fx->channel(ch), white));
-        for (quint32 ch : rf.focus)
-            put(frame, rf, ch, 127);
         for (quint32 ch : rf.zoom)
             put(frame, rf, ch, presetZoomValue(fx->channel(ch), plan.move.zoom));
 
@@ -2001,42 +2319,7 @@ DmxFrame Renderer::render(const ShowPlan &directed, const MusicalState &s, const
                 put(frame, rf, ch, rf.wheelOffValue);
         }
 
-        // gobos, prism
-        if (rf.gobo1.isEmpty() == false || rf.gobo2.isEmpty() == false)
-        {
-            int g1 = rf.gobo1Open, g2 = rf.gobo2Open;
-            const int cat = plan.houseLights ? int(GoboOpen) : plan.move.gobo;
-            const bool rotating = cat == GoboRotating || plan.move.goboRotate;
-            if (cat != GoboOpen)
-            {
-                const QList<GoboSlot> &pool = (rotating && rf.gobo2Slots.isEmpty() == false) ? rf.gobo2Slots : rf.gobo1Slots;
-                QList<int> matches;
-                for (const GoboSlot &gs : pool)
-                    if (gs.category == cat || cat == GoboRotating)
-                        matches << gs.value;
-                if (matches.isEmpty())
-                    for (const GoboSlot &gs : pool)
-                        matches << gs.value;
-                if (matches.isEmpty() == false)
-                {
-                    const int pick = matches.at(int(hashMix(rf.id, quint32(qMax(0, s.phraseIndex) / 2)) % quint32(matches.size())));
-                    if (&pool == &rf.gobo2Slots) g2 = pick;
-                    else g1 = pick;
-                }
-            }
-            if (st.gobo1 < 0 || maxI < 0.05 || s.isDownbeat) st.gobo1 = g1;
-            if (st.gobo2 < 0 || maxI < 0.05 || s.isDownbeat) st.gobo2 = g2;
-            for (quint32 ch : rf.gobo1)
-                put(frame, rf, ch, st.gobo1);
-            for (quint32 ch : rf.gobo2)
-                put(frame, rf, ch, st.gobo2);
-            for (quint32 ch : rf.goboRotation)
-                put(frame, rf, ch, goboRotationValue(fx->channel(ch), rotating && cat != GoboOpen));
-        }
-        for (quint32 ch : rf.prism)
-            put(frame, rf, ch, plan.move.prism && plan.houseLights == false && rf.prismOn >= 0 ? rf.prismOn : rf.prismOff);
-        for (quint32 ch : rf.prismRotation)
-            put(frame, rf, ch, goboRotationValue(fx->channel(ch), false));
+        renderGobos(plan, s, rf, rig, maxI, dt, st, frame);
         for (quint32 ch : rf.motor)
         {
             // Derby motor: rotation speed follows energy; fixed index when calm
@@ -2078,6 +2361,12 @@ DmxFrame Renderer::render(const ShowPlan &directed, const MusicalState &s, const
         fo.intensity = level;
         m_outputs << fo;
     }
+
+    double other = 0.0;
+    for (const FixtureOutput &fo : m_outputs)
+        if (fo.pan < 0.0)
+            other = qMax(other, fo.intensity);
+    m_otherLight = qMax(other, m_otherLight * std::exp(-dt / 1.5));
 
     m_last = plan;
     m_hasLast = true;

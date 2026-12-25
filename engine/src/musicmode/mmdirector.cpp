@@ -103,7 +103,7 @@ static bool partyGenre(int g)
     return g == GenreParty || g == GenrePop || g == GenreLatinAfro;
 }
 
-static int effectiveGenre(const DirectorSettings &st, const MusicalState &s, int moment,
+int effectiveGenre(const DirectorSettings &st, const MusicalState &s, int moment,
                           double *confidence)
 {
     if (moment == MomentSlowSong || moment == MomentFirstDance)
@@ -161,6 +161,7 @@ void ShowDirector::reset()
     m_schemes.clear();
     m_schemeSection = SecUnknown;
     m_show = m_showBefore = PixelCard();
+    m_panel = PanelState();
     m_showKey = 0;
     m_showSinceBeat = -1e9;
     m_showFade = 0.0;
@@ -231,6 +232,9 @@ void ShowDirector::reset()
     m_safeMode = false;
     m_colorLock = false;
     m_djSpot = false;
+    m_djButton = false;
+    m_focusTest = FocusTest();
+    m_trackSinceBeat = 0.0;
     m_headTest = false;
     m_riserHitBeat = -1e9;
     m_riserPlanCap = 0.0;
@@ -328,6 +332,19 @@ bool ShowDirector::applyControl(const QString &actionIn, const QJsonValue &value
     if (action == "safe_mode") { m_safeMode = jsonBool(value); return true; }
     if (action == "color_lock") { m_colorLock = jsonBool(value); return true; }
     if (action == "dj_spot") { m_djSpot = jsonBool(value); return true; }
+    if (action == "dj_moment") { m_djButton = jsonBool(value); return true; }
+    if (action == "focus_test")
+    {
+        // {"fixture":38,"wheel":1,"spot":0,"value":120}; anything else ends it
+        const QJsonObject o = value.toObject();
+        m_focusTest = FocusTest();
+        m_focusTest.on = o.contains("fixture");
+        m_focusTest.fixture = quint32(o.value("fixture").toDouble());
+        m_focusTest.wheel = qBound(1, o.value("wheel").toInt(1), 2);
+        m_focusTest.spot = qMax(0, o.value("spot").toInt());
+        m_focusTest.value = qBound(0, o.value("value").toInt(127), 255);
+        return true;
+    }
     if (action == "head_test") { m_headTest = jsonBool(value); return true; }
     if (action == "head_speed") { m_settings.headSpeed = qBound(10.0, value.toDouble(80), 300.0); return true; }
     if (action == "controls_auto")
@@ -495,8 +512,12 @@ void ShowDirector::onTrackChange(const MusicalState &s)
                 m_recentVariants.removeLast();
         }
     }
+    // the analysis of a running song may arrive later: that is no new song
+    if (m_trackId.isEmpty() == false || s.trackChanged || m_trackTier < 0)
+        m_trackSinceBeat = s.beat;
     m_trackId = s.trackId;
     m_trackTier = s.tier;
+    m_panel.memory.clear();
     // deterministic per track at T2+ (unless variety mode), else seeded by time
     m_seed = hashString(s.trackId.isEmpty() ? QStringLiteral("live") : s.trackId);
     if (s.tier < T2 || m_settings.variety)
@@ -2570,8 +2591,10 @@ double ShowDirector::finale(const MusicalState &s) const
     return clamp01((beats - s.beatsToNextHit) / qMax(1.0, beats - 1.0));
 }
 
-/** Lays down every flash between \a start and the drop: on the kicks of the
- *  riser, as fast as they get, and never faster than \a cap per second. */
+/** Lays down the flashes between \a start and the drop. Only a riser that is
+ *  really played gets them: kicks or snares without a hole, on every beat or
+ *  faster. Every flash sits exactly on one of these hits, and they are never
+ *  faster than \a cap per second. Without such a riser there is no strobe. */
 void ShowDirector::planRiser(const MusicalState &s, double start, double hitBeat, double cap)
 {
     m_riserFlashes.clear();
@@ -2581,131 +2604,63 @@ void ShowDirector::planRiser(const MusicalState &s, double start, double hitBeat
     const double end = hitBeat - 1.0;           // the last beat belongs to the darkness
 
     const TrackAnalysis &a = s.analysis;
-    auto inBeats = [&](const QVector<double> &times)
+    QVector<double> all;
+    for (double t : a.kicks + a.snares)
     {
-        QVector<double> beats;
-        for (double t : times)
-        {
-            const double b = s.beat + (a.grid.valid ? a.grid.beatAt(t) - a.grid.beatAt(s.positionSec)
-                                                    : (t - s.positionSec) / beatSec);
-            if (b > start - 0.1 && b < end - 0.1)
-                beats << b;
-        }
-        std::sort(beats.begin(), beats.end());
-        return beats;
-    };
-    auto near = [](const QVector<double> &beats, double b)
-    {
-        const QVector<double>::const_iterator it = std::lower_bound(beats.constBegin(), beats.constEnd(), b - 0.15);
-        return it != beats.constEnd() && *it <= b + 0.15;
-    };
-    // kicks on every beat; a break right before the drop is part of the song
-    auto steady = [&](const QVector<double> &beats)
-    {
-        int found = 0, all = 0;
-        for (double b = end - 1.0; b > start - 0.1; b -= 1.0, all++)
-        {
-            if (near(beats, b))
-                found++;
-            else if (found > 0)
-                return false;
-        }
-        return all > 0 && found >= 0.6 * all;
-    };
-    auto doubled = [&](const QVector<double> &beats)
-    {
-        int found = 0;
-        for (int k = 0; k < bpb; k++)
-            found += near(beats, end - 0.5 - k) ? 1 : 0;
-        return found >= 0.6 * bpb;
-    };
-
-    QVector<double> hits = inBeats(a.kicks);
-    if (steady(hits) == false)
-        hits = inBeats(a.kicks + a.snares);
-    const bool onGrid = steady(hits) == false;
-    if (onGrid)
-    {
-        // no steady kicks: the beat of the song leads
-        hits.clear();
-        for (double b = hitBeat - std::round(hitBeat - start); b < end - 0.1; b += 1.0)
+        const double b = s.beat + (a.grid.valid ? a.grid.beatAt(t) - a.grid.beatAt(s.positionSec)
+                                                : (t - s.positionSec) / beatSec);
+        if (b > start - 2.0 * bpb && b < hitBeat - 0.05)
+            all << b;
+    }
+    std::sort(all.begin(), all.end());
+    // kick and snare of one moment are one hit
+    QVector<double> hits;
+    for (double b : all)
+        if (hits.isEmpty() || b - hits.last() > 0.06)
             hits << b;
-    }
-    if (hits.isEmpty())
-        return;
-    // the kicks stay on the beat, but the rest of the drums doubles (or nothing is known)
-    if (doubled(hits) == false && (onGrid || doubled(inBeats(a.kicks + a.snares + a.hats + a.percs))))
-    {
-        for (int k = 0; k < bpb; k++)
-        {
-            const double b = end - 0.5 - k;
-            if (b > start && b < hits.last() + 0.6 && near(hits, b) == false)
-                hits << b;
-        }
-        std::sort(hits.begin(), hits.end());
-    }
 
-    // where the kicks get faster than the beat, up to the end
-    int first = hits.size() - 1;
-    while (first > 0 && hits.at(first) - hits.at(first - 1) < 0.8)
-        first--;
+    // the last run that leads into the drop. A clap on every other beat is no
+    // riser, and a single hit after the run does not hide it
+    QVector<double> run;
+    for (int to = hits.size() - 1; to >= 0 && run.isEmpty(); )
+    {
+        if (hits.at(to) < hitBeat - 1.5 * bpb)
+            return;     // the drums have stopped long before the drop
+        int first = to;
+        while (first > 0 && hits.at(first) - hits.at(first - 1) < 1.15)
+            first--;
+        const int count = to - first + 1;
+        const double span = hits.at(to) - hits.at(first);
+        if ((span >= 2.9 && count >= 4) || (span >= 1.2 && count >= 6))
+            run = hits.mid(first, count);
+        to = first - 1;
+    }
+    if (run.isEmpty())
+        return;
+    hits = run;
+
+    // hits faster than the limit: the regular ones among them
+    double sub = 1.0;
+    for (double candidate : { 0.5, 0.25 })
+        if (candidate >= gap)
+            sub = candidate;
     const double last = hits.last();
     const double longest = venue().maxContinuousStrobe / beatSec;
-    double fast = hits.at(first);
-    if (last - fast > longest)
-        fast = hitBeat - std::floor(longest + (hitBeat - last) + 1e-6);
-
-    bool even = m_settings.riserFlashLimit || cap < 10.0;
-    if (even)
+    int k = hits.size() - 1;
+    while (k > 0 && hits.at(k) - hits.at(k - 1) < 0.8)
+        k--;
+    // a fast strobe is only allowed for a while: before that it stays on the beat
+    const double fast = qMax(hits.at(k), last - longest);
+    for (int i = 0; i < hits.size(); i++)
     {
-        // with a limit: all of it, unless the kicks already fit
-        bool fits = last - fast >= 1.0;
-        for (int i = 1; i < hits.size(); i++)
-            if (hits.at(i - 1) >= fast - 0.1 && hits.at(i) - hits.at(i - 1) < gap)
-                fits = false;
-        even = fits == false;
-        if (even)
-            fast = hitBeat - qMin(std::floor(longest + 1.0 + 1e-6), std::round(hitBeat - start));
-    }
-
-    QVector<double> plan;
-    for (double b : hits)
-    {
-        const double beat = hitBeat - std::round(hitBeat - b);
-        const bool onBeat = qAbs(b - beat) < 0.15;
-        if (b < fast - 0.1)
-        {
-            // it begins slowly: with a limit only every other beat in the first bar of four
-            const int back = int(std::round(hitBeat - b));
-            if (onBeat && (m_settings.riserFlashLimit == false || back <= 3 * bpb || back % 2 == 0))
-                plan << b;
-        }
-        else if (even == false)
-            plan << b;
-    }
-    if (even)
-    {
-        double step = 1.0;
-        for (double candidate : { 0.5, 2.0 / 3.0, 0.75 })
-            if (candidate >= gap && candidate < step)
-                step = candidate;
-        const double most = std::floor(bpb / gap + 1e-6);
-        if (step > 0.5 && most > std::floor((bpb - gap) / step + 1e-6) + 1.0)
-            step = bpb / most;
-        // every bar starts again on its downbeat
-        for (int bar = int(std::ceil((hitBeat - fast) / bpb - 1e-6)); bar > 0; bar--)
-        {
-            const double down = hitBeat - bar * bpb;
-            // the rest of a bar that has already begun is divided without a hole
-            const double left = down + bpb - fast;
-            const double by = fast > down + 0.05 ? left / qMax(1.0, std::floor(left / gap + 1e-6)) : step;
-            for (double b = qMax(down, fast); b <= down + bpb - gap + 1e-6; b += by)
-                if (b < qMin(end - 0.1, last + 0.6))
-                    plan << b;
-        }
-    }
-    for (double b : plan)
-    {
+        const double b = hits.at(i), left = hitBeat - b;
+        if (b < start - 0.1 || b > end - 0.05)
+            continue;
+        const bool onBeat = qAbs(left - std::round(left)) < 0.12;
+        const bool alone = (i == 0 || b - hits.at(i - 1) >= gap) && (i + 1 == hits.size() || hits.at(i + 1) - b >= gap);
+        const bool regular = qAbs(left / sub - std::round(left / sub)) * sub < 0.09;
+        if (b < fast - 0.1 ? onBeat == false : (alone == false && regular == false))
+            continue;
         if (m_riserFlashes.isEmpty() || b - m_riserFlashes.last() >= gap - 1e-6)
             m_riserFlashes << b;
     }
@@ -2732,7 +2687,9 @@ void ShowDirector::strobeOnKicks(const MusicalState &s)
         planRiser(s, hitBeat - beats, hitBeat, cap);
     }
     bool now = false;
-    while (m_riserFlashes.isEmpty() == false && m_riserFlashes.first() <= s.beat)
+    // the frame that is nearest to the hit, not the first one after it
+    const double early = 0.016 / qMax(0.1, s.beatSec);
+    while (m_riserFlashes.isEmpty() == false && m_riserFlashes.first() <= s.beat + early)
         now = s.beat - m_riserFlashes.takeFirst() < 0.15;
     if (now == false || s.beatsToNextHit < 1.0)
         return;
@@ -3344,8 +3301,6 @@ void ShowDirector::handleAtmosphere(const MusicalState &s, const Rig &rig)
             if (p.move.steps[i] == PosSky) p.move.steps[i] = PosCeiling;
             if (p.move.steps[i] == PosCrowdCenter) p.move.steps[i] = PosFloor;
         }
-        if (p.move.gobo == GoboOpen && p.look != LookDrop)
-            p.move.gobo = GoboGeometric;
     }
 }
 
@@ -3358,6 +3313,7 @@ const ShowPlan &ShowDirector::update(const MusicalState &s, const Rig &rig)
     ShowPlan &p = m_plan;
     p.accents.clear();
     p.notes.clear();
+    p.djMoment = DjNone;
     p.lookChanged = false;
     p.paletteChanged = false;
     if (m_engineStartMs < 0)
@@ -3468,8 +3424,8 @@ const ShowPlan &ShowDirector::update(const MusicalState &s, const Rig &rig)
     {
         buildCard(look, s, rig);
         p.lampAnim = p.headAnim = p.pixelAnim = AnimCard();
-        p.pixelShow = p.pixelFrom = PixelCard();
-        p.pixelBlend = 1.0;
+        p.pixelShow = p.pixelFrom = p.panelShow = p.panelFrom = PixelCard();
+        p.pixelBlend = p.panelBlend = 1.0;
         p.hook = HookCard();
         applyGenreVenue(s);
         bool contrast = false;
@@ -3492,10 +3448,17 @@ const ShowPlan &ShowDirector::update(const MusicalState &s, const Rig &rig)
             applyAnimations(s, rig);
             applyHook(s, rig);
             applyPixelShow(s, rig);
+            applyPanelShow(s, rig);
         }
         if (contrast)
             applyContrast(s);   // last: the energy is the ceiling of everything before
         applyRests(s, rig);
+        if (look != LookStopped && look != LookPaused && m_djButton == false)
+        {
+            double progress = 0.0;
+            const int moment = chooseDjMoment(s, rig, &progress);
+            applyDjMoment(moment, progress, s, rig);
+        }
         applyBulbs(s, rig);
         if (p.lookChanged && p.blendBeats > 0.0 && isPeakSection(s.section) && s.sectionChanged)
             p.blendBeats = 0.0; // peak entries snap
@@ -3524,14 +3487,20 @@ const ShowPlan &ShowDirector::update(const MusicalState &s, const Rig &rig)
         p.move.prism = true;
     }
 
+    if (m_djButton && look != LookStopped && look != LookPaused && rig.layoutLevel() >= LayoutL2)
+        applyDjMoment(DjButton, 1.0, s, rig);
+
     if (look != LookStopped && look != LookPaused)
         handleEvents(s, rig);
     handleOverrides(s, rig);
     routeAccents(rig);
     handleAtmosphere(s, rig);
+    if (m_houseLights == false)
+        applyGobos(s, rig);
 
     p.headSpeed = m_settings.headSpeed;
     p.headTest = m_headTest;
+    p.focusTest = m_focusTest;
 
     p.lookLabel = lookName(p.look);
     if (p.look == LookDrop && p.variant >= 0 && s.beat < m_hitMoveUntilBeat)
@@ -3568,6 +3537,7 @@ QJsonObject ShowDirector::showStateJson(const MusicalState &s) const
     o.insert("moment", momentName(m_moment));
     o.insert("blackout", m_blackout);
     o.insert("safeMode", m_safeMode);
+    o.insert("djMoment", djMomentName(m_plan.djMoment));
     QJsonObject controls;
     for (int c = 0; c < CtlCount; c++)
     {

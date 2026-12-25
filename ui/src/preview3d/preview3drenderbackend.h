@@ -32,6 +32,7 @@ enum class Preview3DRenderer
 {
     Auto = 0,
     Gpu,
+    Vulkan,
     Software
 };
 
@@ -56,6 +57,9 @@ struct Preview3DRenderSettings
     bool showRenderStatus = false;
     bool showFps = false;
     double resolutionScale = 1.0;
+    int screenHeight = 540;             //!< lines of the picture on the displays, always 16:9
+    QSize screenPicture() const { return QSize(screenHeight * 16 / 9, screenHeight); }
+    static QList<int> screenHeights() { return QList<int>() << 90 << 180 << 270 << 360 << 540 << 720 << 1080; }
 };
 
 /** What a backend can actually do. */
@@ -160,6 +164,33 @@ private:
     Preview3DOpenGLRenderer *m_renderer;
 };
 
+/** Offscreen Vulkan backend with PBR lighting and hybrid RT tiers. */
+class VulkanPreview3DRenderBackend final : public Preview3DRenderBackend
+{
+public:
+    VulkanPreview3DRenderBackend();
+    ~VulkanPreview3DRenderBackend() override;
+
+    QString id() const override { return QStringLiteral("vulkan"); }
+    QString displayName() const override { return QStringLiteral("Vulkan renderer"); }
+    Preview3DRenderCapabilities capabilities() const override;
+    bool initialize(QString *error = NULL) override;
+    void shutdown() override;
+    bool isInitialized() const override;
+    double lastGpuFrameMs() const override;
+    int staticUploadCount() const override;
+    int shadowRenderCount() const override;
+    QString diagnostics() const override;
+    bool renderFrame(const Preview3DSceneFrame &frame, QImage &image,
+                     QString *error = NULL) override;
+    QString tierName() const;
+    void setQualityTier(const QString &tier);
+
+private:
+    struct Impl;
+    Impl *m_impl;
+};
+
 /** Settings persistence and backend resolution. */
 class Preview3DRenderBackendFactory
 {
@@ -174,6 +205,9 @@ public:
 
     /** True when the build includes OpenGL and a context can be created here. */
     static bool gpuBackendAvailable();
+
+    /** True when the build includes Vulkan and a usable device exists. */
+    static bool vulkanBackendAvailable();
 
     /**
      * Resolve the requested backend, falling back to software when needed.

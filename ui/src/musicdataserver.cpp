@@ -491,9 +491,9 @@ void MusicDataServer::handleTextMessage(QWebSocket *ws, const QString &message)
                 wants = true;
             if (wants)
                 c.subscribed = type == "subscribe";
-            if (c.subscribed && m_showState.isEmpty() == false)
+            if (c.subscribed && showState().isEmpty() == false)
             {
-                QJsonObject st = m_showState;
+                QJsonObject st = showState();
                 st.insert("type", "show.state");
                 sendJson(ws, st);
             }
@@ -669,10 +669,10 @@ void MusicDataServer::slotTimer()
     }
 
     // show state at 5 Hz
-    if (now - m_lastShowStateMs >= 200 && m_showState.isEmpty() == false)
+    if (now - m_lastShowStateMs >= 200 && showState().isEmpty() == false)
     {
         m_lastShowStateMs = now;
-        QJsonObject st = m_showState;
+        QJsonObject st = showState();
         st.insert("type", "show.state");
         for (QHash<QWebSocket *, Client>::const_iterator it = m_clients.constBegin(); it != m_clients.constEnd(); ++it)
         {
@@ -736,6 +736,14 @@ void MusicDataServer::publishShowState(const QJsonObject &state, const QJsonObje
     m_musicalState = musical;
 }
 
+QJsonObject MusicDataServer::showState() const
+{
+    QJsonObject o = m_showState;
+    if (m_visualState.isEmpty() == false)
+        o.insert("visuals", m_visualState);
+    return o;
+}
+
 QJsonObject MusicDataServer::stateJson() const
 {
     QJsonObject o;
@@ -743,7 +751,7 @@ QJsonObject MusicDataServer::stateJson() const
     o.insert("serverTimeMs", double(nowMs()));
     o.insert("sources", m_registry.toJson(nowMs()));
     o.insert("musicalState", m_musicalState);
-    o.insert("show", m_showState);
+    o.insert("show", showState());
     o.insert("localAudio", m_audioRefs > 0);
     return o;
 }

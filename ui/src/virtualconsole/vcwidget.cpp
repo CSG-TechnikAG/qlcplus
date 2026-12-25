@@ -154,6 +154,7 @@ QString VCWidget::typeToString(int type)
         case ClockWidget: return QString(tr("Clock"));
         case StageMapWidget: return QString(tr("Stage Map"));
         case LiveMusicWidget: return QString(tr("Live Music"));
+        case VisualsWidget: return QString(tr("Visuals"));
         case UnknownWidget:
         default:
              return QString(tr("Unknown"));
@@ -178,6 +179,7 @@ QIcon VCWidget::typeToIcon(int type)
         case ClockWidget: return QIcon(":/clock.png");
         case StageMapWidget: return QIcon(":/stagemap.png");
         case LiveMusicWidget: return QIcon(":/audio.png");
+        case VisualsWidget: return QIcon(":/video.png");
         case UnknownWidget:
         default:
              return QIcon(":/virtualconsole.png");

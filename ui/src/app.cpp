@@ -58,6 +58,7 @@
 #include "audioplugincache.h"
 #include "rgbscriptscache.h"
 #include "videoprovider.h"
+#include "visuals/visualmanager.h"
 #include "qlcconfig.h"
 #include "qlcfile.h"
 #include "apputil.h"
@@ -162,6 +163,7 @@ App::App()
     , m_tutorialManager(NULL)
     , m_dumpProperties(NULL)
     , m_videoProvider(NULL)
+    , m_visuals(NULL)
 {
     QCoreApplication::setOrganizationName("qlcplus");
     QCoreApplication::setOrganizationDomain("qlcplus.org");
@@ -193,6 +195,10 @@ App::~App()
         settings.setValue(SETTINGS_GEOMETRY, saveGeometry());
     else
         settings.setValue(SETTINGS_GEOMETRY, QVariant());
+
+    // its windows and its thread go before everything they show
+    delete m_visuals;
+    m_visuals = NULL;
 
     if (Monitor::instance() != NULL)
         delete Monitor::instance();
@@ -370,6 +376,8 @@ void App::init()
     w->setProperty("qlcNavIcon", "stage-geometry");
     m_tab->addTab(w, AppIcons::icon("stage-geometry", 20), tr("Stage Geometry"));
 
+    // the 3D view shows its screens
+    m_visuals = new VisualManager(m_doc, this);
     w = new Preview3D(m_tab, m_doc);
     w->setProperty("qlcNavIcon", "preview-3d");
     m_tab->addTab(w, AppIcons::icon("preview-3d", 20), tr("3D Preview"));
@@ -435,6 +443,7 @@ void App::init()
     this->setStyleSheet(AppUtil::getStyleSheet("MAIN"));
 
     m_videoProvider = new VideoProvider(m_doc, this);
+    connect(m_videoProvider, &VideoProvider::displayTaken, m_visuals, &VisualManager::setDisplayTaken);
 }
 
 void App::setActiveWindow(const QString& name)
@@ -699,6 +708,7 @@ void App::clearDocument()
         StageGeometry::instance()->clearContents();
     if (Preview3D::instance() != NULL)
         Preview3D::instance()->clearContents();
+    m_visuals->clearContents();
     m_doc->inputOutputMap()->resetUniverses();
     setFileName(QString());
     m_doc->resetModified();
@@ -2253,6 +2263,10 @@ bool App::loadXML(QXmlStreamReader& doc, bool goToConsole, bool fromMemory)
             if (Preview3D::instance() != NULL)
                 Preview3D::instance()->loadXML(doc);
         }
+        else if (doc.name() == KXMLQLCScreens)
+        {
+            m_visuals->loadXML(doc);
+        }
         else if (doc.name() == KXMLFixture)
         {
             /* Legacy support code, nowadays in Doc */
@@ -2353,6 +2367,9 @@ QFile::FileError App::saveXML(const QString& fileName, bool autosave)
     /* Write the 3D Preview (trusses, links, camera) to the XML document */
     if (Preview3D::instance() != NULL)
         Preview3D::instance()->saveXML(&doc);
+
+    /* Write the screens of the visuals to the XML document */
+    m_visuals->saveXML(&doc);
 
     doc.writeEndElement(); // close KXMLQLCWorkspace
 

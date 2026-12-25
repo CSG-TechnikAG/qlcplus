@@ -12,6 +12,7 @@
 #include <QJsonObject>
 #include <QJsonValue>
 #include <QLabel>
+#include <QMetaMethod>
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPainterPath>
@@ -48,7 +49,10 @@
 #include "musicdataserver.h"
 #include "musicplaylistplayer.h"
 #include "musicplaylistdialog.h"
+#include "musicshowlist.h"
+#include "musicfocusdialog.h"
 #include "musicmodeengine.h"
+#include "mmvisual.h"
 #include "doc.h"
 
 const quint8 VCLiveMusic::enableInputSourceId = 0;
@@ -78,6 +82,8 @@ public:
         m_hasImage = image.isNull() == false;
         update();
     }
+
+    QImage image() const { return m_image; }
 
     void clear()
     {
@@ -295,6 +301,7 @@ VCLiveMusic::VCLiveMusic(QWidget *parent, Doc *doc)
     , m_allAutoButton(NULL)
     , m_controlColumns(0)
     , m_playlistButton(NULL)
+    , m_showListButton(NULL)
 {
     setObjectName(VCLiveMusic::staticMetaObject.className());
     setType(VCWidget::LiveMusicWidget);
@@ -457,6 +464,18 @@ VCLiveMusic::VCLiveMusic(QWidget *parent, Doc *doc)
     m_playlistButton->setFocusPolicy(Qt::TabFocus);
     controlsLayout->addWidget(m_playlistButton);
 
+    // the running show: order, search and "play next" in a small window
+    m_showListButton = new QToolButton(this);
+    m_showListButton->setObjectName("showListButton");
+    m_showListButton->setProperty("uiRole", "ghost");
+    m_showListButton->setIcon(AppIcons::icon("list-ordered", 16));
+    m_showListButton->setIconSize(QSize(16, 16));
+    m_showListButton->setFixedSize(26, 24);
+    m_showListButton->setToolTip(tr("Pop out the playlist: search songs, change the order, play a song next"));
+    m_showListButton->setFocusPolicy(Qt::TabFocus);
+    m_showListButton->setVisible(m_doc->mode() == Doc::Operate);
+    controlsLayout->addWidget(m_showListButton);
+
     controlsLayout->addStretch(1);
 
     m_sceneLabel = new QLabel(tr("No preset"), this);
@@ -502,6 +521,7 @@ VCLiveMusic::VCLiveMusic(QWidget *parent, Doc *doc)
             m_doc->setModified();
         MusicPlaylistDialog::showPlaylist(this);
     });
+    connect(m_showListButton, &QToolButton::clicked, this, [this]() { MusicShowList::toggle(this); });
     connect(m_stopButton, &QToolButton::clicked,
             this, &VCLiveMusic::slotStopClicked);
     connect(MusicPlaylistPlayer::instance(), &MusicPlaylistPlayer::stateChanged,
@@ -593,6 +613,7 @@ VCLiveMusic::VCLiveMusic(QWidget *parent, Doc *doc)
 
 VCLiveMusic::~VCLiveMusic()
 {
+    delete m_focusDialog;
     m_renderTimer->stop();
     m_source->unsetAll();
     m_source->setOutputEnabled(false);
@@ -606,6 +627,8 @@ VCLiveMusic::~VCLiveMusic()
     resetPresets();
     s_widgetCount--;
     s_widgets.removeAll(this);
+    if (Preview3D *preview = Preview3D::instance())
+        preview->refreshBooth();
     stopTrackingIfUnused();
 }
 
@@ -621,6 +644,9 @@ void VCLiveMusic::enableWidgetUI(bool enable)
         m_controlBank->setEnabled(enable);
     if (enable == false && m_concept != NULL && m_concept->director().headTest())
         conceptControl(QStringLiteral("head_test"), false);
+    if (enable == false)
+        delete m_focusDialog;
+    m_showListButton->setVisible(m_doc->mode() == Doc::Operate);
     updatePlaybackControls();
 }
 
@@ -1017,6 +1043,8 @@ bool VCLiveMusic::copyFrom(const VCWidget *widget)
     setCurrentPresetIndex(other->currentPresetIndex());
     setEnableKeySequence(other->enableKeySequence());
     setLiveEnabled(other->liveEnabled());
+    m_focusCurves = other->m_focusCurves;
+    applyConceptPreset();
 
     return VCWidget::copyFrom(widget);
 }
@@ -1139,6 +1167,12 @@ void VCLiveMusic::slotSongAnalysisReady(const QString &songKey,
     updateUI(m_engine->frameInfo(m_playback.position));
 }
 
+QImage VCLiveMusic::coverOf(const QString &title) const
+{
+    // the picture belongs to the song of the player, which need not be the one the show follows
+    return title.isEmpty() || title != m_playback.title ? QImage() : m_thumbnail->image();
+}
+
 void VCLiveMusic::slotThumbnailReady(const QString &songKey,
                                      const QImage &thumbnail)
 {
@@ -1160,7 +1194,8 @@ void VCLiveMusic::slotTick()
     {
         const bool operate = m_doc->mode() == Doc::Operate && isDisabled() == false && isEnabled();
         // the speed test also works while the show is off
-        renderConcept(operate && (m_liveEnabled || m_concept->director().headTest()));
+        renderConcept(operate && (m_liveEnabled || m_concept->director().headTest()
+                                  || m_concept->director().focusTest().on));
         return;
     }
 
@@ -1579,6 +1614,7 @@ bool VCLiveMusic::loadXML(QXmlStreamReader &root)
     QList<VCLiveMusicPreset> newPresets;
     bool enabled = false;
     int currentPreset = -1;
+    QMap<QString, MusicMode::FocusCurve> focusCurves;
 
     while (root.readNextStartElement())
     {
@@ -1612,6 +1648,22 @@ bool VCLiveMusic::loadXML(QXmlStreamReader &root)
             VCLiveMusicPreset preset(presetInputBaseId);
             if (preset.loadXML(root))
                 newPresets.append(preset);
+        }
+        else if (root.name() == KXMLQLCVCLiveMusicFocus)
+        {
+            const QString lamp = root.attributes().value(QStringLiteral("Lamp")).toString();
+            MusicMode::FocusCurve curve;
+            while (root.readNextStartElement())
+            {
+                const QXmlStreamAttributes a = root.attributes();
+                const double distance = a.value(QStringLiteral("Distance")).toString().toDouble();
+                if (root.name() == KXMLQLCVCLiveMusicFocusPoint && distance > 0.0)
+                    MusicMode::addFocusPoint(curve, MusicMode::FocusPoint(qBound(1, a.value(QStringLiteral("Wheel")).toString().toInt(), 2), distance,
+                                                                          qBound(0, a.value(QStringLiteral("Value")).toString().toInt(), 255)));
+                root.skipCurrentElement();
+            }
+            if (lamp.isEmpty() == false && curve.isEmpty() == false)
+                focusCurves.insert(lamp, curve);
         }
         else if (root.name() == KXMLQLCMusicPlaylist)
         {
@@ -1650,6 +1702,7 @@ bool VCLiveMusic::loadXML(QXmlStreamReader &root)
         }
     }
 
+    m_focusCurves = focusCurves;
     resetPresets();
     for (VCLiveMusicPreset &preset : newPresets)
     {
@@ -1702,6 +1755,21 @@ bool VCLiveMusic::saveXML(QXmlStreamWriter *doc)
     for (VCLiveMusicPreset *preset : m_presets)
         preset->saveXML(doc);
 
+    for (QMap<QString, MusicMode::FocusCurve>::const_iterator it = m_focusCurves.constBegin(); it != m_focusCurves.constEnd(); ++it)
+    {
+        doc->writeStartElement(KXMLQLCVCLiveMusicFocus);
+        doc->writeAttribute(QStringLiteral("Lamp"), it.key());
+        for (const MusicMode::FocusPoint &p : it.value())
+        {
+            doc->writeStartElement(KXMLQLCVCLiveMusicFocusPoint);
+            doc->writeAttribute(QStringLiteral("Wheel"), QString::number(p.wheel));
+            doc->writeAttribute(QStringLiteral("Distance"), QString::number(p.distance, 'f', 2));
+            doc->writeAttribute(QStringLiteral("Value"), QString::number(p.value));
+            doc->writeEndElement();
+        }
+        doc->writeEndElement();
+    }
+
     if (MusicPlaylistPlayer::instance()->count() > 0)
         MusicPlaylistPlayer::instance()->saveXML(doc);
 
@@ -1731,6 +1799,7 @@ bool VCLiveMusic::conceptMode() const
 void VCLiveMusic::conceptControl(const QString &action, const QJsonValue &value)
 {
     m_concept->control(action, value);
+    emit operatorControl(action, value);
     updateOperatorBar();
 }
 
@@ -1747,6 +1816,7 @@ void VCLiveMusic::applyConceptPreset()
             rc.config = fc;
             rc.role = cs.roles.value(fc.fixtureId, MusicMode::RoleAuto);
             rc.fixtureClass = cs.classes.value(fc.fixtureId, -1);
+            rc.focus = m_focusCurves.value(lampType(m_doc->fixture(fc.fixtureId)));
             configs << rc;
         }
 
@@ -1868,6 +1938,93 @@ void VCLiveMusic::refreshConceptLayout()
         }
     }
     m_concept->setLayout(layout, room);
+    if (preview != NULL)
+        preview->refreshBooth();
+}
+
+bool VCLiveMusic::booth(QPointF &front, double &audienceSign, QString &name) const
+{
+    const VCLiveMusicPreset *preset = currentPreset();
+    const StageGeometry *sg = StageGeometry::instance();
+    if (sg == NULL || conceptMode() == false)
+        return false;
+    const LiveMusicConceptSettings &cs = preset->m_concept;
+    audienceSign = cs.audienceSign < 0.0 ? -1.0 : 1.0;
+    name = preset->m_name;
+    // without a place of its own it stands in the middle of the stage's front edge
+    front = cs.customDj ? QPointF(cs.djX, cs.djY)
+                        : QPointF(sg->stage().sx() / 2.0, audienceSign > 0.0 ? sg->stage().sy() : 0.0);
+    return true;
+}
+
+void VCLiveMusic::setBooth(const QPointF &front)
+{
+    VCLiveMusicPreset *preset = currentPreset();
+    if (preset == NULL)
+        return;
+    preset->m_concept.customDj = true;
+    preset->m_concept.djX = front.x();
+    preset->m_concept.djY = front.y();
+    m_conceptLayoutDirty = true;
+    m_doc->setModified();
+}
+
+QString VCLiveMusic::lampType(const Fixture *fixture)
+{
+    if (fixture == NULL || fixture->fixtureDef() == NULL)
+        return QString();
+    return fixture->fixtureDef()->manufacturer() + QLatin1Char(' ') + fixture->fixtureDef()->model();
+}
+
+bool VCLiveMusic::canFocusGobos(const MusicMode::RigFixture &rf)
+{
+    return rf.isMover && rf.focus.isEmpty() == false && (rf.gobo1Slots.isEmpty() == false || rf.gobo2Slots.isEmpty() == false)
+            && lampType(rf.fixture).isEmpty() == false;
+}
+
+void VCLiveMusic::setFocusCurve(const QString &type, const MusicMode::FocusCurve &curve)
+{
+    if (type.isEmpty())
+        return;
+    if (curve.isEmpty())
+        m_focusCurves.remove(type);
+    else
+        m_focusCurves.insert(type, curve);
+    m_doc->setModified();
+    applyConceptPreset();
+    updateFocusButton();
+}
+
+void VCLiveMusic::updateFocusButton()
+{
+    QToolButton *button = m_operatorButtons.value(QStringLiteral("focus_test"));
+    if (button == NULL)
+        return;
+    int lamps = 0, open = 0;
+    for (const MusicMode::RigFixture &rf : m_concept->rig().fixtures())
+    {
+        if (canFocusGobos(rf) == false)
+            continue;
+        lamps++;
+        open += m_focusCurves.contains(lampType(rf.fixture)) ? 0 : 1;
+    }
+    button->setVisible(lamps > 0);
+    button->setIcon(AppIcons::icon(open > 0 ? "circle-alert" : "circle-check", 12));
+    button->setToolTip(open > 0
+            ? tr("The focus of the gobos is not measured yet: they are only sharp by chance. "
+                 "Click to measure it with one head, it takes about two minutes.")
+            : tr("The gobos stay sharp at every distance. Click to measure the focus again."));
+}
+
+void VCLiveMusic::showFocusDialog()
+{
+    if (m_focusDialog.isNull() == false && m_focusDialog->isVisible() == false)
+        delete m_focusDialog;       // closed a moment ago
+    if (m_focusDialog.isNull())
+        m_focusDialog = new MusicFocusDialog(this);
+    m_focusDialog->show();
+    m_focusDialog->raise();
+    m_focusDialog->activateWindow();
 }
 
 void VCLiveMusic::updateLocalAudio()
@@ -1902,6 +2059,7 @@ bool VCLiveMusic::localAudioWanted() const
 void VCLiveMusic::renderConcept(bool output)
 {
     MusicDataServer *hub = MusicDataServer::instance();
+    const bool rebuilt = m_conceptLayoutDirty;
     if (m_conceptLayoutDirty)
         refreshConceptLayout();
 
@@ -1914,6 +2072,8 @@ void VCLiveMusic::renderConcept(bool output)
         local = hub->localFeatures();
 
     MusicMode::DmxFrame frame = m_concept->render(m_doc, hub->registry(), now, events, controls, local);
+    if (rebuilt)
+        updateFocusButton();
     if (output && m_liveEnabled == false)
     {
         // only the heads under test, the other lights belong to somebody else
@@ -1969,6 +2129,10 @@ void VCLiveMusic::renderConcept(bool output)
     musical.insert("genre", MusicMode::genreName(s.genre));
     musical.insert("output", output);
     hub->publishShowState(m_concept->showStateJson(), musical);
+
+    static const QMetaMethod frameSignal = QMetaMethod::fromSignal(&VCLiveMusic::engineFrame);
+    if (isSignalConnected(frameSignal))
+        emit engineFrame(m_concept->snapshot(output && m_liveEnabled));
 
     updateConceptUI();
 }
@@ -2086,6 +2250,7 @@ void VCLiveMusic::buildOperatorBar()
         { "blinder", QT_TR_NOOP("BLIND"), QT_TR_NOOP("Blinder while held (max 2 s)"), 1 },
         { "fog", QT_TR_NOOP("FOG"), QT_TR_NOOP("Fog while held (max 3 s)"), 1 },
         { "dj_spot", QT_TR_NOOP("SPOT"), QT_TR_NOOP("Focus light on the DJ"), 0 },
+        { "dj_moment", QT_TR_NOOP("DJ"), QT_TR_NOOP("DJ moment: the moving heads frame the DJ booth until you switch it off. The face stays free of light"), 0 },
         { "safe_mode", QT_TR_NOOP("SAFE"), QT_TR_NOOP("Safe mode: 3 Hz cap, no blinders, no fog, no narrow beams into the audience"), 0 },
     };
     QFont f = font();
@@ -2191,6 +2356,17 @@ void VCLiveMusic::buildOperatorBar()
     test->setFocusPolicy(Qt::TabFocus);
     headLayout->addWidget(test);
     m_operatorButtons.insert(QStringLiteral("head_test"), test);
+    QToolButton *focus = new QToolButton(m_headBar);
+    focus->setObjectName("focusButton");
+    focus->setText(tr("FOCUS"));
+    focus->setFont(f);
+    focus->setFixedHeight(20);
+    focus->setIconSize(QSize(12, 12));
+    focus->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+    focus->setFocusPolicy(Qt::TabFocus);
+    headLayout->addWidget(focus);
+    m_operatorButtons.insert(QStringLiteral("focus_test"), focus);
+    connect(focus, &QToolButton::clicked, this, &VCLiveMusic::showFocusDialog);
     connect(test, &QToolButton::toggled, this, [this](bool on)
     {
         if (m_syncingControls == false)
@@ -2466,6 +2642,7 @@ void VCLiveMusic::updateOperatorBar()
     sync("blackout", d.blackout());
     sync("hold_look", d.holdLook());
     sync("dj_spot", d.djSpot());
+    sync("dj_moment", d.djButton());
     sync("safe_mode", d.safeMode());
     sync("head_test", d.headTest());
     updateControlBank();

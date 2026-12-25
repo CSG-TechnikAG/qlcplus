@@ -197,5 +197,8 @@
         <file>custom/vc-xypad.svg</file>
         <file>custom/video.svg</file>
         <file>custom/virtual-console.svg</file>
+        <file>custom/vr-align.svg</file>
+        <file>custom/vr-headset.svg</file>
+        <file>custom/vr-link.svg</file>
     </qresource>
 </RCC>

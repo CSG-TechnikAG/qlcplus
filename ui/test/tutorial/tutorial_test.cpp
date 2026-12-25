@@ -38,6 +38,7 @@
 #include "qlcfixturedef.h"
 #include "qlcfixturedefcache.h"
 #include "qlcfixturemode.h"
+#include "qlccapability.h"
 #include "qlcchannel.h"
 #include "fixture.h"
 #include "doc.h"
@@ -788,7 +789,12 @@ void Tutorial_Test::liveBeamState()
     values[address + goboCh] = 10;
     values[address + prismCh] = 100;
     state = apply();
-    QVERIFY(state->liveGobo.endsWith(QStringLiteral("gobo00068.svg")));
+    /* A gobo without its picture is left out (not installed: running from the build folder). */
+    const QLCCapability *gobo = fixture->channel(goboCh)->searchCapability(10);
+    QVERIFY(gobo != NULL);
+    const QString goboFile = gobo->resource(0).toString();
+    QVERIFY(goboFile.endsWith(QStringLiteral("gobo00068.svg")));
+    QCOMPARE(state->liveGobo, QFile::exists(goboFile) ? goboFile : QString());
     QCOMPARE(state->livePrismFaces, 3);
     QVERIFY(state->livePrismSpread > 0.0);
 

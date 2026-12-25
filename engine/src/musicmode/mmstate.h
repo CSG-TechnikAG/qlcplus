@@ -190,6 +190,8 @@ struct MusicalState
     bool reverb;
     bool scratching;
     bool loopActive;
+    int otherFx = FxNone;       //!< flanger, pitch, noise, crush, gate: only the screens use them
+    double otherFxAmount = 0.0, otherFxBeats = 0.0, echoBeats = 0.0;
 
     Annotations annotations;
 
@@ -238,6 +240,8 @@ public:
                                const LiveFeatures &localFeatures);
 
     const MusicalState &state() const { return m_state; }
+    /** What was audible in the last update: from a source or the audio input. */
+    const LiveFeatures &live() const { return m_live; }
 
     /** Operator: force a DROP_HIT on the next downbeat (ARM_DROP). */
     void armDrop() { m_armDrop = true; }
@@ -282,6 +286,7 @@ private:
     double liveNormalise(double rms);
 
     MusicalState m_state;
+    LiveFeatures m_live;
     LiveBeatTracker m_tracker;
 
     QString m_masterKey;

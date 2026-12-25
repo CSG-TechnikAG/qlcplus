@@ -52,13 +52,28 @@ static double smoothStep(double t)
     return t * t * (3.0 - 2.0 * t);
 }
 
+/** QColor uses float with Qt 6 and double with Qt 5. */
+static void hsvOf(const QColor &color, float &h, float &s, float &v, float &a)
+{
+#if QT_VERSION < QT_VERSION_CHECK(6, 0, 0)
+    qreal part[4] = { 0.0, 0.0, 0.0, 1.0 };
+#else
+    float part[4] = { 0.0f, 0.0f, 0.0f, 1.0f };
+#endif
+    color.getHsvF(&part[0], &part[1], &part[2], &part[3]);
+    h = float(part[0]);
+    s = float(part[1]);
+    v = float(part[2]);
+    a = float(part[3]);
+}
+
 static QColor saturatedEffectColor(const QColor &color, int fallbackHue = 0)
 {
     if (color.isValid() == false)
         return QColor("#FF2040");
 
     float h = 0.0f, s = 0.0f, v = 0.0f, a = 1.0f;
-    color.getHsvF(&h, &s, &v, &a);
+    hsvOf(color, h, s, v, a);
     if (v <= 0.01f)
         return color;
 
@@ -88,8 +103,8 @@ static QColor mixColor(const QColor &a, const QColor &b, double t)
 
     float ha = 0.0f, sa = 0.0f, va = 0.0f, aa = 1.0f;
     float hb = 0.0f, sb = 0.0f, vb = 0.0f, ab = 1.0f;
-    a.getHsvF(&ha, &sa, &va, &aa);
-    b.getHsvF(&hb, &sb, &vb, &ab);
+    hsvOf(a, ha, sa, va, aa);
+    hsvOf(b, hb, sb, vb, ab);
 
     const bool aChromatic = ha >= 0.0f;
     const bool bChromatic = hb >= 0.0f;
@@ -1534,8 +1549,15 @@ void LiveMusicEngine::rebuildProfiles()
         int rows = layout.height();
         if (cols * rows != headCount)
         {
-            cols = headCount;
-            rows = 1;
+            if (cols > 1 && cols <= headCount)
+                rows = (headCount + cols - 1) / cols;
+            else if (rows > 1 && rows <= headCount)
+                cols = (headCount + rows - 1) / rows;
+            else
+            {
+                cols = headCount;
+                rows = 1;
+            }
         }
 
         // The physical dimensions tell us whether a linear fixture is a
