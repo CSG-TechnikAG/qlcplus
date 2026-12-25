@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.16)
-project(qlcplus VERSION 4.20.0 LANGUAGES C CXX)
+project(qlcplus VERSION 4.21.0 LANGUAGES C CXX)
 
 option(qmlui "Build for QLC+ 5 QML UI" OFF)
 
@@ -58,6 +58,7 @@ find_package(PkgConfig REQUIRED)
 
 include(./variables.cmake)
 include(./coverage.cmake)
+include(./cmake/Preview3DFeatures.cmake)
 
 if((((QT_VERSION_MAJOR LESS 5)) AND (APPLE)))
     pkg_check_modules(PORTAUDIO_2 IMPORTED_TARGET portaudio-2.0)

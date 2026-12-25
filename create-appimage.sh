@@ -81,6 +81,12 @@ if [ "$1" == "qmlui" ]; then
 else
     strip $TARGET_DIR/usr/bin/qlcplus
     chrpath -r "../lib" $TARGET_DIR/usr/bin/qlcplus || true
+    for helper in qlcplus-vr-host qlcplus-vr-probe; do
+        if [ -f "$TARGET_DIR/usr/bin/$helper" ]; then
+            strip "$TARGET_DIR/usr/bin/$helper"
+            chrpath -r "../lib" "$TARGET_DIR/usr/bin/$helper" || true
+        fi
+    done
     sed -i -e 's/Exec=qlcplus --open %f/Exec=qlcplus/g' $TARGET_DIR/qlcplus.desktop
 fi
 

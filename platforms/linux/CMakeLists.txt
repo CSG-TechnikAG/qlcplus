@@ -17,6 +17,11 @@ install(FILES ${icons_SRCS} DESTINATION ${INSTALLROOT}/share/pixmaps/)
 
 install(FILES qlcplus.xml DESTINATION ${INSTALLROOT}/share/mime/packages)
 
+if(NOT qmlui AND EXISTS "${CMAKE_SOURCE_DIR}/docs/vr/setup.md")
+    install(FILES "${CMAKE_SOURCE_DIR}/docs/vr/setup.md"
+            DESTINATION ${INSTALLROOT}/${DOCSDIR}/vr)
+endif()
+
 if(qmlui)
     set(appdata_FILES org.qlcplus.QLCPlus5.appdata.xml)
 else()
@@ -35,6 +40,14 @@ endif()
 # install(FILES qlcplus-start.sh DESTINATION ${INSTALLROOT}/sbin)
 
 if(appimage)
+    # Make Qt find the bundled plugins/libraries independent of the host's
+    # Qt installation when the AppImage is mounted at a random path.
+    file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/appimage_qt.conf"
+         "[Paths]\nPrefix = ..\nPlugins = plugins\nLibraries = lib\n")
+    install(FILES "${CMAKE_CURRENT_BINARY_DIR}/appimage_qt.conf"
+            DESTINATION ${INSTALLROOT}/${BINDIR}
+            RENAME qt.conf)
+
     if (QT_DIR STREQUAL "/usr/lib/x86_64-linux-gnu/cmake/Qt5")
         set(QT_LIBS_PATH "/usr/lib/x86_64-linux-gnu")
         set(QT_PLUGINS_PATH "/usr/lib/x86_64-linux-gnu/qt5/plugins")
@@ -160,14 +173,34 @@ if(appimage)
         set(PLUGINS_DESTINATION ${INSTALLROOT}/${LIBSDIR}/qt5/plugins)
     endif()
 
-    install(
-        FILES
-            ${QT_PLUGINS_PATH}/platforms/libqlinuxfb.so
-            ${QT_PLUGINS_PATH}/platforms/libqxcb.so
-            ${QT_PLUGINS_PATH}/platforms/libqwayland.so
-            ${QT_PLUGINS_PATH}/platforms/libqminimal.so
-        DESTINATION ${PLUGINS_DESTINATION}/platforms
-    )
+    set(_platform_plugins
+        ${QT_PLUGINS_PATH}/platforms/libqlinuxfb.so
+        ${QT_PLUGINS_PATH}/platforms/libqxcb.so
+        ${QT_PLUGINS_PATH}/platforms/libqwayland.so
+        ${QT_PLUGINS_PATH}/platforms/libqminimal.so
+        ${QT_PLUGINS_PATH}/platforms/libqoffscreen.so)
+    set(_existing_platform_plugins "")
+    foreach(_plugin ${_platform_plugins})
+        if(EXISTS "${_plugin}")
+            list(APPEND _existing_platform_plugins "${_plugin}")
+        endif()
+    endforeach()
+    install(FILES ${_existing_platform_plugins} DESTINATION ${PLUGINS_DESTINATION}/platforms)
+
+    # Bundle the OpenXR loader in the AppImage; the system Vulkan loader is
+    # intentionally left to the graphics driver.
+    if(QLC_OPENXR_ENABLED)
+        if(QLC_OPENXR_LOADER_TARGET AND TARGET ${QLC_OPENXR_LOADER_TARGET})
+            install(TARGETS ${QLC_OPENXR_LOADER_TARGET}
+                LIBRARY DESTINATION ${INSTALLROOT}/${LIBSDIR}
+                RUNTIME DESTINATION ${INSTALLROOT}/${LIBSDIR})
+        elseif(QLC_OPENXR_LOADER_LIBRARY MATCHES "\\.so")
+            get_filename_component(_openxr_real "${QLC_OPENXR_LOADER_LIBRARY}" REALPATH)
+            install(FILES "${_openxr_real}"
+                DESTINATION ${INSTALLROOT}/${LIBSDIR}
+                RENAME libopenxr_loader.so.1)
+        endif()
+    endif()
 
     install(
         FILES ${QT_PLUGINS_PATH}/xcbglintegrations/libqxcb-glx-integration.so

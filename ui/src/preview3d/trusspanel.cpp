@@ -22,6 +22,7 @@
 #include <QFrame>
 
 #include "trusspanel.h"
+#include "preview3deditadapter.h"
 #include "trussscene.h"
 
 TrussPanel::TrussPanel(TrussScene *scene, QWidget *parent)
@@ -169,6 +170,11 @@ TrussPanel::TrussPanel(TrussScene *scene, QWidget *parent)
 int TrussPanel::currentIndex() const
 {
     return m_list->currentRow();
+}
+
+void TrussPanel::setEditCommands(Preview3DCommands *commands)
+{
+    m_commands = commands;
 }
 
 int TrussPanel::selectedId() const
@@ -328,7 +334,9 @@ void TrussPanel::slotAdd()
 
     Truss t;
     t.pos = QVector3D(0.0, 0.0, 3.5);
-    const int id = m_scene->addTruss(t);
+    const int id = (m_commands != NULL) ? m_commands->addTruss(t) : m_scene->addTruss(t);
+    if (id <= 0)
+        return;
     setSelectedId(id);
     emit selectionChanged(id);
 }
@@ -340,7 +348,10 @@ void TrussPanel::slotRemove()
     const int id = selectedId();
     if (id == 0)
         return;
-    m_scene->removeTruss(id);
+    if (m_commands != NULL)
+        m_commands->removeTruss(id);
+    else
+        m_scene->removeTruss(id);
     emit selectionChanged(selectedId());
 }
 
@@ -351,7 +362,10 @@ void TrussPanel::slotUnlink()
     const int id = selectedId();
     if (id == 0)
         return;
-    m_scene->unlinkAll(id);
+    if (m_commands != NULL)
+        m_commands->unlinkTruss(id);
+    else
+        m_scene->unlinkAll(id);
     loadFields();
 }
 
@@ -362,7 +376,10 @@ void TrussPanel::slotPlaceOnFloor()
     const int id = selectedId();
     if (id == 0)
         return;
-    m_scene->placeOnFloor(id, m_floorZ);
+    if (m_commands != NULL)
+        m_commands->placeTrussOnFloor(id, m_floorZ);
+    else
+        m_scene->placeOnFloor(id, m_floorZ);
     loadFields();
 }
 
@@ -404,10 +421,19 @@ void TrussPanel::slotFieldChanged()
     t.visible = m_visibleCheck->isChecked();
 
     // Changing the shape/type moves the ports, so drop stale links.
-    if (t.type != old.type || !qFuzzyCompare(t.length, old.length))
-        m_scene->unlinkAll(t.id);
-
-    m_scene->replaceTruss(t);
+    const bool shapeChanged = (t.type != old.type || !qFuzzyCompare(t.length, old.length));
+    if (m_commands != NULL)
+    {
+        if (shapeChanged && m_scene->hasLinks(t.id))
+            m_commands->unlinkTruss(t.id);
+        m_commands->replaceTruss(t);
+    }
+    else
+    {
+        if (shapeChanged)
+            m_scene->unlinkAll(t.id);
+        m_scene->replaceTruss(t);
+    }
     loadFields();
 }
 
@@ -426,6 +452,9 @@ void TrussPanel::slotColorClicked()
 
     Truss t = m_scene->trusses().at(idx);
     t.color = c;
-    m_scene->replaceTruss(t);
+    if (m_commands != NULL)
+        m_commands->replaceTruss(t);
+    else
+        m_scene->replaceTruss(t);
     updateColorButton();
 }

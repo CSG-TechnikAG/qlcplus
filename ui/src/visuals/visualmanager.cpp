@@ -114,15 +114,22 @@ bool VisualManager::isSupported() const
 void VisualManager::followWidget()
 {
     VCLiveMusic *widget = VCLiveMusic::showWidget();
-    if (widget == m_widget)
-        return;
-    if (m_widget != NULL)
-        disconnect(m_widget, NULL, this, NULL);
-    m_widget = widget;
-    if (widget != NULL)
+    if (widget != m_widget)
     {
-        connect(widget, &VCLiveMusic::engineFrame, this, &VisualManager::slotEngineFrame);
-        connect(widget, &VCLiveMusic::operatorControl, this, &VisualManager::slotOperatorControl);
+        if (m_widget != NULL)
+            disconnect(m_widget, NULL, this, NULL);
+        m_widget = widget;
+        m_frames = QMetaObject::Connection();
+        if (widget != NULL)
+            connect(widget, &VCLiveMusic::operatorControl, this, &VisualManager::slotOperatorControl);
+    }
+    // the widget only makes snapshots while somebody listens
+    if (widget != NULL && isUsed() && !m_frames)
+        m_frames = connect(widget, &VCLiveMusic::engineFrame, this, &VisualManager::slotEngineFrame);
+    else if (isUsed() == false && m_frames)
+    {
+        disconnect(m_frames);
+        m_frames = QMetaObject::Connection();
     }
 }
 

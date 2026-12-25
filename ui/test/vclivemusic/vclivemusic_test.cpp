@@ -2108,7 +2108,7 @@ void VCLiveMusic_Test::screensFollowTheWidget()
     };
 
     // nobody asked for screens: the widget has no extra work
-    run(100);
+    run(250);
     QCOMPARE(visuals.plan().serial, 0u);
 
     visuals.scene()->add(ScreenSurface());

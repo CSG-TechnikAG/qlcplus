@@ -123,6 +123,7 @@ private:
     ScreenScene *m_scene;
     QTimer *m_timer;
     QPointer<VCLiveMusic> m_widget;
+    QMetaObject::Connection m_frames;       //!< its frames, only while somebody has screens
     MusicMode::VisualDirector m_director;
     MusicMode::VisualSettings m_settings;
     QImage m_logo;

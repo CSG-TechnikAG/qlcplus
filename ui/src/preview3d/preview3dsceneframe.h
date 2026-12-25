@@ -22,7 +22,11 @@
 #include <cmath>
 #include <QQuaternion>
 
+#include <QSharedPointer>
+
 #include "fixturescene.h"
+#include "environment/environmentasset.h"
+#include "scene/molleton.h"
 
 class TrussScene;
 
@@ -91,7 +95,7 @@ inline QList<Preview3DPropSnapshot> strobeSegments(const FixtureInstance &fi, co
         prop.color = QColor(int(26 + (color.red() - 26) * k), int(27 + (color.green() - 27) * k), int(31 + (color.blue() - 31) * k));
         out << prop;
     };
-    const double gap = fi.whiteBar ? fi.size.z() * 0.14 : 0.0;
+    const double gap = fi.hasWhiteBar ? fi.size.z() * 0.14 : 0.0;
     const double dx = fi.size.x() * 0.94 / fi.ledCols, dz = (fi.size.z() * 0.92 - gap) / fi.ledRows;
     for (int row = 0; row < fi.ledRows; ++row)
     {
@@ -104,8 +108,8 @@ inline QList<Preview3DPropSnapshot> strobeSegments(const FixtureInstance &fi, co
                 lit ? fi.liveHeadIntensity.at(i) : 0.0);
         }
     }
-    if (fi.whiteBar)
-        add(0.0, 0.0, fi.size.x() * 0.93, gap * 0.6, QColor(255, 255, 255), fi.live ? fi.liveBar : 0.0);
+    if (fi.hasWhiteBar)
+        add(0.0, 0.0, fi.size.x() * 0.93, gap * 0.6, fi.whiteBarColor, fi.live ? fi.whiteBarIntensity : 0.0);
     return out;
 }
 
@@ -127,6 +131,20 @@ struct Preview3DBeamSnapshot
     double spread = 0.3;
 };
 
+/** One toggleable stage molleton wall detected from the truss structure. */
+struct Preview3DMolletonSurfaceSnapshot
+{
+    preview3d::MolletonSide side = preview3d::MolletonSide::Front;
+    QVector3D center;                   // wall centre at mid height
+    QVector3D normal;                   // outward horizontal normal
+    QVector3D tangent;                  // horizontal along the width
+    double width = 0.0;
+    double height = 0.0;
+    double topZ = 0.0;
+    double bottomZ = 0.0;
+    bool enabled = false;
+};
+
 struct Preview3DSceneFrame
 {
     QSize viewport;
@@ -143,6 +161,11 @@ struct Preview3DSceneFrame
     double pitch = 0.0;
     double distance = 10.0;
     double fovY = 0.733;
+    bool asymmetricFov = false;
+    double fovLeft = -0.5;
+    double fovRight = 0.5;
+    double fovUp = 0.5;
+    double fovDown = -0.5;
     double nearPlane = 0.05;
 
     // Room and stage (metres)
@@ -157,6 +180,7 @@ struct Preview3DSceneFrame
 
     bool showGrid = true;
     bool beamPreview = false;
+    bool showBeams = true;         // virtual beam cones; smoke/haze always scatters lights
     bool live = false;
     bool fixtureInteractive = false;
     bool shadows = true;
@@ -164,7 +188,13 @@ struct Preview3DSceneFrame
     bool adaptiveQuality = false;
     double resolutionScale = 1.0;
     int msaaSamples = 0;
+    double ambient = 0.15;
+    double environmentOpacity = 1.0;   // passthrough fades environment surfaces only
+    bool transparentBackground = false;
     double hazeDensity = 0.018;
+    preview3d::EnvironmentDesc environment;
+    QSharedPointer<const preview3d::EnvironmentAsset> environmentAsset;
+    int environmentLod = 0;      // 0 = full, 1 = LOD1, 2 = LOD2
     double smokeHaze = 0.0;
     double smokeFog = 0.0;
     QColor hazeColor = QColor(11, 17, 24);
@@ -178,6 +208,7 @@ struct Preview3DSceneFrame
     QList<Preview3DPropSnapshot> props;
     QList<Preview3DScreenSnapshot> screens;
     QImage screenPicture;               // Format_RGB32, null = the displays are dark
+    QList<Preview3DMolletonSurfaceSnapshot> molletonSurfaces;
 };
 
 #endif // PREVIEW3DSCENEFRAME_H

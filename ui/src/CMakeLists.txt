@@ -144,7 +144,10 @@ add_library(${module_name}
     preview3d/preview3dopenglrenderer.cpp preview3d/preview3dopenglrenderer.h
     preview3d/preview3dsceneframe.h
     preview3d/preview3dbeamutils.cpp preview3d/preview3dbeamutils.h
+    preview3d/fixturedescriptoradapter.cpp preview3d/fixturedescriptoradapter.h
+    preview3d/preview3deditadapter.cpp preview3d/preview3deditadapter.h
     preview3d/preview3dsettingsdialog.cpp preview3d/preview3dsettingsdialog.h
+    preview3d/preview3denvironmentdialog.cpp preview3d/preview3denvironmentdialog.h
     preview3d/truss.cpp preview3d/truss.h
     preview3d/trussscene.cpp preview3d/trussscene.h
     preview3d/trusspanel.cpp preview3d/trusspanel.h
@@ -225,6 +228,7 @@ target_include_directories(${module_name} PUBLIC
     stagegeometry
     preview3d
     visuals
+    preview3d/core
     virtualconsole
 )
 
@@ -241,6 +245,18 @@ target_link_libraries(${module_name} PUBLIC
     Qt${QT_MAJOR_VERSION}::Svg
     qlcplusengine
 )
+
+if(TARGET qlcpluspreview3dcore)
+    target_link_libraries(${module_name} PUBLIC qlcpluspreview3dcore)
+endif()
+if(TARGET qlcplusvripc)
+    target_link_libraries(${module_name} PUBLIC qlcplusvripc)
+endif()
+if(TARGET qlcpluspreview3drender)
+    target_link_libraries(${module_name} PUBLIC qlcpluspreview3drender)
+    target_compile_definitions(${module_name} PRIVATE QLC_PREVIEW3D_VULKAN)
+    target_include_directories(${module_name} PUBLIC preview3d/render)
+endif()
 
 # The GPU 3D preview is a first-class part of QLC+ 4. Qt's OpenGL module is
 # required above, so an OpenGL-less Qt installation fails the configure step

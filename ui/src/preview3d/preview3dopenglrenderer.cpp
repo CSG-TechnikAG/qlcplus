@@ -252,6 +252,66 @@ void addBox(QVector<GLVertex> &out, const QVector3D &center, const QQuaternion &
     }
 }
 
+void appendMolletonCurtainGL(QVector<GLVertex> &out,
+                             const Preview3DMolletonSurfaceSnapshot &surface)
+{
+    if (!surface.enabled || surface.width < 0.05 || surface.height < 0.05)
+        return;
+    const QVector3D tangent = surface.tangent.normalized();
+    QVector3D normal = surface.normal.normalized();
+    if (normal.lengthSquared() < 1e-6f)
+        normal = QVector3D::crossProduct(QVector3D(0, 0, 1), tangent).normalized();
+    const QVector3D base(surface.center.x(), surface.center.y(), 0.0f);
+    const float width = float(surface.width);
+    const float bottomZ = float(surface.bottomZ);
+    const float topZ = float(surface.topZ);
+    const int cols = qBound(12, int(qRound(double(width) / 0.16)), 56);
+    const int rows = qBound(4, int(qRound(surface.height / 0.45)), 10);
+    const double folds = qMax(2.0, double(width) / 0.48);
+    const double phase = double(int(surface.side)) * 1.7 + 0.4;
+    const float amplitude = 0.016f;
+    auto pointAt = [&](double u, double v) {
+        const double k = 2.0 * M_PI * folds * (u - 0.5) + phase;
+        const float envelope = float(0.55 + 0.45 * (1.0 - v));
+        const double wave = 0.68 * qSin(k) + 0.22 * qSin(2.0 * k + 0.7) +
+                0.10 * qSin(3.0 * k + 1.6);
+        const double sway = 0.06 * qSin(2.0 * M_PI * (u - 0.5) + 0.8 +
+                                         1.5 * (1.0 - v));
+        const float depth = amplitude * envelope * float(wave + sway);
+        const float hem = float(0.004 * qSin(k * 0.5 + phase * 0.7) +
+                                0.002 * qSin(k * 1.3 + 2.0));
+        const float bottom = bottomZ + hem;
+        QVector3D pos = base + tangent * float((u - 0.5) * double(width)) +
+                normal * depth;
+        pos.setZ(bottom + (topZ - bottom) * float(v));
+        return pos;
+    };
+    const QColor cloth(18, 19, 22);
+    for (int j = 0; j < rows; ++j)
+    {
+        const double v0 = double(j) / double(rows);
+        const double v1 = double(j + 1) / double(rows);
+        for (int i = 0; i < cols; ++i)
+        {
+            const double u0 = double(i) / double(cols);
+            const double u1 = double(i + 1) / double(cols);
+            const QVector3D p00 = pointAt(u0, v0);
+            const QVector3D p10 = pointAt(u1, v0);
+            const QVector3D p11 = pointAt(u1, v1);
+            const QVector3D p01 = pointAt(u0, v1);
+            QVector3D n = QVector3D::crossProduct(p10 - p00, p11 - p00);
+            if (n.lengthSquared() < 1e-10f)
+                n = normal;
+            else
+                n.normalize();
+            addTriangle(out, p00, p10, p11, n, cloth);
+            addTriangle(out, p00, p11, p01, n, cloth);
+            addTriangle(out, p00, p11, p10, -n, cloth);
+            addTriangle(out, p00, p01, p11, -n, cloth);
+        }
+    }
+}
+
 void addCone(QVector<GLVertex> &out, const Preview3DBeamSnapshot &beam)
 {
     if (beam.alpha <= 0 || beam.length <= 0.01)
@@ -970,30 +1030,33 @@ bool Preview3DOpenGLRenderer::prepareGeometry(const Preview3DSceneFrame &frame, 
     QVector<GLVertex> vertices;
     vertices.reserve(4096);
 
-    // Floor.
-    const QColor floorColor(34, 43, 54);
-    const QColor floorGrid(60, 78, 97);
-    addQuad(vertices,
-            QVector3D(frame.roomX0, frame.roomY0, frame.zFloor),
-            QVector3D(frame.roomX1, frame.roomY0, frame.zFloor),
-            QVector3D(frame.roomX1, frame.roomY1, frame.zFloor),
-            QVector3D(frame.roomX0, frame.roomY1, frame.zFloor),
-            QVector3D(0, 0, 1), floorColor);
-
-    if (frame.showGrid)
+    const bool envActive = (frame.environment.mode == preview3d::EnvironmentMode::Imported &&
+                            !frame.environmentAsset.isNull() &&
+                            frame.environmentAsset->isValid());
+    if (!envActive)
     {
-        const double step = 1.0;
-        for (double x = qCeil(frame.roomX0 / step) * step; x <= frame.roomX1; x += step)
-            addHorizontalLine(vertices, x, frame.roomY0, x, frame.roomY1,
-                              frame.zFloor + 0.001, 0.006, floorGrid);
-        for (double y = qCeil(frame.roomY0 / step) * step; y <= frame.roomY1; y += step)
-            addHorizontalLine(vertices, frame.roomX0, y, frame.roomX1, y,
-                              frame.zFloor + 0.001, 0.006, floorGrid);
-    }
+        // Floor.
+        const QColor floorColor(34, 43, 54);
+        const QColor floorGrid(60, 78, 97);
+        addQuad(vertices,
+                QVector3D(frame.roomX0, frame.roomY0, frame.zFloor),
+                QVector3D(frame.roomX1, frame.roomY0, frame.zFloor),
+                QVector3D(frame.roomX1, frame.roomY1, frame.zFloor),
+                QVector3D(frame.roomX0, frame.roomY1, frame.zFloor),
+                QVector3D(0, 0, 1), floorColor);
 
-    // Room boundary. The software renderer uses a dashed 12-edge box; the GPU
-    // path keeps the same readable enclosure with thin solid rail geometry.
-    {
+        if (frame.showGrid)
+        {
+            const double step = 1.0;
+            for (double x = qCeil(frame.roomX0 / step) * step; x <= frame.roomX1; x += step)
+                addHorizontalLine(vertices, x, frame.roomY0, x, frame.roomY1,
+                                  frame.zFloor + 0.001, 0.006, floorGrid);
+            for (double y = qCeil(frame.roomY0 / step) * step; y <= frame.roomY1; y += step)
+                addHorizontalLine(vertices, frame.roomX0, y, frame.roomX1, y,
+                                  frame.zFloor + 0.001, 0.006, floorGrid);
+        }
+
+        // Room boundary.
         const QVector3D bottom[4] = {
             QVector3D(frame.roomX0, frame.roomY0, frame.zFloor),
             QVector3D(frame.roomX1, frame.roomY0, frame.zFloor),
@@ -1113,6 +1176,46 @@ bool Preview3DOpenGLRenderer::prepareGeometry(const Preview3DSceneFrame &frame, 
         addCylinder(vertices, connector.pos, rot, connector.radius,
                     connector.length, connector.color);
     }
+    for (const Preview3DMolletonSurfaceSnapshot &surface : frame.molletonSurfaces)
+        appendMolletonCurtainGL(vertices, surface);
+
+    if (envActive)
+    {
+        preview3d::RoomBounds room;
+        room.minX = frame.roomX0; room.maxX = frame.roomX1;
+        room.minY = frame.roomY0; room.maxY = frame.roomY1;
+        room.minZ = frame.zFloor; room.maxZ = frame.zTop;
+        const preview3d::ImportedModel &model = frame.environmentAsset->model;
+        for (const preview3d::ImportedMeshPart &part : model.parts)
+        {
+            preview3d::ImportedMaterial mat;
+            if (part.materialIndex >= 0 && part.materialIndex < model.materials.size())
+                mat = model.materials.at(part.materialIndex);
+            if (mat.alphaMode == preview3d::ImportedMaterial::AlphaMode::Blend)
+                continue;
+            const QVector<quint32> *indices = &part.indices;
+            if (frame.environmentLod >= 2 && !part.lod2Indices.isEmpty())
+                indices = &part.lod2Indices;
+            else if (frame.environmentLod >= 1 && !part.lod1Indices.isEmpty())
+                indices = &part.lod1Indices;
+            for (int i = 0; i + 2 < indices->size(); i += 3)
+            {
+                const int ia = int(indices->at(i));
+                const int ib = int(indices->at(i + 1));
+                const int ic = int(indices->at(i + 2));
+                if (ia >= part.positions.size() || ib >= part.positions.size() ||
+                    ic >= part.positions.size())
+                    continue;
+                const QVector3D a = model.worldPoint(frame.environment, room, part.positions.at(ia));
+                const QVector3D b = model.worldPoint(frame.environment, room, part.positions.at(ib));
+                const QVector3D c = model.worldPoint(frame.environment, room, part.positions.at(ic));
+                QVector3D n = QVector3D::crossProduct(b - a, c - a);
+                if (n.lengthSquared() < 1e-12f)
+                    continue;
+                addTriangle(vertices, a, b, c, n.normalized(), mat.baseColor);
+            }
+        }
+    }
 
     for (const Preview3DPropSnapshot &prop : frame.props)
     {
@@ -1132,6 +1235,22 @@ bool Preview3DOpenGLRenderer::prepareGeometry(const Preview3DSceneFrame &frame, 
     staticSig = hashDouble(staticSig, frame.zTop);
     staticSig = hashDouble(staticSig, frame.stageX);
     staticSig = hashDouble(staticSig, frame.stageY);
+    staticSig = hashValue(staticSig, envActive ? 1 : 0);
+    if (envActive)
+    {
+        staticSig = hashDouble(staticSig, frame.environment.dimensions.x());
+        staticSig = hashDouble(staticSig, frame.environment.dimensions.y());
+        staticSig = hashDouble(staticSig, frame.environment.dimensions.z());
+        staticSig = hashDouble(staticSig, frame.environment.offset.x());
+        staticSig = hashDouble(staticSig, frame.environment.offset.y());
+        staticSig = hashDouble(staticSig, frame.environment.offset.z());
+        staticSig = hashDouble(staticSig, frame.environment.yaw);
+        staticSig = hashValue(staticSig, quint64(frame.environmentLod));
+        for (QChar ch : frame.environment.sourceHash)
+            staticSig = hashValue(staticSig, ch.unicode());
+        staticSig = hashValue(staticSig,
+                              quint64(reinterpret_cast<quintptr>(frame.environmentAsset.data())));
+    }
     for (const Preview3DTrussSegmentSnapshot &segment : frame.trussSegments)
     {
         staticSig = hashDouble(staticSig, segment.a.x());
@@ -1161,6 +1280,25 @@ bool Preview3DOpenGLRenderer::prepareGeometry(const Preview3DSceneFrame &frame, 
         staticSig = hashDouble(staticSig, prop.pos.y());
         staticSig = hashDouble(staticSig, prop.pos.z());
         staticSig = hashColor(staticSig, prop.color);
+    }
+    staticSig = hashValue(staticSig, quint64(frame.molletonSurfaces.size()));
+    for (const Preview3DMolletonSurfaceSnapshot &surface : frame.molletonSurfaces)
+    {
+        staticSig = hashValue(staticSig, quint64(int(surface.side)));
+        staticSig = hashDouble(staticSig, surface.center.x());
+        staticSig = hashDouble(staticSig, surface.center.y());
+        staticSig = hashDouble(staticSig, surface.center.z());
+        staticSig = hashDouble(staticSig, surface.normal.x());
+        staticSig = hashDouble(staticSig, surface.normal.y());
+        staticSig = hashDouble(staticSig, surface.normal.z());
+        staticSig = hashDouble(staticSig, surface.tangent.x());
+        staticSig = hashDouble(staticSig, surface.tangent.y());
+        staticSig = hashDouble(staticSig, surface.tangent.z());
+        staticSig = hashDouble(staticSig, surface.width);
+        staticSig = hashDouble(staticSig, surface.height);
+        staticSig = hashDouble(staticSig, surface.topZ);
+        staticSig = hashDouble(staticSig, surface.bottomZ);
+        staticSig = hashValue(staticSig, surface.enabled ? 1 : 0);
     }
 
     QVector<GLVertex> fixtureVertices;
@@ -1250,6 +1388,16 @@ bool Preview3DOpenGLRenderer::prepareGeometry(const Preview3DSceneFrame &frame, 
                             fi.pos + rot.rotatedVector(QVector3D(lx, len * 0.5 + 0.005, lz)),
                             rot, qMax(0.006, qMin(dx, dz) * 0.36), pc);
                 }
+            }
+            if (fi.hasWhiteBar)
+            {
+                const QColor barColor = selected ? selectColor
+                        : ((live && fi.whiteBarIntensity > 0.02)
+                           ? fi.whiteBarColor : QColor(10, 10, 12));
+                addBox(fixtureVertices,
+                       fi.pos + rot.rotatedVector(QVector3D(0.0, len * 0.5 + 0.007, 0.0)),
+                       rot, QVector3D(sx * 0.9f, 0.012f, qMax(0.012, sz * 0.12)),
+                       barColor);
             }
             break;
         }
@@ -1386,7 +1534,7 @@ bool Preview3DOpenGLRenderer::prepareGeometry(const Preview3DSceneFrame &frame, 
         fixtureSig = hashColor(fixtureSig, fi.color);
         fixtureSig = hashValue(fixtureSig, fi.live ? 1 : 0);
         fixtureSig = hashDouble(fixtureSig, fi.liveIntensity);
-        fixtureSig = hashDouble(fixtureSig, fi.liveBar);
+        fixtureSig = hashDouble(fixtureSig, fi.whiteBarIntensity);
         fixtureSig = hashColor(fixtureSig, fi.liveColor);
         fixtureSig = hashValue(fixtureSig, fi.hasLight ? 1 : 0);
         fixtureSig = hashColor(fixtureSig, fi.lightColor);

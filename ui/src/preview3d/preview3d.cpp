@@ -14,6 +14,7 @@
 #include <QToolBar>
 #include <QLabel>
 #include <QComboBox>
+#include <QDoubleSpinBox>
 #include <QAction>
 #include <QIcon>
 #include <QSize>
@@ -23,6 +24,10 @@
 #include <QMessageBox>
 #include <QSysInfo>
 #include <QTextStream>
+#include <QPointer>
+#include <QFileInfo>
+#include <QTimer>
+#include <QPointer>
 
 #include "preview3d.h"
 #include "qlcconfig.h"
@@ -37,8 +42,21 @@
 #include "fixturescene.h"
 #include "visuals/screenpanel.h"
 #include "visuals/visualmanager.h"
+#include "preview3deditadapter.h"
+#include "persistence/preview3dschema.h"
+#include <QMessageBox>
 #include "stagegeometry.h"
 #include "doc.h"
+#include "mastertimer.h"
+#include "app.h"
+#include "preview3denvironmentdialog.h"
+#include "environment/environmentimportjob.h"
+#include "environment/environmentimporter.h"
+#include "environment/environmentasset.h"
+#include "environment/assetstore.h"
+#include "protocol/snapshotcodec.h"
+#include "environment/environmentimportjob.h"
+#include "persistence/preview3dschema.h"
 
 Preview3D *Preview3D::s_instance = NULL;
 
@@ -57,6 +75,7 @@ Preview3D::Preview3D(QWidget *parent, Doc *doc)
     , m_infoLabel(NULL)
     , m_renderStatusLabel(NULL)
     , m_toolbar(NULL)
+    , m_livePreviewAction(NULL)
     , m_screenAction(NULL)
     , m_settingsAction(NULL)
     , m_rendererCombo(NULL)
@@ -112,6 +131,12 @@ Preview3D::Preview3D(QWidget *parent, Doc *doc)
     m_beamPreviewAction->setToolTip(tr("Show static beams in design mode"));
     connect(m_beamPreviewAction, &QAction::toggled, this, &Preview3D::slotBeamPreviewToggled);
 
+    m_livePreviewAction = m_toolbar->addAction(AppIcons::icon("lightbulb", 24), tr("Live preview"));
+    m_livePreviewAction->setCheckable(true);
+    m_livePreviewAction->setChecked(false);
+    m_livePreviewAction->setToolTip(tr("Render live DMX / Simple Desk values while editing in Design mode"));
+    connect(m_livePreviewAction, &QAction::toggled, this, &Preview3D::slotLivePreviewToggled);
+
     m_toolbar->addSeparator();
 
     m_trussAction = m_toolbar->addAction(AppIcons::icon("frame", 24), tr("Truss"));
@@ -143,6 +168,8 @@ Preview3D::Preview3D(QWidget *parent, Doc *doc)
     m_rendererCombo = new QComboBox(m_toolbar);
     m_rendererCombo->setObjectName("preview3dRendererCombo");
     m_rendererCombo->addItem(tr("Renderer: Auto"), int(Preview3DRenderer::Auto));
+    if (Preview3DRenderBackendFactory::vulkanBackendAvailable())
+        m_rendererCombo->addItem(tr("Renderer: Vulkan"), int(Preview3DRenderer::Vulkan));
     if (Preview3DRenderBackendFactory::gpuBackendAvailable())
         m_rendererCombo->addItem(tr("Renderer: OpenGL"), int(Preview3DRenderer::Gpu));
     m_rendererCombo->addItem(tr("Renderer: Software"), int(Preview3DRenderer::Software));
@@ -168,6 +195,15 @@ Preview3D::Preview3D(QWidget *parent, Doc *doc)
     m_settingsAction = m_toolbar->addAction(AppIcons::icon("settings-2", 24), QString());
     m_settingsAction->setToolTip(tr("3D Preview settings and diagnostics"));
     connect(m_settingsAction, &QAction::triggered, this, &Preview3D::slotSettings);
+
+    m_environmentAction = m_toolbar->addAction(AppIcons::icon("preview-3d", 24), tr("Environment"));
+    m_environmentAction->setToolTip(tr("Import and align a 3D environment model"));
+    connect(m_environmentAction, &QAction::triggered, this, &Preview3D::slotEnvironment);
+
+    m_vrAction = m_toolbar->addAction(AppIcons::icon("vr-headset", 24), tr("Start VR"));
+    m_vrAction->setVisible(false);
+    m_vrAction->setToolTip(tr("Start the isolated OpenXR VR host"));
+    connect(m_vrAction, &QAction::triggered, this, &Preview3D::slotVrToggled);
 
     QWidget *spacer = new QWidget(m_toolbar);
     spacer->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
@@ -212,6 +248,134 @@ Preview3D::Preview3D(QWidget *parent, Doc *doc)
         connect(visuals->scene(), &ScreenScene::changed, this, &Preview3D::updateScreenPictures);
     }
 
+    m_editCommands = new Preview3DCommands(m_doc, m_trussScene, m_fixtureScene, this);
+    m_view->setEditCommands(m_editCommands);
+    m_trussPanel->setEditCommands(m_editCommands);
+    m_fixturePanel->setEditCommands(m_editCommands);
+    connect(m_editCommands, &Preview3DCommands::historyStateChanged,
+            this, &Preview3D::updateUndoActions);
+    if (m_doc != NULL)
+        connect(m_doc, &Doc::modeChanged, this, [this](Doc::Mode mode) {
+            if (m_editCommands != NULL)
+                m_editCommands->updateOperateMode();
+            if (m_vrSupervisor != NULL &&
+                m_vrSupervisor->state() == preview3d::vr::VrState::Running)
+                m_vrSupervisor->sendSettings(m_vrSettings,
+                                             mode == Doc::Operate ? 1 : 0, false);
+            updateUndoActions();
+            updateRenderStatus();
+        });
+
+    m_ambientSpin = new QDoubleSpinBox(m_toolbar);
+    m_ambientSpin->setObjectName("preview3dAmbientSpin");
+    m_ambientSpin->setRange(0.0, 100.0);
+    m_ambientSpin->setDecimals(0);
+    m_ambientSpin->setSingleStep(5.0);
+    m_ambientSpin->setSuffix(QStringLiteral(" %"));
+    m_ambientSpin->setToolTip(tr("Ambient light level (0% = fixture/emissive light only)"));
+    m_toolbar->addWidget(m_ambientSpin);
+    connect(m_ambientSpin, QOverload<double>::of(&QDoubleSpinBox::valueChanged),
+            this, [this](double value) {
+        if (m_editCommands != NULL && !m_loading)
+            m_editCommands->setAmbientLevel(value / 100.0);
+    });
+    connect(m_editCommands, &Preview3DCommands::environmentOrLightingChanged,
+            this, &Preview3D::updateSceneExtensions);
+
+    m_vrSettings = preview3d::vr::VrSettings::load();
+    m_vrSupervisor = new preview3d::vr::VrSupervisor(this);
+    m_vrSupervisor->setSettings(m_vrSettings);
+    m_vrSnapshotTimer = new QTimer(this);
+    m_vrSnapshotTimer->setSingleShot(true);
+    m_vrSnapshotTimer->setInterval(50);
+    connect(m_vrSnapshotTimer, &QTimer::timeout, this, &Preview3D::slotVrSnapshotFlush);
+    connect(m_vrSupervisor, &preview3d::vr::VrSupervisor::stateChanged, this,
+            [this](preview3d::vr::VrState, const QString &) { updateVrUi(); });
+    connect(m_vrSupervisor, &preview3d::vr::VrSupervisor::hostInfoChanged,
+            this, &Preview3D::updateVrUi);
+    connect(m_vrSupervisor, &preview3d::vr::VrSupervisor::hostStateChanged, this,
+            [this](const QString &) { updateRenderStatus(); });
+    connect(m_vrSupervisor, &preview3d::vr::VrSupervisor::hostReady, this,
+            [this]() { slotVrLiveChanged(); });
+    connect(m_vrSupervisor, &preview3d::vr::VrSupervisor::uiEventReceived, this,
+            [this](const preview3d::vr::UiEventMessage &event) {
+        if (event.name == QStringLiteral("livePreview"))
+        {
+            setLivePreviewEnabled(event.data.value("enabled").toBool());
+        }
+        else if (event.name == QStringLiteral("ambient"))
+        {
+            const bool ok = event.data.contains("value");
+            const double value = qBound(0.0, event.data.value("value").toDouble(), 1.0);
+            if (ok && m_editCommands != NULL)
+                m_editCommands->setAmbientLevel(value);
+        }
+        else if (event.name == QStringLiteral("passthrough"))
+        {
+            preview3d::vr::VrSettings updated = m_vrSettings;
+            updated.passthroughBlend = qBound(0.0, event.data.value("value").toDouble(), 1.0);
+            applyVrSettings(updated);
+        }
+        else if (event.name == QStringLiteral("mode"))
+        {
+            const bool operate = event.data.value("operate").toBool();
+            if (m_doc != NULL && !m_doc->isKiosk() &&
+                ((m_doc->mode() == Doc::Operate) != operate))
+            {
+                if (!operate && m_doc->masterTimer() != NULL &&
+                    m_doc->masterTimer()->runningFunctions() > 0)
+                    m_doc->masterTimer()->stopAllFunctions();
+                m_doc->setMode(operate ? Doc::Operate : Doc::Design);
+            }
+        }
+        else if (event.name == QStringLiteral("settings"))
+        {
+            preview3d::vr::VrSettings updated = m_vrSettings;
+            if (event.data.contains("leftHanded"))
+                updated.leftHanded = event.data.value("leftHanded").toBool();
+            if (event.data.contains("comfortVignette"))
+                updated.comfortVignette = event.data.value("comfortVignette").toBool();
+            if (event.data.contains("seatedMode"))
+                updated.seatedMode = event.data.value("seatedMode").toBool();
+            if (event.data.contains("haptics"))
+                updated.haptics = event.data.value("haptics").toBool();
+            if (event.data.contains("showBeams"))
+                updated.showBeams = event.data.value("showBeams").toBool();
+            if (event.data.contains("gridSnap"))
+                updated.gridSnap = event.data.value("gridSnap").toDouble();
+            if (event.data.contains("angleSnap"))
+                updated.angleSnap = event.data.value("angleSnap").toInt();
+            if (event.data.contains("freeLook"))
+                updated.freeLook = event.data.value("freeLook").toBool();
+            if (event.data.contains("qualityTier"))
+                updated.qualityTier = event.data.value("qualityTier").toString();
+            if (event.data.contains("renderScale"))
+                updated.renderScale = event.data.value("renderScale").toDouble();
+            applyVrSettings(updated);
+        }
+    });
+    connect(m_vrSupervisor, &preview3d::vr::VrSupervisor::editRequestReceived,
+            this, &Preview3D::slotVrEditRequest);
+    connect(m_vrSupervisor, &preview3d::vr::VrSupervisor::probeFinished, this,
+            [this](bool, const QString &summary) {
+        QMessageBox::information(this, tr("VR Setup Check"), summary);
+    });
+    connect(m_editCommands->controller(), &preview3d::Preview3DEditController::sceneChanged,
+            this, &Preview3D::slotVrSceneChanged);
+    connect(m_fixtureScene, &FixtureScene::liveChanged, this, &Preview3D::slotVrLiveChanged);
+    updateSceneExtensions();
+    updateVrUi();
+
+    m_undoAction = m_toolbar->addAction(AppIcons::icon("undo-2", 24), tr("Undo"));
+    m_undoAction->setShortcut(QKeySequence::Undo);
+    m_undoAction->setToolTip(tr("Undo the last 3D edit"));
+    connect(m_undoAction, &QAction::triggered, this, &Preview3D::slotUndo);
+    m_redoAction = m_toolbar->addAction(AppIcons::icon("redo-2", 24), tr("Redo"));
+    m_redoAction->setShortcut(QKeySequence::Redo);
+    m_redoAction->setToolTip(tr("Redo the last undone 3D edit"));
+    connect(m_redoAction, &QAction::triggered, this, &Preview3D::slotRedo);
+    updateUndoActions();
+
     m_splitter->setStretchFactor(0, 1);
     m_splitter->setStretchFactor(1, 0);
     m_splitter->setCollapsible(0, false);
@@ -227,6 +391,7 @@ Preview3D::Preview3D(QWidget *parent, Doc *doc)
     if (sg != NULL)
         connect(sg, &StageGeometry::stageChanged, this, &Preview3D::slotGeometryChanged);
 
+    preview3d::EnvironmentAssetStore::cleanupStaleCache();
     rebuildRenderBackend();
 
     refresh();
@@ -235,6 +400,9 @@ Preview3D::Preview3D(QWidget *parent, Doc *doc)
 
 Preview3D::~Preview3D()
 {
+    if (m_vrSupervisor != NULL)
+        m_vrSupervisor->stopAndWait(800);
+    cancelEnvironmentJob();
     if (m_view != NULL)
         m_view->setRenderBackend(NULL);
 
@@ -256,6 +424,14 @@ Preview3D *Preview3D::instance()
 
 void Preview3D::clearContents()
 {
+    if (m_vrSupervisor != NULL)
+    {
+        m_vrSupervisor->stopAndWait();
+        m_vrEditResults.clear();
+        m_vrEditOrder.clear();
+    }
+    if (m_vrSnapshotTimer != NULL)
+        m_vrSnapshotTimer->stop();
     m_loading = true;
     if (m_trussScene != NULL)
         m_trussScene->clear();
@@ -265,6 +441,8 @@ void Preview3D::clearContents()
         m_gridAction->setChecked(true);
     if (m_beamPreviewAction != NULL)
         m_beamPreviewAction->setChecked(false);
+    if (m_livePreviewAction != NULL)
+        m_livePreviewAction->setChecked(false);
     if (m_trussAction != NULL)
         m_trussAction->setChecked(false);
     if (m_fixtureAction != NULL)
@@ -272,6 +450,27 @@ void Preview3D::clearContents()
     if (m_view != NULL)
         m_view->resetView();
     m_loading = false;
+    cancelEnvironmentJob();
+    m_environmentAsset.clear();
+    m_environmentFallbackNotice.clear();
+    m_loadedEnvironmentHash.clear();
+    m_loadedEnvironmentNotice.clear();
+    m_vrSettings = preview3d::vr::VrSettings::load();
+    if (m_vrSupervisor != NULL)
+        m_vrSupervisor->setSettings(m_vrSettings);
+    if (m_editCommands != NULL)
+    {
+        m_editCommands->rebuildSceneFromUi(true);
+        preview3d::LightingSettings lighting;
+        lighting.ambientLevel = preview3d::Preview3DSchema::kDefaultAmbient;
+        m_editCommands->loadSceneExtensions(lighting, preview3d::EnvironmentDesc());
+    }
+    m_newerSchema = false;
+    m_schemaWarning.clear();
+    m_allowNewerSchemaSave = false;
+    updateUndoActions();
+    updateSceneExtensions();
+    updateVrUi();
 }
 
 void Preview3D::slotRendererChanged(int index)
@@ -303,13 +502,32 @@ void Preview3D::slotSettings()
 {
     Preview3DSettingsDialog dialog(m_renderSettings,
                                    Preview3DRenderBackendFactory::gpuBackendAvailable(),
-                                   diagnosticsText(), this);
+                                   diagnosticsText(),
+                                   m_vrSettings,
+                                   preview3d::vr::VrSupervisor::buildSupportsVr(),
+                                   m_vrSupervisor != NULL &&
+                                       m_vrSupervisor->passthroughCurrentlyAvailable(),
+                                   m_vrSupervisor != NULL
+                                       ? m_vrSupervisor->passthroughExplanation()
+                                       : QString(),
+                                   this);
     connect(&dialog, &Preview3DSettingsDialog::capturePreviewRequested,
             this, &Preview3D::slotCapturePreview);
+    connect(&dialog, &Preview3DSettingsDialog::setupCheckRequested, this,
+            [this]() { if (m_vrSupervisor != NULL) m_vrSupervisor->checkSetup(); });
+    bool openEnvironment = false;
+    connect(&dialog, &Preview3DSettingsDialog::environmentRequested, this,
+            [&dialog, &openEnvironment]() {
+        openEnvironment = true;
+        dialog.accept();
+    });
     if (dialog.exec() != QDialog::Accepted)
         return;
 
     applyRenderSettings(dialog.settings());
+    applyVrSettings(dialog.vrSettings());
+    if (openEnvironment)
+        showEnvironmentDialog();
 }
 
 void Preview3D::slotCapturePreview()
@@ -436,6 +654,15 @@ void Preview3D::updateRenderStatus()
             text += tr("  \u00b7  GPU fallback");
         if (m_renderDiagnostic.isEmpty() == false)
             text += tr("  \u00b7  %1").arg(m_renderDiagnostic);
+        if (m_doc != NULL && m_doc->mode() == Doc::Design &&
+            m_fixtureScene != NULL && m_fixtureScene->isLivePreview())
+            text += tr("  \u00b7  Live preview (Design)");
+        if (m_newerSchema)
+            text += tr("  \u00b7  Newer schema loaded");
+        if (!m_environmentFallbackNotice.isEmpty())
+            text += tr("  \u00b7  Environment fallback: cuboid");
+        if (m_vrSettings.enabled && m_vrSupervisor != NULL)
+            text += tr("  \u00b7  %1").arg(m_vrSupervisor->stateText());
     }
     m_renderStatusLabel->setText(text);
     m_renderStatusLabel->setToolTip(diagnosticsText());
@@ -494,6 +721,39 @@ QString Preview3D::diagnosticsText() const
                  .arg(stats.fixtures).arg(stats.trussSegments);
     }
 
+    if (m_editCommands != NULL)
+    {
+        const preview3d::EnvironmentDesc env = m_editCommands->environmentDesc();
+        lines << tr("Environment: mode=%1, source=%2, name=%3")
+                 .arg(env.mode == preview3d::EnvironmentMode::Imported ? tr("imported") : tr("cuboid"))
+                 .arg(env.mode == preview3d::EnvironmentMode::Cuboid ? tr("n/a")
+                      : (env.embedded ? tr("embedded") : tr("linked")))
+                 .arg(env.name.isEmpty() ? tr("none") : env.name);
+        if (env.mode == preview3d::EnvironmentMode::Imported)
+        {
+            lines << tr("Environment size: %1 x %2 x %3 m; offset (%4, %5, %6); yaw %7; collision %8")
+                     .arg(env.dimensions.x(), 0, 'f', 2).arg(env.dimensions.y(), 0, 'f', 2)
+                     .arg(env.dimensions.z(), 0, 'f', 2)
+                     .arg(env.offset.x(), 0, 'f', 2).arg(env.offset.y(), 0, 'f', 2)
+                     .arg(env.offset.z(), 0, 'f', 2).arg(env.yaw, 0, 'f', 1)
+                     .arg(env.collision ? tr("on") : tr("off"));
+            if (m_environmentAsset != NULL && m_environmentAsset->isValid())
+                lines << tr("Environment asset: %1 triangles, %2 parts, %3 materials, %4 textures, hash %5")
+                         .arg(m_environmentAsset->triangleCount())
+                         .arg(m_environmentAsset->partCount())
+                         .arg(m_environmentAsset->materialCount())
+                         .arg(m_environmentAsset->textureCount())
+                         .arg(m_environmentAsset->hash);
+            else
+                lines << tr("Environment asset: unavailable");
+        }
+        lines << tr("Environment fallback: %1")
+                 .arg(m_environmentFallbackNotice.isEmpty() ? tr("none") : m_environmentFallbackNotice);
+    }
+
+    if (m_vrSupervisor != NULL)
+        lines << m_vrSupervisor->diagnosticsText();
+
     return lines.join(QStringLiteral("\n"));
 }
 
@@ -505,8 +765,13 @@ void Preview3D::slotTrussSceneChanged()
     // Only real user edits mark the project dirty; loading/clearing does not.
     if (m_loading)
         return;
+    if (m_editCommands != NULL && m_editCommands->isApplying())
+        return;
+    if (m_editCommands != NULL)
+        m_editCommands->notifyExternalFromUi();
     if (m_doc != NULL)
         m_doc->setModified();
+    updateUndoActions();
 }
 
 void Preview3D::slotFixtureSceneChanged()
@@ -515,13 +780,31 @@ void Preview3D::slotFixtureSceneChanged()
     // the project just like a truss edit does. Loading/clearing does not.
     if (m_loading)
         return;
+    if (m_editCommands != NULL && m_editCommands->isApplying())
+        return;
+    if (m_editCommands != NULL)
+        m_editCommands->notifyExternalFromUi(false, true);
     if (m_doc != NULL)
         m_doc->setModified();
+    updateUndoActions();
 }
 
 bool Preview3D::saveXML(QXmlStreamWriter *doc) const
 {
+    if (m_newerSchema && !m_allowNewerSchemaSave)
+    {
+        const QMessageBox::StandardButton answer = QMessageBox::question(
+                    const_cast<Preview3D *>(this),
+                    tr("Newer 3D Preview schema"),
+                    tr("%1\n\nSave anyway?").arg(m_schemaWarning),
+                    QMessageBox::Yes | QMessageBox::No, QMessageBox::No);
+        if (answer != QMessageBox::Yes)
+            return false;
+        m_allowNewerSchemaSave = true;
+    }
+
     doc->writeStartElement(KXMLQLCPreview3D);
+    preview3d::Preview3DSchema::writeSchemaVersion(doc);
 
     double yaw = 0.0, pitch = 0.0, dist = 0.0;
     QVector3D target;
@@ -536,6 +819,7 @@ bool Preview3D::saveXML(QXmlStreamWriter *doc) const
     doc->writeAttribute("TargetZ", QString::number(target.z(), 'g', 8));
     doc->writeAttribute("Grid", (m_gridAction != NULL && m_gridAction->isChecked()) ? "true" : "false");
     doc->writeAttribute("BeamPreview", (m_beamPreviewAction != NULL && m_beamPreviewAction->isChecked()) ? "true" : "false");
+    doc->writeAttribute("LivePreview", (m_livePreviewAction != NULL && m_livePreviewAction->isChecked()) ? "true" : "false");
     doc->writeAttribute("Panel", (m_trussAction != NULL && m_trussAction->isChecked()) ? "true" : "false");
 
     if (m_trussScene != NULL)
@@ -543,6 +827,37 @@ bool Preview3D::saveXML(QXmlStreamWriter *doc) const
 
     if (m_fixtureScene != NULL)
         m_fixtureScene->saveXML(doc);
+
+    if (m_editCommands != NULL)
+    {
+        const preview3d::LightingSettings lighting = m_editCommands->lightingSettings();
+        if (!preview3d::Preview3DSchema::isDefaultLighting(lighting))
+            preview3d::Preview3DSchema::writeLighting(doc, lighting);
+        const preview3d::EnvironmentDesc environment = m_editCommands->environmentDesc();
+        if (!preview3d::Preview3DSchema::isDefaultEnvironment(environment))
+        {
+            QByteArray assetBytes;
+            if (environment.mode == preview3d::EnvironmentMode::Imported &&
+                environment.embedded && !environment.sourceHash.isEmpty())
+            {
+                if (m_environmentAsset != NULL && m_environmentAsset->isValid() &&
+                    m_environmentAsset->hash == environment.sourceHash)
+                    assetBytes = m_environmentAsset->bytes;
+                else
+                {
+                    const QSharedPointer<const preview3d::EnvironmentAsset> cached =
+                            preview3d::EnvironmentAsset::fromStore(environment.sourceHash);
+                    if (cached != NULL)
+                        assetBytes = cached->bytes;
+                }
+            }
+            preview3d::Preview3DSchema::writeEnvironment(doc, environment, assetBytes);
+        }
+        if (!preview3d::Preview3DSchema::isDefaultMolleton(m_editCommands->molletonSides()))
+            preview3d::Preview3DSchema::writeMolleton(doc, m_editCommands->molletonSides());
+    }
+
+    m_vrSettings.writeXml(doc);
 
     doc->writeEndElement(); // Preview3D
     return true;
@@ -559,7 +874,21 @@ bool Preview3D::loadXML(QXmlStreamReader &root)
     const QXmlStreamAttributes a = root.attributes();
     const bool grid = (a.value("Grid") != "false");
     const bool beamPreview = (a.value("BeamPreview") == "true");
+    const bool livePreview = (a.value("LivePreview") == "true");
     const bool panel = (a.value("Panel") == "true");
+    const int schemaVersion = preview3d::Preview3DSchema::readSchemaVersion(a);
+    m_newerSchema = schemaVersion > preview3d::Preview3DSchema::kCurrentVersion;
+    m_schemaWarning = m_newerSchema
+            ? preview3d::Preview3DSchema::newerVersionWarning(schemaVersion) : QString();
+    m_allowNewerSchemaSave = false;
+    preview3d::LightingSettings lighting;
+    preview3d::EnvironmentDesc environment;
+    QByteArray environmentAssetBytes;
+    QString environmentError;
+    bool environmentReadOk = true;
+    quint8 molletonSides = 0;
+    preview3d::vr::VrSettings projectVrSettings = m_vrSettings;
+    bool projectVrPresent = false;
 
     m_loading = true;
 
@@ -585,6 +914,24 @@ bool Preview3D::loadXML(QXmlStreamReader &root)
             else
                 root.skipCurrentElement();
         }
+        else if (root.name() == KXMLQLCPreview3DLighting)
+        {
+            preview3d::Preview3DSchema::readLighting(root, lighting);
+        }
+        else if (root.name() == KXMLQLCPreview3DEnvironment)
+        {
+            environmentReadOk = preview3d::Preview3DSchema::readEnvironment(
+                        root, environment, &environmentAssetBytes, &environmentError);
+        }
+        else if (root.name() == KXMLQLCPreview3DMolleton)
+        {
+            preview3d::Preview3DSchema::readMolleton(root, molletonSides);
+        }
+        else if (root.name() == KXMLQLCPreview3DVR)
+        {
+            preview3d::vr::VrSettings::readXml(root, projectVrSettings,
+                                               &projectVrPresent);
+        }
         else
         {
             root.skipCurrentElement();
@@ -598,6 +945,8 @@ bool Preview3D::loadXML(QXmlStreamReader &root)
         m_gridAction->setChecked(grid);
     if (m_beamPreviewAction != NULL)
         m_beamPreviewAction->setChecked(beamPreview);
+    if (m_livePreviewAction != NULL)
+        m_livePreviewAction->setChecked(livePreview);
     if (m_trussAction != NULL)
         m_trussAction->setChecked(panel);
 
@@ -616,6 +965,43 @@ bool Preview3D::loadXML(QXmlStreamReader &root)
     }
 
     m_loading = false;
+    cancelEnvironmentJob();
+    m_environmentAsset.clear();
+    m_loadedEnvironmentHash = environment.sourceHash;
+    m_loadedEnvironmentNotice.clear();
+    if (!environmentAssetBytes.isEmpty())
+    {
+        if (environment.sourceHash.isEmpty())
+            environment.sourceHash = preview3d::environmentHash(environmentAssetBytes);
+        QSharedPointer<const preview3d::EnvironmentAsset> asset;
+        QString assetError;
+        if (!preview3d::EnvironmentAsset::store(environmentAssetBytes, asset, &assetError) ||
+            asset == NULL || asset->hash != environment.sourceHash)
+        {
+            m_loadedEnvironmentNotice = tr("Embedded environment asset is corrupt or has a hash mismatch; using the room cuboid.");
+        }
+    }
+    if (!environmentReadOk && m_loadedEnvironmentNotice.isEmpty())
+    {
+        m_loadedEnvironmentNotice = environmentError.isEmpty()
+                ? tr("Environment asset is corrupt; using the room cuboid.")
+                : tr("Environment asset is corrupt (%1); using the room cuboid.").arg(environmentError);
+    }
+    if (environment.mode == preview3d::EnvironmentMode::Imported && environment.embedded &&
+        environmentAssetBytes.isEmpty() && m_loadedEnvironmentNotice.isEmpty())
+    {
+        m_loadedEnvironmentNotice = tr("Embedded environment asset is missing; using the room cuboid.");
+    }
+    if (m_editCommands != NULL)
+    {
+        m_editCommands->rebuildSceneFromUi(true);
+        m_editCommands->loadSceneExtensions(lighting, environment, molletonSides);
+    }
+    if (projectVrPresent)
+        applyVrSettings(projectVrSettings, false, false);
+    updateUndoActions();
+    updateSceneExtensions();
+    updateRenderStatus();
     return true;
 }
 
@@ -636,16 +1022,615 @@ void Preview3D::slotReset()
         m_view->resetView();
 }
 
+bool Preview3D::undo()
+{
+    return (m_editCommands != NULL) && m_editCommands->undo();
+}
+
+bool Preview3D::redo()
+{
+    return (m_editCommands != NULL) && m_editCommands->redo();
+}
+
+void Preview3D::slotUndo()
+{
+    undo();
+}
+
+void Preview3D::slotRedo()
+{
+    redo();
+}
+
+void Preview3D::updateUndoActions()
+{
+    const bool operate = (m_doc != NULL && m_doc->mode() == Doc::Operate);
+    if (m_undoAction != NULL)
+        m_undoAction->setEnabled(!operate && m_editCommands != NULL &&
+                                 m_editCommands->controller()->canUndo());
+    if (m_redoAction != NULL)
+        m_redoAction->setEnabled(!operate && m_editCommands != NULL &&
+                                 m_editCommands->controller()->canRedo());
+}
+
+void Preview3D::updateSceneExtensions()
+{
+    if (m_editCommands == NULL)
+        return;
+    const double ambient = m_editCommands->lightingSettings().ambientLevel;
+    if (m_ambientSpin != NULL)
+    {
+        QSignalBlocker blocker(m_ambientSpin);
+        m_ambientSpin->setValue(qBound(0.0, ambient * 100.0, 100.0));
+    }
+    if (m_view != NULL)
+        m_view->setAmbientLevel(ambient);
+    refreshEnvironment();
+}
+
+preview3d::EnvironmentDesc Preview3D::environmentDescriptor() const
+{
+    return (m_editCommands != NULL) ? m_editCommands->environmentDesc()
+                                    : preview3d::EnvironmentDesc();
+}
+
+QString Preview3D::projectDirectory() const
+{
+    if (m_doc == NULL)
+        return QString();
+    App *app = qobject_cast<App *>(m_doc->parent());
+    if (app != NULL && !app->fileName().isEmpty())
+        return QFileInfo(app->fileName()).absolutePath();
+    return QString();
+}
+
+QString Preview3D::resolveLinkedPath(const QString &path) const
+{
+    if (path.isEmpty())
+        return QString();
+    const QFileInfo info(path);
+    if (info.isAbsolute())
+        return info.absoluteFilePath();
+    QString base = projectDirectory();
+    if (base.isEmpty())
+        base = QDir::currentPath();
+    return QDir(base).absoluteFilePath(path);
+}
+
+void Preview3D::cancelEnvironmentJob()
+{
+    ++m_environmentGeneration;
+    if (m_environmentJob != NULL)
+    {
+        preview3d::EnvironmentImportJob *job = m_environmentJob;
+        m_environmentJob = NULL;
+        job->cancel();
+        job->wait();
+        job->disconnect(this);
+        delete job;
+    }
+    m_environmentJobPath.clear();
+    m_environmentJobHash.clear();
+    m_environmentJobExpectedHash.clear();
+}
+
+void Preview3D::startLinkedEnvironmentImport(const preview3d::EnvironmentDesc &environment,
+                                             const QString &resolvedPath,
+                                             const QString &rawHash)
+{
+    cancelEnvironmentJob();
+    preview3d::EnvironmentImportOptions options;
+    options.uniformScale = false;
+    if (environment.dimensions.x() > 0.01f && environment.dimensions.y() > 0.01f &&
+        environment.dimensions.z() > 0.01f)
+        options.targetDimensions = environment.dimensions;
+    m_environmentJob = new preview3d::EnvironmentImportJob(resolvedPath, options, this);
+    m_environmentJobPath = resolvedPath;
+    m_environmentJobHash = rawHash;
+    m_environmentJobExpectedHash = environment.sourceHash;
+    const quint64 generation = ++m_environmentGeneration;
+    QPointer<preview3d::EnvironmentImportJob> guard(m_environmentJob);
+    const QString expectedHash = environment.sourceHash;
+    connect(m_environmentJob, &preview3d::EnvironmentImportJob::importFinished,
+            this, [this, guard, generation, expectedHash](const preview3d::EnvironmentImportResult &result) {
+        if (guard.isNull())
+            return;
+        preview3d::EnvironmentImportJob *job = guard.data();
+        job->wait();
+        if (m_environmentJob == job)
+            m_environmentJob = NULL;
+        job->disconnect(this);
+        job->deleteLater();
+        if (generation != m_environmentGeneration)
+            return;
+        m_environmentJobPath.clear();
+        m_environmentJobHash.clear();
+        m_environmentJobExpectedHash.clear();
+        if (!result.ok)
+        {
+            m_loadedEnvironmentHash = expectedHash;
+            m_loadedEnvironmentNotice = tr("Linked environment import failed (%1); using the room cuboid.")
+                    .arg(result.error.message);
+            refreshEnvironment();
+            return;
+        }
+        if (!expectedHash.isEmpty() && result.hash != expectedHash)
+        {
+            m_loadedEnvironmentHash = expectedHash;
+            m_loadedEnvironmentNotice = tr("Linked environment file changed or normalizes differently than the saved asset; using the room cuboid.");
+            refreshEnvironment();
+            return;
+        }
+        QSharedPointer<const preview3d::EnvironmentAsset> asset;
+        QString storeError;
+        if (!preview3d::EnvironmentAsset::store(result.asset, asset, &storeError))
+        {
+            m_loadedEnvironmentHash = expectedHash;
+            m_loadedEnvironmentNotice = tr("Linked environment asset could not be cached (%1); using the room cuboid.")
+                    .arg(storeError);
+            refreshEnvironment();
+            return;
+        }
+        if (m_loadedEnvironmentHash == expectedHash)
+            m_loadedEnvironmentNotice.clear();
+        refreshEnvironment();
+    });
+    m_environmentJob->start();
+}
+
+void Preview3D::refreshEnvironment()
+{
+    if (m_environmentRefreshing || m_editCommands == NULL || m_view == NULL)
+        return;
+    m_environmentRefreshing = true;
+    const preview3d::EnvironmentDesc env = m_editCommands->environmentDesc();
+    QSharedPointer<const preview3d::EnvironmentAsset> asset;
+    QString notice;
+
+    if (env.mode == preview3d::EnvironmentMode::Cuboid)
+    {
+        cancelEnvironmentJob();
+        notice.clear();
+    }
+    else if (env.embedded)
+    {
+        cancelEnvironmentJob();
+        if (!env.sourceHash.isEmpty())
+            asset = preview3d::EnvironmentAsset::fromStore(env.sourceHash);
+        if (asset == NULL)
+        {
+            if (m_loadedEnvironmentHash == env.sourceHash &&
+                !m_loadedEnvironmentNotice.isEmpty())
+                notice = m_loadedEnvironmentNotice;
+            else
+                notice = tr("Embedded environment asset is missing or corrupt; using the room cuboid.");
+        }
+    }
+    else
+    {
+        const QString resolved = resolveLinkedPath(env.linkedPath);
+        if (resolved.isEmpty() || !QFileInfo::exists(resolved))
+        {
+            cancelEnvironmentJob();
+            notice = tr("Linked environment file is missing (%1); using the room cuboid.")
+                    .arg(env.linkedPath.isEmpty() ? tr("no path") : env.linkedPath);
+        }
+        else
+        {
+            const QString rawHash = preview3d::EnvironmentAsset::fileHash(resolved);
+            if (!env.linkedHash.isEmpty() && rawHash != env.linkedHash)
+            {
+                cancelEnvironmentJob();
+                notice = tr("Linked environment file changed (hash mismatch): %1. Using the room cuboid.")
+                        .arg(env.linkedPath);
+            }
+            else if (!env.sourceHash.isEmpty())
+            {
+                asset = preview3d::EnvironmentAsset::fromStore(env.sourceHash);
+            }
+            if (asset != NULL)
+            {
+                cancelEnvironmentJob();
+            }
+            else if (notice.isEmpty() &&
+                     m_loadedEnvironmentHash == env.sourceHash &&
+                     !m_loadedEnvironmentNotice.isEmpty())
+            {
+                cancelEnvironmentJob();
+                notice = m_loadedEnvironmentNotice;
+            }
+            else if (notice.isEmpty())
+            {
+                if (m_environmentJob != NULL &&
+                    m_environmentJobPath == QFileInfo(resolved).absoluteFilePath() &&
+                    m_environmentJobHash == rawHash)
+                {
+                    notice = tr("Loading linked environment: %1...")
+                            .arg(env.name.isEmpty() ? env.linkedPath : env.name);
+                }
+                else
+                {
+                    startLinkedEnvironmentImport(env, resolved, rawHash);
+                    notice = tr("Loading linked environment: %1...")
+                            .arg(env.name.isEmpty() ? env.linkedPath : env.name);
+                }
+            }
+        }
+    }
+
+    m_environmentAsset = asset;
+    m_environmentApplied = env;
+    m_environmentFallbackNotice = notice;
+    QSharedPointer<const preview3d::EnvironmentAsset> viewAsset;
+    if (asset != NULL && asset->isValid() &&
+        env.mode == preview3d::EnvironmentMode::Imported)
+        viewAsset = asset;
+    m_view->setEnvironment(env, viewAsset, notice);
+    refreshEnvironmentDialogState();
+    updateRenderStatus();
+    m_environmentRefreshing = false;
+}
+
+void Preview3D::refreshEnvironmentDialogState()
+{
+    if (m_environmentDialog == NULL)
+        return;
+    preview3d::RoomBounds room;
+    StageGeometry *sg = StageGeometry::instance();
+    if (sg != NULL)
+    {
+        const StageGeom::Room r = sg->room();
+        const StageGeom::Stage st = sg->stage();
+        room.minX = r.minX(); room.maxX = r.maxX();
+        room.minY = r.minY(); room.maxY = r.maxY();
+        room.minZ = r.minZ(); room.maxZ = r.maxZ();
+        room.stageX = st.sx(); room.stageY = st.sy();
+    }
+    m_environmentDialog->setCurrentState(m_editCommands ? m_editCommands->environmentDesc()
+                                                       : preview3d::EnvironmentDesc(),
+                                         m_environmentAsset,
+                                         m_environmentFallbackNotice,
+                                         room, projectDirectory());
+}
+
+void Preview3D::showEnvironmentDialog()
+{
+    if (m_environmentDialog == NULL)
+    {
+        m_environmentDialog = new Preview3DEnvironmentDialog(this);
+        m_environmentDialog->setAttribute(Qt::WA_DeleteOnClose, false);
+        connect(m_environmentDialog, &Preview3DEnvironmentDialog::environmentEdited,
+                this, &Preview3D::slotEnvironmentEdited);
+        connect(m_environmentDialog, &Preview3DEnvironmentDialog::environmentApplyRequested,
+                this, &Preview3D::slotEnvironmentApplyRequested);
+        connect(m_environmentDialog, &QObject::destroyed, this, [this]() {
+            m_environmentDialog = NULL;
+        });
+    }
+    refreshEnvironmentDialogState();
+    m_environmentDialog->show();
+    m_environmentDialog->raise();
+    m_environmentDialog->activateWindow();
+}
+
+void Preview3D::slotEnvironment()
+{
+    showEnvironmentDialog();
+}
+
+void Preview3D::slotEnvironmentEdited(const preview3d::EnvironmentDesc &environment)
+{
+    if (m_editCommands == NULL || m_loading)
+        return;
+    if (!m_editCommands->setEnvironment(environment))
+        refreshEnvironmentDialogState();
+}
+
+void Preview3D::slotEnvironmentApplyRequested(const preview3d::EnvironmentDesc &environment,
+                                              const QByteArray &assetBytes,
+                                              const QString &linkedPath,
+                                              const QString &linkedHash)
+{
+    preview3d::EnvironmentDesc env = environment;
+    env.mode = preview3d::EnvironmentMode::Imported;
+    QSharedPointer<const preview3d::EnvironmentAsset> asset;
+    QString notice;
+    if (env.embedded)
+    {
+        env.linkedPath.clear();
+        env.linkedHash.clear();
+        if (assetBytes.isEmpty())
+        {
+            notice = tr("Imported environment asset is empty; using the room cuboid.");
+        }
+        else
+        {
+            QString err;
+            if (!preview3d::EnvironmentAsset::store(assetBytes, asset, &err))
+            {
+                notice = tr("Imported environment asset is invalid (%1); using the room cuboid.")
+                        .arg(err);
+            }
+            else
+            {
+                env.sourceHash = asset->hash;
+                m_loadedEnvironmentHash = env.sourceHash;
+                m_loadedEnvironmentNotice.clear();
+            }
+        }
+    }
+    else
+    {
+        env.embedded = false;
+        env.linkedPath = linkedPath;
+        env.linkedHash = linkedHash;
+        const QString resolved = resolveLinkedPath(linkedPath);
+        if (resolved.isEmpty() || !QFileInfo::exists(resolved) ||
+            preview3d::EnvironmentAsset::fileHash(resolved) != linkedHash)
+        {
+            notice = tr("Linked environment file is missing or changed; using the room cuboid.");
+        }
+        else if (!assetBytes.isEmpty())
+        {
+            QString err;
+            if (!preview3d::EnvironmentAsset::store(assetBytes, asset, &err) ||
+                asset == NULL)
+            {
+                notice = tr("Imported environment asset is invalid (%1); using the room cuboid.")
+                        .arg(err);
+            }
+            else if (!env.sourceHash.isEmpty() && asset->hash != env.sourceHash)
+            {
+                notice = tr("Imported environment asset hash mismatch; using the room cuboid.");
+            }
+            else
+            {
+                env.sourceHash = asset->hash;
+                m_loadedEnvironmentHash = env.sourceHash;
+                m_loadedEnvironmentNotice.clear();
+            }
+        }
+    }
+    if (!notice.isEmpty())
+    {
+        m_loadedEnvironmentHash = env.sourceHash;
+        m_loadedEnvironmentNotice = notice;
+    }
+    if (m_editCommands != NULL)
+    {
+        if (!m_editCommands->setEnvironment(env))
+            refreshEnvironmentDialogState();
+    }
+    else
+    {
+        refreshEnvironment();
+    }
+}
+
+void Preview3D::applyVrSettings(const preview3d::vr::VrSettings &settings,
+                                bool persistGlobal, bool markDocument)
+{
+    preview3d::vr::VrSettings normalized = settings;
+    normalized.normalize();
+    const bool changed = (normalized != m_vrSettings);
+    m_vrSettings = normalized;
+    if (changed && persistGlobal)
+        m_vrSettings.save();
+    if (changed && markDocument && m_doc != NULL)
+        m_doc->setModified();
+    if (m_vrSupervisor != NULL)
+        m_vrSupervisor->setSettings(m_vrSettings);
+    updateVrUi();
+}
+
+void Preview3D::updateVrUi()
+{
+    if (m_vrAction != NULL)
+    {
+        const bool show = preview3d::vr::VrSupervisor::buildSupportsVr() &&
+                m_vrSettings.enabled;
+        m_vrAction->setVisible(show);
+        if (m_vrSupervisor != NULL)
+        {
+            const preview3d::vr::VrState state = m_vrSupervisor->state();
+            const bool stopping = state == preview3d::vr::VrState::Stopping;
+            const bool active = state == preview3d::vr::VrState::Starting ||
+                    state == preview3d::vr::VrState::Running || stopping;
+            m_vrAction->setText(active ? tr("Stop VR") : tr("Start VR"));
+            m_vrAction->setIcon(AppIcons::icon(active ? "power-off" : "vr-headset", 24));
+            m_vrAction->setEnabled(stopping ? false :
+                                   (state == preview3d::vr::VrState::Available ||
+                                    state == preview3d::vr::VrState::Failed ||
+                                    state == preview3d::vr::VrState::Starting ||
+                                    state == preview3d::vr::VrState::Running));
+            m_vrAction->setToolTip(m_vrSupervisor->stateText());
+        }
+    }
+    updateRenderStatus();
+}
+
+QByteArray Preview3D::buildVrSceneSnapshot() const
+{
+    if (m_editCommands == NULL)
+        return QByteArray();
+    preview3d::Preview3DScene scene = m_editCommands->controller()->scene();
+    if (m_gridAction != NULL)
+        scene.gridVisible = m_gridAction->isChecked();
+    if (m_beamPreviewAction != NULL)
+        scene.beamPreview = m_beamPreviewAction->isChecked();
+    if (m_livePreviewAction != NULL)
+        scene.livePreview = m_livePreviewAction->isChecked();
+    scene.environment = m_editCommands->environmentDesc();
+    scene.lighting = m_editCommands->lightingSettings();
+    scene.assetHashes.clear();
+    if (scene.environment.mode == preview3d::EnvironmentMode::Imported &&
+        !scene.environment.sourceHash.isEmpty())
+        scene.assetHashes << scene.environment.sourceHash;
+    return preview3d::SceneSnapshotCodec::encode(scene);
+}
+
+void Preview3D::slotVrToggled()
+{
+    if (m_vrSupervisor == NULL)
+        return;
+    const preview3d::vr::VrState state = m_vrSupervisor->state();
+    if (state == preview3d::vr::VrState::Starting ||
+        state == preview3d::vr::VrState::Running ||
+        state == preview3d::vr::VrState::Stopping)
+    {
+        m_vrSupervisor->stop();
+        updateVrUi();
+        return;
+    }
+    if (!m_vrSettings.enabled)
+        return;
+    const preview3d::Preview3DScene scene =
+            m_editCommands != NULL ? m_editCommands->controller()->scene()
+                                   : preview3d::Preview3DScene();
+    preview3d::vr::VrSessionContext context;
+    context.revision = scene.revision;
+    context.mode = (m_doc != NULL && m_doc->mode() == Doc::Operate) ? 1 : 0;
+    context.sceneSnapshot = buildVrSceneSnapshot();
+    context.assetHashes = scene.assetHashes;
+    if (context.assetHashes.isEmpty() &&
+        scene.environment.mode == preview3d::EnvironmentMode::Imported &&
+        !scene.environment.sourceHash.isEmpty())
+        context.assetHashes << scene.environment.sourceHash;
+    context.cacheDir = preview3d::EnvironmentAssetStore::cacheDirectory();
+    m_vrSupervisor->setSessionContext(context);
+    m_vrSupervisor->setSettings(m_vrSettings);
+    m_vrSupervisor->start();
+    updateVrUi();
+}
+
+void Preview3D::slotVrSceneChanged()
+{
+    if (m_view != NULL)
+    {
+        m_view->invalidateOccluders();
+        m_view->update();
+    }
+    if (m_vrSupervisor == NULL || m_vrSnapshotTimer == NULL)
+        return;
+    const preview3d::vr::VrState state = m_vrSupervisor->state();
+    if (state != preview3d::vr::VrState::Starting &&
+        state != preview3d::vr::VrState::Running)
+        return;
+    if (!m_vrSnapshotTimer->isActive())
+        m_vrSnapshotTimer->start();
+}
+
+void Preview3D::slotVrSnapshotFlush()
+{
+    if (m_vrSupervisor == NULL || m_editCommands == NULL)
+        return;
+    const preview3d::vr::VrState state = m_vrSupervisor->state();
+    if (state != preview3d::vr::VrState::Starting &&
+        state != preview3d::vr::VrState::Running)
+        return;
+    const QByteArray snapshot = buildVrSceneSnapshot();
+    m_vrSupervisor->sendSceneSnapshot(m_editCommands->controller()->scene().revision,
+                                      snapshot);
+}
+
+void Preview3D::slotVrLiveChanged()
+{
+    if (m_vrSupervisor == NULL || m_fixtureScene == NULL)
+        return;
+    const preview3d::vr::VrState state = m_vrSupervisor->state();
+    if (state != preview3d::vr::VrState::Starting &&
+        state != preview3d::vr::VrState::Running)
+        return;
+    const preview3d::SceneLiveState live = m_fixtureScene->liveState();
+    const QByteArray bytes = preview3d::SceneSnapshotCodec::encodeLiveState(live);
+    m_vrSupervisor->sendLiveState(live.sequence, int(live.source), bytes);
+}
+
+void Preview3D::slotVrEditRequest(const preview3d::vr::EditRequestMessage &request)
+{
+    if (m_vrSupervisor == NULL || m_editCommands == NULL)
+        return;
+    auto it = m_vrEditResults.constFind(request.transactionId);
+    if (it != m_vrEditResults.constEnd())
+    {
+        m_vrSupervisor->sendEditResult(it.value());
+        return;
+    }
+    preview3d::EditCommand command;
+    preview3d::EditResult result;
+    if (request.commandType == QStringLiteral("Undo") ||
+        request.commandType == QStringLiteral("Redo"))
+    {
+        const bool ok = request.commandType == QStringLiteral("Undo")
+                ? m_editCommands->undo() : m_editCommands->redo();
+        result.accepted = ok;
+        result.code = ok ? preview3d::EditResult::Ok : preview3d::EditResult::NotFound;
+        result.reason = ok ? QString() : (request.commandType == QStringLiteral("Undo")
+                                          ? tr("nothing to undo") : tr("nothing to redo"));
+        result.revision = m_editCommands->controller()->scene().revision;
+    }
+    else if (!preview3d::commandTypeFromName(request.commandType, command.type))
+    {
+        result.code = preview3d::EditResult::InvalidCommand;
+        result.reason = tr("Unknown VR edit command: %1").arg(request.commandType);
+        result.accepted = false;
+        result.revision = m_editCommands->controller()->scene().revision;
+    }
+    else
+    {
+        command.params = request.params;
+        command.baseRevision = request.baseRevision;
+        result = m_editCommands->controller()->apply(command);
+    }
+    preview3d::vr::EditResultMessage message;
+    message.transactionId = request.transactionId;
+    message.accepted = result.accepted;
+    message.code = int(result.code);
+    message.reason = result.reason;
+    message.revision = result.revision;
+    if (result.accepted && m_doc != NULL)
+        m_doc->setModified();
+    m_vrSupervisor->sendEditResult(message);
+    m_vrEditResults.insert(request.transactionId, message);
+    m_vrEditOrder << request.transactionId;
+    while (m_vrEditOrder.size() > 128)
+        m_vrEditResults.remove(m_vrEditOrder.takeFirst());
+    updateUndoActions();
+}
+
+bool Preview3D::isLivePreviewEnabled() const
+{
+    return (m_livePreviewAction != NULL) && m_livePreviewAction->isChecked();
+}
+
+void Preview3D::setLivePreviewEnabled(bool on)
+{
+    if (m_livePreviewAction != NULL)
+        m_livePreviewAction->setChecked(on);
+    else if (m_fixtureScene != NULL)
+        m_fixtureScene->setLivePreview(on);
+}
+
+void Preview3D::slotLivePreviewToggled(bool on)
+{
+    if (m_fixtureScene != NULL)
+        m_fixtureScene->setLivePreview(on);
+    slotVrSceneChanged();
+    updateRenderStatus();
+}
+
 void Preview3D::slotGridToggled(bool on)
 {
     if (m_view != NULL)
         m_view->setGridVisible(on);
+    slotVrSceneChanged();
 }
 
 void Preview3D::slotBeamPreviewToggled(bool on)
 {
     if (m_view != NULL)
         m_view->setBeamPreview(on);
+    slotVrSceneChanged();
 }
 
 void Preview3D::slotTrussToggled(bool on)

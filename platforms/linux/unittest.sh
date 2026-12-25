@@ -119,9 +119,17 @@ do
     $SLEEPCMD
     # Execute the test
     pushd ${TESTDIR}/${test}
-    eval DYLD_FALLBACK_LIBRARY_PATH=../../../engine/src:../../src:$DYLD_FALLBACK_LIBRARY_PATH \
-        LD_LIBRARY_PATH=../../../engine/src:../../src:$LD_LIBRARY_PATH $TESTPREFIX ./${test}_test
-    RESULT=${?}
+    if [ -x "./${test}_test" ]; then
+        eval DYLD_FALLBACK_LIBRARY_PATH=../../../engine/src:../../src:$DYLD_FALLBACK_LIBRARY_PATH \
+            LD_LIBRARY_PATH=../../../engine/src:../../src:$LD_LIBRARY_PATH $TESTPREFIX ./${test}_test
+        RESULT=${?}
+    elif [ -x "./test.sh" ]; then
+        eval $TESTPREFIX ./test.sh
+        RESULT=${?}
+    else
+        echo "Skipping ${test}: no test executable"
+        RESULT=0
+    fi
     popd
     if [ ${RESULT} != 0 ]; then
         echo "${RESULT} UI unit tests failed. Please fix before commit."

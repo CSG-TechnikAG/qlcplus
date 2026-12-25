@@ -24,6 +24,8 @@ class QDoubleSpinBox;
 class QCheckBox;
 class QPushButton;
 
+class Preview3DCommands;
+
 class FixturePanel final : public QWidget
 {
     Q_OBJECT
@@ -36,6 +38,7 @@ public:
 
     /** Room floor height: the lowest placeable fixture height. */
     void setFloorZ(double z);
+    void setEditCommands(Preview3DCommands *commands);
 
 signals:
     void selectionChanged(int id);
@@ -51,6 +54,7 @@ private:
     int currentIndex() const;
 
     FixtureScene *m_scene;
+    Preview3DCommands *m_commands = NULL;
     QListWidget *m_list;
     QDoubleSpinBox *m_xSpin;
     QDoubleSpinBox *m_ySpin;
