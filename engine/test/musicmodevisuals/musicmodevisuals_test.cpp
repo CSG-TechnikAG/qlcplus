@@ -24,6 +24,7 @@
 #include "mmpackage.h"
 #include "mmstream.h"
 #include "mmvisual.h"
+#include "mmvisualcatalog.h"
 #include "mmvisualdirector.h"
 #include "mmvisualsafety.h"
 #include "mmzip.h"
@@ -490,7 +491,7 @@ void MusicModeVisuals_Test::limiterKeepsTheAverage()
     r = limiter.update(grid(0.5), ms + 16.7, 0.03, 0.05, false, false, settings);
     QVERIFY2(r.apl <= 0.03 + 1e-4, qPrintable(QString::number(r.apl)));
     // a picture nobody could measure is not shown
-    QCOMPARE(limiter.update(LightGrid(), ms, 0.5, 0.7, false, false, settings).finalGain, 0.0);
+    QCOMPARE(limiter.update(LightGrid(), ms, 0.5, 0.7, false, false, settings).gain, 0.0);
 }
 
 void MusicModeVisuals_Test::limiterStopsFlashes_data()
@@ -526,7 +527,8 @@ void MusicModeVisuals_Test::limiterStopsFlashes()
             shown << limiter.shown();
             most = qMax(most, double(limiter.shown().luma.first()));
             mostRed = qMax(mostRed, double(limiter.shown().red.first()));
-            QVERIFY(r.blend >= 0.0 && r.blend <= 1.0);
+            for (float k : r.local)
+                QVERIFY(k >= 0.0f && k <= 1.0f);
         }
         const int flashes = countFlashes(shown, frameMs);
         if (allowed)
@@ -953,9 +955,11 @@ void MusicModeVisuals_Test::partsKeepTheirWorld()
     play(m_doc, engine, &director, songStream(madeUpTrack(), analysis, kBpm, 0.0, kOutro - 1.0), 0.0, true, [&](const Frame &f)
     {
         const auto middle = [&f](double from, double to) { return f.pos > from + 2.0 && f.pos < to - 4.0; };
+        // a build gathers in the world that is there; its second half has one of its own
+        const bool rising = f.p.part == CPartBuildB;
         const char *part = middle(kDrop1, kBreak) ? "drop1" : (middle(kDrop2, kDrop2 + 16 * kBar) ? "drop2"
-                         : (middle(kBreak, kBuild2) ? "break" : (middle(kBuild1, kDrop1) ? "build1"
-                         : (middle(kBuild2, kDrop2) ? "build2" : ""))));
+                         : (middle(kBreak, kBuild2) ? "break" : (rising && middle(kBuild1, kDrop1) ? "build1"
+                         : (rising && middle(kBuild2, kDrop2) ? "build2" : ""))));
         cuts += f.p.sceneChanged ? 1 : 0;
         if (*part == 0 || f.v.plan.look == LookTechnoTunnel || f.v.plan.look == LookStrobeStorm)
             return;
@@ -969,6 +973,233 @@ void MusicModeVisuals_Test::partsKeepTheirWorld()
     QVERIFY(worlds.value("build1").sameWorld(worlds.value("build2")));
     QVERIFY(worlds.value("break").family != worlds.value("drop1").family);
     QVERIFY2(cuts >= 5 && cuts <= 24, qPrintable(QString::number(cuts)));
+}
+
+/** Every option of the catalog is there, with the numbers of its section 20. */
+void MusicModeVisuals_Test::catalogIsComplete()
+{
+    const VisualCatalog &cat = VisualCatalog::instance();
+    QVERIFY2(cat.unknown().isEmpty(), qPrintable(cat.unknown().join(", ")));
+    const int expected[OptionCategoryCount][4] = { { 50, 26, 20, 4 }, { 15, 11, 4, 0 }, { 25, 15, 7, 3 }, { 40, 26, 13, 1 }, { 25, 15, 8, 2 },
+                                                   { 10, 8, 2, 0 }, { 12, 9, 3, 0 }, { 17, 13, 4, 0 }, { 10, 7, 3, 0 }, { 33, 18, 14, 1 },
+                                                   { 41, 35, 6, 0 } };
+    int all = 0;
+    for (int c = 0; c < OptionCategoryCount; c++)
+    {
+        int n[4] = { int(cat.options(c).size()), 0, 0, 0 };
+        for (const VisualOption &o : cat.options(c))
+        {
+            n[o.priority]++;
+            QVERIFY2(o.from <= o.to, qPrintable(o.id));
+        }
+        for (int i = 0; i < 4; i++)
+            QVERIFY2(n[i] == expected[c][i], qPrintable(QString("category %1, column %2: %3 instead of %4").arg(c).arg(i).arg(n[i]).arg(expected[c][i])));
+        all += n[0];
+    }
+    QCOMPARE(all, 278);
+}
+
+void MusicModeVisuals_Test::choicesFollowTheCatalog()
+{
+    const VisualCatalog &cat = VisualCatalog::instance();
+    int fitting = 0;
+    QSet<int> seen;
+    for (int genre = 0; genre < GenreCount; genre++)
+    {
+        for (int part = 0; part < CatalogPartCount; part++)
+        {
+            for (int band = 0; band < 6; band++)
+            {
+                for (quint32 seed = 0; seed < 12; seed++)
+                {
+                    ChoiceContext c;
+                    c.genre = genre;
+                    c.part = part;
+                    c.band = band;
+                    c.seed = hashMix(seed, quint32(genre * 97 + part * 13 + band));
+                    c.known = seed % 2 ? ~InfoMask(0) : infoBit(InfoNRG) | infoBit(InfoCLK) | infoBit(InfoPHR);
+                    const int family = cat.choose(CatScene, c);
+                    if (family < 0)
+                        continue;
+                    fitting++;
+                    seen << family;
+                    const VisualOption &o = cat.option(CatScene, family);
+                    QVERIFY((o.needs & c.known) == o.needs);
+                    QVERIFY(band >= o.from && band <= o.to && (o.parts & (1u << part)));
+                    QVERIFY2(cat.avoided(genre, CatScene, family) == false, qPrintable(genreName(genre) + " " + o.id));
+                    QCOMPARE(cat.choose(CatScene, c), family);      // the same song looks the same
+                }
+            }
+        }
+    }
+    QVERIFY(fitting > 3000);
+    // nothing in the catalog is out of reach
+    for (int f = 0; f < SceneFamilyCount; f++)
+        if (f != SceneSpectrum)         // only as an extra of the director
+            QVERIFY2(seen.contains(f), qPrintable(sceneFamilyName(f)));
+
+    ChoiceContext c;
+    c.genre = GenreHouse;
+    c.part = CPartGroove;
+    c.band = 3;
+    c.known = infoBit(InfoNRG);
+    QVERIFY(cat.fits(CatScene, SceneWaveform, c) == false);         // needs the waveform
+    c.known |= infoBit(InfoWAV);
+    QVERIFY(cat.fits(CatScene, SceneWaveform, c));
+    c.allowed = ~sceneBit(SceneWaveform);
+    QVERIFY(cat.fits(CatScene, SceneWaveform, c) == false);         // the user took it out
+    c.part = CPartDrop;
+    c.band = 5;
+    QVERIFY(cat.fits(CatTransition, TransitionShatter, c));
+    c.safe = true;
+    QVERIFY(cat.fits(CatEffect, FxInvert, c) == false);             // no flashes in safe mode
+    c.genre = GenreBallad;
+    c.safe = false;
+    QVERIFY(cat.fits(CatTransition, TransitionShatter, c) == false);        // "DISSOLVE, INK_REVEAL only"
+}
+
+void MusicModeVisuals_Test::songsKeepTheRules_data()
+{
+    QTest::addColumn<QString>("genre");
+    for (int g = 0; g < GenreCount; g++)
+        QTest::newRow(qPrintable(genreName(g))) << genreName(g);
+}
+
+/** The whole song in every genre: each picture keeps the rules of the catalog. */
+void MusicModeVisuals_Test::songsKeepTheRules()
+{
+    QFETCH(QString, genre);
+    MusicModeEngine engine;
+    setupRig(engine);
+    engine.control("genre_override", genre);
+    const int family = genreFromText(genre);
+    VisualDirector director;
+    const VisualCatalog &cat = VisualCatalog::instance();
+    QSet<int> scenes, cameras, effects, transitions;
+    int outside = 0, frames = 0;
+    QJsonObject track = madeUpTrack();
+    track.insert("id", "sha1:made-up");
+    play(m_doc, engine, &director, songStream(track, songAnalysis(), kBpm, 0.0, kEnd - 1.0), 0.0, true, [&](const Frame &f)
+    {
+        if (f.p.output != OutShow)
+            return;
+        frames++;
+        const VisualOption &scene = cat.option(CatScene, f.p.scene.family);
+        scenes << f.p.scene.family;
+        cameras << f.p.scene.camera;
+        // a look may bring worlds of its own
+        const bool own = f.p.look >= 0 && cat.recipe(f.p.look).scenes.contains(f.p.scene.family);
+        QVERIFY2(own || cat.avoided(qMax(0, family), CatScene, scene.index) == false, qPrintable(genre + " " + scene.id));
+        outside += f.p.energyBand < scene.from || f.p.energyBand > scene.to ? 1 : 0;
+        int states = 0, bindings = 0;
+        for (int e = 1; e < VisualEffectCount; e++)
+        {
+            if (f.p.effects.at(e) > 0.01 && e != FxStutter && e != FxTimeStretch)
+            {
+                states++;
+                effects << e;
+            }
+        }
+        QVERIFY2(states <= 2, qPrintable(QString::number(states)));
+        for (int b = 0; b < MotionBindingCount; b++)
+            bindings += f.p.scene.bindings & (1u << b) ? 1 : 0;
+        QVERIFY(bindings <= 4);
+        if (VisualCatalog::hasDepth(f.p.scene.family) == false)
+            QVERIFY2(QList<int>({ CamStatic, CamDrift, CamZoom2D, CamBreathe, CamBeatStep, CamHandheld }).contains(f.p.scene.camera),
+                     qPrintable(scene.id + " " + cameraModeName(f.p.scene.camera)));
+        if (f.p.sceneChanged)
+        {
+            transitions << f.p.transition;
+            if (family == GenreBallad || family == GenreAmbient)
+                QVERIFY2(f.p.transition != TransitionShatter && f.p.transition != TransitionFlashCut && f.p.transition != TransitionGlitchCut,
+                         qPrintable(visualTransitionName(f.p.transition)));
+        }
+    });
+    QVERIFY(frames > 1000);
+    // the energy may leave the range of a world until the next phrase begins
+    QVERIFY2(outside < 0.2 * frames, qPrintable(QString("%1 of %2").arg(outside).arg(frames)));
+    QVERIFY(scenes.size() >= 3 && cameras.size() >= 2);
+    auto names = [](const QSet<int> &set, QString (*name)(int))
+    {
+        QStringList list;
+        for (int i : set)
+            list << name(i);
+        list.sort();
+        return list.join(' ');
+    };
+    qInfo().noquote() << genre << "|" << names(scenes, sceneFamilyName) << "|" << names(cameras, cameraModeName) << "|"
+                      << names(effects, visualEffectName) << "|" << names(transitions, visualTransitionName) << "| outside" << outside << "of" << frames;
+}
+
+void MusicModeVisuals_Test::looksForTheMusic_data()
+{
+    QTest::addColumn<QString>("genre");
+    QTest::addColumn<QJsonObject>("track");
+    QTest::addColumn<QString>("look");
+    QTest::newRow("bass drop") << "BASS" << QJsonObject() << "BASS_WOBBLE";
+    QTest::newRow("hard drop") << "HARD" << QJsonObject() << "HARD_KICK_WALL";
+    QTest::newRow("latin") << "LATIN_AFRO" << QJsonObject() << "LATIN_SWAY";
+    QTest::newRow("ballad") << "BALLAD" << QJsonObject() << "SLOW_DANCE";
+    QTest::newRow("warm up") << "HOUSE" << QJsonObject{ { "tags", QJsonArray{ "warm up" } } } << "WARMUP";
+    QTest::newRow("peak time") << "EDM" << QJsonObject{ { "comment", "peak time weapon" } } << "PEAK_TIME";
+    QTest::newRow("no look") << "EDM" << QJsonObject() << "";
+}
+
+void MusicModeVisuals_Test::looksForTheMusic()
+{
+    QFETCH(QString, genre);
+    QFETCH(QJsonObject, track);
+    QFETCH(QString, look);
+    MusicModeEngine engine;
+    setupRig(engine);
+    engine.control("genre_override", genre);
+    VisualDirector director;
+    QJsonObject t = madeUpTrack();
+    for (QJsonObject::const_iterator it = track.constBegin(); it != track.constEnd(); ++it)
+        t.insert(it.key(), it.value());
+    QMap<QString, int> looks;
+    play(m_doc, engine, &director, songStream(t, songAnalysis(), kBpm, 0.0, kBreak), 0.0, true, [&](const Frame &f)
+    {
+        if (f.p.output == OutShow)
+            looks[visualLookName(f.p.look)]++;
+    });
+    if (look.isEmpty())
+        QVERIFY(looks.contains("WARMUP") == false && looks.contains("PEAK_TIME") == false && looks.contains("BASS_WOBBLE") == false);
+    else
+        QVERIFY2(looks.value(look) > 60, qPrintable(QStringList(looks.keys()).join(' ')));
+}
+
+/** The effects of the mixer have answers (catalog 15), and push the ones of the world aside. */
+void MusicModeVisuals_Test::answersToTheMixer()
+{
+    const struct { const char *type; int effect; } cases[] = { { "echo", FxFeedback }, { "flanger", FxWaveWarp }, { "crush", FxPixelate },
+                                                               { "noise", FxGrain }, { "lpf", FxDefocus }, { "hpf", FxThin }, { "pitch", FxColorCycle } };
+    for (const auto &test : cases)
+    {
+        m_doc->clearContents();
+        MusicModeEngine engine;
+        setupRig(engine);
+        VisualDirector director;
+        MessageStream stream = songStream(madeUpTrack(), songAnalysis(), kBpm, kDrop1 + 2.0, kDrop1 + 3.0);
+        for (int i = 0; i <= 40; i++)
+        {
+            QJsonObject deck = deckState("sha1:made-up", kDrop1 + 3.0 + i * 0.05, kBpm);
+            if (i < 20)
+                deck.insert("fx", QJsonArray{ QJsonObject{ { "type", test.type }, { "active", true }, { "amount", 0.9 }, { "beats", 1.0 } } });
+            stream.append(deck, "dj", kStart + 1000 + i * 50);
+        }
+        double during = 0.0, after = 1.0;
+        play(m_doc, engine, &director, stream, kDrop1 + 2.0, true, [&](const Frame &f)
+        {
+            const double t = f.pos - kDrop1 - 2.0;
+            if (t > 1.5 && t < 1.9)
+                during = qMax(during, f.p.effects.at(test.effect));
+            if (t > 2.8)
+                after = qMin(after, f.p.effects.at(test.effect));
+        });
+        QVERIFY2(during > 0.4, test.type);
+        QVERIFY2(after < 0.95 * during, test.type);
+    }
 }
 
 /** Controls for the screens alone (19.1). */

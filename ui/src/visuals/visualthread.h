@@ -23,6 +23,7 @@
 #include <atomic>
 
 #include "mmvisualsafety.h"
+#include "visualspread.h"
 #include "visualstage.h"
 
 class QOffscreenSurface;
@@ -41,6 +42,7 @@ struct RenderSurface
     double latencyMs = 0.0;
     double maxOutput = 1.0;
     bool visible = true;                    //!< false: fade out, somebody else needs the display
+    SpreadScreen spread;                    //!< its place in the room
     double previewAspect = 0.0;             //!< > 0: window of the operator, the picture keeps this shape in it
 
     /** The pixels of the window this surface fills. */

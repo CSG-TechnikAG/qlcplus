@@ -9,9 +9,11 @@
 #define VCVISUALSPROPERTIES_H
 
 #include <QDialog>
+#include <QMap>
 #include <QList>
 
 class QCheckBox;
+class QComboBox;
 class QLineEdit;
 class QTabWidget;
 class VCVisuals;
@@ -29,12 +31,14 @@ public:
 
 private:
     void buildVisualsPage();
+    void buildWorldsPage();
     void buildScreensPage();
 
     VCVisuals *m_widget;
     QTabWidget *m_tabs;
     QLineEdit *m_name;
-    QList<QCheckBox *> m_families;      //!< by MusicMode::SceneFamily
+    QMap<int, QCheckBox *> m_families;  //!< by MusicMode::SceneFamily
+    QComboBox *m_event, *m_night;
     QCheckBox *m_followBlackout, *m_stoppedCard, *m_idleCard;
 };
 

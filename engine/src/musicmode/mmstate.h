@@ -190,6 +190,8 @@ struct MusicalState
     bool reverb;
     bool scratching;
     bool loopActive;
+    int otherFx = FxNone;       //!< flanger, pitch, noise, crush, gate: only the screens use them
+    double otherFxAmount = 0.0, otherFxBeats = 0.0, echoBeats = 0.0;
 
     Annotations annotations;
 

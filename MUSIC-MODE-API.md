@@ -364,7 +364,9 @@ Annotations override analysis (concept Section 18.4). Cue names `DROP`,
 | `visuals` | `true` / `false`: open or close the windows on all screens (for a dark screen use `screens_blackout`) |
 | `screens_blackout`, `follow_light_blackout`, `visual_safe_mode`, `camera_hold` | `true` / `false` (latch), screens only |
 | `visual_master` | 0..1: brightness of all screens, until it is changed in the Visuals widget |
-| `scene_lock` | `VOID`, `TUNNEL`, `GEOMETRY`, `LATTICE`, `PARTICLES`, `FLUID`, `COSMOS`, `KALEIDO`, `FRACTAL`, `LIQUID`, `ORGANIC`, `GLITCH`, `SPECTRUM`, `RIG_ECHO`, `TYPO_SCENE`, or `NONE` to release |
+| `scene_lock` | keeps one world on the screens, or `NONE` to release: `VOID`, `TUNNEL`, `GEOMETRY`, `LATTICE`, `PARTICLES`, `FLUID`, `COSMOS`, `KALEIDO`, `FRACTAL`, `LIQUID`, `ORGANIC`, `GLITCH`, `SPECTRUM`, `RIG_ECHO`, `BOKEH`, `EMBERS`, `RAIN`, `UNDERWATER`, `HORIZON`, `MONOLITH`, `CUBE_FIELD`, `CRYSTAL`, `VORONOI`, `CIRCUIT`, `ORBITALS`, `SPIRAL`, `WARP`, `CITY_FLY`, `CANYON`, `FIREWORKS`, `LIGHTNING_ARC`, `PLASMA`, `FIRE`, `DISCO_BALL`, `LASER_SIM`, `ASCII`, `DATA_STREAM`, `SYNTHWAVE`, `DANCE_FLOOR`, `OIL_LIGHTS`, `WAVEFORM`, `RIDGELINE`, `PAD_GRID`, `PIANO_ROLL`, `STEM_ORBS`, `OSCILLOSCOPE`, `BEAM_CATHEDRAL`. `TYPO_SCENE`, `LOGO_SCENE` and `POSTER` need texts, which the screens do not show yet: they are ignored |
+| `visual_night` | part of the evening for the choice of the pictures: `OFF`, `WARMUP`, `PEAK`, `AFTERHOURS`, `CLOSING` |
+| `visual_event` | `NONE`, `BIRTHDAY`, `WEDDING`, `NEW_YEAR` |
 | `surface` | `{ "id": 2, "enabled": false }`: switch one screen on or off (ids: `visuals.surfaces` of the show state) |
 
 `speed` always stays in time with the song: below 0.34 half time (a change
@@ -409,11 +411,14 @@ object while the workspace has screens:
                   "enabled": true, "online": true, "issue": "" } ],
   "fps": 60, "quality": "HIGH",
   "screensBlackout": false, "followLightBlackout": true, "visualMaster": 1,
-  "visualSafeMode": false, "cameraHold": false, "sceneLock": "NONE"
+  "visualSafeMode": false, "cameraHold": false, "sceneLock": "NONE",
+  "night": "OFF", "event": "NONE", "look": "NONE", "distribution": "CLONE"
 }
 ```
 
-`output`: `BLACK`, `IDLE`, `SHOW`, `PUNT` (emergency picture). `issue` tells in
+`output`: `BLACK`, `IDLE`, `SHOW`, `PUNT` (emergency picture). `look` is a
+ready-made combination that runs (`EIGHTIES`, `KEY_CHANGE_LIFT`, ...), `distribution`
+how the picture spreads over several screens. `issue` tells in
 words why a screen is not online. `fps` and `quality` (`LOW`, `MEDIUM`, `HIGH`)
 are only there while windows are open. The screens follow the music of the Live
 Music widget, also while its LIVE switch is off; then they never flash.

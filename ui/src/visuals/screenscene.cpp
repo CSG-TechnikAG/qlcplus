@@ -403,6 +403,8 @@ static void saveOptions(QXmlStreamWriter *doc, const VisualOptions &o)
     doc->writeAttribute("FollowBlackout", flag(o.followBlackout));
     doc->writeAttribute("StoppedCard", flag(o.stoppedCard));
     doc->writeAttribute("IdleCard", flag(o.idleCard));
+    doc->writeAttribute("Night", MusicMode::visualNightName(o.night));
+    doc->writeAttribute("Event", MusicMode::visualEventName(o.event));
     // the unwanted ones: worlds of a later version are allowed
     QStringList without;
     for (int f = 0; f < MusicMode::SceneFamilyCount; f++)
@@ -428,6 +430,8 @@ static VisualOptions loadOptions(const QXmlStreamAttributes &a)
     o.followBlackout = flag("FollowBlackout", o.followBlackout);
     o.stoppedCard = flag("StoppedCard", o.stoppedCard);
     o.idleCard = flag("IdleCard", o.idleCard);
+    o.night = qMax(0, MusicMode::visualNightFromName(a.value("Night").toString()));
+    o.event = qMax(0, MusicMode::visualEventFromName(a.value("Event").toString()));
     for (const QString &name : a.value("Without").toString().split(' ', Qt::SkipEmptyParts))
     {
         const int family = MusicMode::sceneFamilyFromName(name);

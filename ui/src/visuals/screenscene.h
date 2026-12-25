@@ -92,17 +92,19 @@ struct ScreenSurface
 /** What the user wants from the visuals. Stored in the workspace with the screens. */
 struct VisualOptions
 {
-    quint32 families = 0xffffffffu;     //!< mask of MusicMode::SceneFamily: worlds that may be shown
+    quint64 families = ~quint64(0);     //!< mask of MusicMode::SceneFamily: worlds that may be shown
     double master = 1.0;                //!< brightness, 0..1
     bool safeMode = false;              //!< no flashes, calm camera, darker
     bool followBlackout = true;         //!< the blackout of the lights also darkens the screens
     bool stoppedCard = false;           //!< music stopped: idle picture instead of black
     bool idleCard = true;               //!< no music at all: idle picture instead of black
+    int night = 0;                      //!< MusicMode::VisualSettings::Night: part of the evening
+    int event = 0;                      //!< MusicMode::VisualSettings::Event
 
     bool operator==(const VisualOptions &o) const
     {
         return families == o.families && master == o.master && safeMode == o.safeMode && followBlackout == o.followBlackout
-                && stoppedCard == o.stoppedCard && idleCard == o.idleCard;
+                && stoppedCard == o.stoppedCard && idleCard == o.idleCard && night == o.night && event == o.event;
     }
 };
 

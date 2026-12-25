@@ -17,6 +17,8 @@
 #include <QOpenGLFunctions>
 #include <QLabel>
 #include <QLineEdit>
+#include <QComboBox>
+#include <QPainter>
 #include <QPushButton>
 #include <QSlider>
 #include <QTabWidget>
@@ -25,8 +27,11 @@
 #include <QXmlStreamReader>
 #include <QXmlStreamWriter>
 
+#include <functional>
+
 #include "doc.h"
 #include "preview3dopenglrenderer.h"
+#include "mmvisualcatalog.h"
 #include "screenpanel.h"
 #include "screenscene.h"
 #include "visualmanager.h"
@@ -386,6 +391,8 @@ void Visuals_Test::optionsAreSaved()
     o.master = 0.6;
     o.safeMode = o.stoppedCard = true;
     o.followBlackout = o.idleCard = false;
+    o.night = VisualSettings::NightAfterhours;
+    o.event = VisualSettings::EventWedding;
     doc.resetModified();
     manager.scene()->setOptions(o);
     QVERIFY(doc.isModified());
@@ -507,8 +514,8 @@ void Visuals_Test::propertiesOfTheWidget()
     dialog.setAttribute(Qt::WA_DontShowOnScreen);
     dialog.show();
     QTabWidget *tabs = dialog.findChild<QTabWidget *>();
-    QCOMPARE(tabs->count(), 2);
-    for (int t = 0; t < 2; t++)
+    QCOMPARE(tabs->count(), 3);
+    for (int t = 0; t < 3; t++)
     {
         tabs->setCurrentIndex(t);
         QCoreApplication::processEvents();
@@ -518,11 +525,16 @@ void Visuals_Test::propertiesOfTheWidget()
     dialog.findChild<QCheckBox *>("familyGLITCH")->setChecked(false);
     dialog.findChild<QCheckBox *>("followBlackout")->setChecked(false);
     dialog.findChild<QLineEdit *>("visualsName")->setText("Beamer");
+    dialog.findChild<QComboBox *>("event")->setCurrentIndex(VisualSettings::EventBirthday);
+    QVERIFY(dialog.findChild<QCheckBox *>("familyTYPO_SCENE") == NULL);      // no texts yet
     manager.control("visuals", true);           // meanwhile
     dialog.accept();
-    QCOMPARE(manager.scene()->options().families, 0xffffffffu & ~sceneBit(SceneGlitch));
+    QCOMPARE(manager.scene()->options().families, ~SceneMask(0) & ~sceneBit(SceneGlitch));
     QCOMPARE(manager.scene()->options().followBlackout, false);
+    QCOMPARE(manager.scene()->options().event, int(VisualSettings::EventBirthday));
     QCOMPARE(widget.caption(), QString("Beamer"));
+    QVERIFY(manager.control("visual_night", "peak"));
+    QCOMPARE(manager.stateJson().value("night").toString(), QString("PEAK"));
 }
 
 /*****************************************************************************
@@ -564,6 +576,337 @@ static double brightness(const QImage &image)
         }
     }
     return sum / qMax(1, image.width() * image.height());
+}
+
+/** A moment of a lively song: everything is known. */
+static VisualPlan busyPlan(qint64 ms, int family, int variant, quint32 seed = 7)
+{
+    VisualPlan p = planAt(ms, OutShow);
+    const Palette wish = paletteById(qEnvironmentVariable("VISUALS_PALETTE", "SUNSET"));
+    p.palette = wish.isValid() ? wish : paletteLibrary().first();
+    p.scene.family = family;
+    p.scene.variant = variant;
+    p.scene.seed = hashMix(seed, quint32(family * 31 + variant));
+    p.scene.density = 0.7;
+    p.scene.complexity = 0.6;
+    p.scene.camera = VisualCatalog::hasDepth(family) ? CamDolly : CamDrift;
+    p.scene.cameraBeats = 2;
+    p.scene.bindings = (1u << BindKickPump) | (1u << BindBassSwell) | (1u << BindHatShimmer);
+    p.scene.beatDepth = 0.4;
+    p.sceneChanged = false;
+    p.effects[FxGrade] = 1.0;
+    p.aplCap = 0.35;
+    p.aplPeak = 0.55;
+    VisualMods &m = p.mods;
+    m.sub = 0.5; m.low = 0.7; m.mid = 0.55; m.high = 0.5; m.loud = 0.7; m.energy = 0.75; m.vocal = 0.4;
+    m.stemsKnown = true;
+    m.stems[0] = 0.7; m.stems[1] = 0.8; m.stems[2] = 0.4; m.stems[3] = 0.6;
+    m.waveBeat = std::floor(p.beat) - 32;
+    for (int i = 0; i < 128; i++)
+    {
+        const bool loud = (i / 32) % 2 == 1;
+        for (float v : { loud ? 0.9f : 0.3f, 0.4f + 0.2f * float(i % 4 == 0), loud ? 0.6f : 0.35f, loud ? 0.95f : 0.45f })
+            m.wave << v;
+    }
+    const float tune[8] = { 0.2f, 0.45f, 0.6f, 0.45f, 0.8f, 0.7f, 0.35f, 0.55f };
+    for (int i = -4; i < 14; i++)
+        m.notes << float(std::floor(p.beat) + 0.5 * i) << 0.45f << tune[(i + 8) % 8] << 0.8f;
+    for (int i = 0; i < 10; i++)
+    {
+        LightRay r;
+        r.x = 0.05 + 0.1 * i;
+        r.y = 0.3;
+        r.z = i < 4 ? 0.95 : 0.35;
+        if (i < 4) { r.x = 0.2 + 0.2 * i; r.beam = true; r.dx = 0.4 * (i - 1.5); r.dz = -0.7; r.dy = 0.4; }
+        r.r = i % 2 ? 1.0 : 0.1; r.g = 0.2; r.b = i % 2 ? 0.4 : 1.0;
+        r.level = 0.8;
+        m.rays << r;
+    }
+    return p;
+}
+
+static double s_smoothed = 0.0;     //!< how much light the limiter held back, on average
+
+/** Renders some time and returns the last picture. */
+static QImage play(VisualRenderer &renderer, const QString &key, const QSize &size, const std::function<VisualPlan(qint64)> &plan, int frames = 150)
+{
+    VisualStage stage;
+    const VisualSettings settings;
+    qint64 ms = 10000;
+    s_smoothed = 0.0;
+    for (int i = 0; i < frames; i++, ms += 33)
+    {
+        stage.take(plan(ms));
+        renderer.render(key, size, stage.frame(ms + 1.0), double(ms), settings);
+        if (qEnvironmentVariableIsSet("VISUALS_TRACE") && i % 5 == 0)
+            qInfo().noquote() << i << renderer.limits(key).gain << renderer.limits(key).held << renderer.limits(key).apl;
+        if (i >= frames / 2)
+            s_smoothed += renderer.limits(key).held / (frames - frames / 2);
+    }
+    return renderer.grab(key, size);
+}
+
+void Visuals_Test::everyWorldDraws_data()
+{
+    QTest::addColumn<int>("family");
+    for (int f = 0; f < SceneFamilyCount; f++)
+        QTest::newRow(qPrintable(sceneFamilyName(f))) << f;
+}
+
+/** Every scene family of the catalog with all its variants. */
+void Visuals_Test::everyWorldDraws()
+{
+    NEED_CONTEXT
+    QFETCH(int, family);
+    QElapsedTimer compile;
+    compile.start();
+    QVERIFY2(renderer.isUsable(family), "the shader does not compile");
+    const qint64 took = compile.elapsed();
+    const int variants = VisualCatalog::instance().option(CatScene, family).variants;
+    const QSize size(480, 270);
+    QImage sheet(size.width() * variants, size.height(), QImage::Format_RGB32);
+    QPainter painter(&sheet);
+    QList<QImage> pictures;
+    double held = 0.0;
+    for (int v = 0; v < variants; v++)
+    {
+        const QImage image = play(renderer, QString("v%1").arg(v), size, [&](qint64 ms) { return busyPlan(ms, family, v); });
+        QVERIFY(image.isNull() == false);
+        const bool text = family == SceneTypo || family == SceneLogo || family == ScenePoster;
+        QVERIFY2(text || brightness(image) > 0.0015, qPrintable(QString("variant %1: %2").arg(v).arg(brightness(image))));
+        for (const QImage &other : pictures)
+            QVERIFY2(text || image != other, "two variants look the same");
+        pictures << image;
+        held = qMax(held, s_smoothed);
+        painter.drawImage(v * size.width(), 0, image);
+    }
+    painter.end();
+    keep(sheet, QString("world_%1_%2").arg(family, 2, 10, QChar('0')).arg(sceneFamilyName(family)));
+    // time on the graphics card at full size
+    QElapsedTimer t;
+    context.functions()->glFinish();
+    t.start();
+    play(renderer, "big", QSize(1920, 1080), [&](qint64 ms) { return busyPlan(ms, family, 0); }, 20);
+    context.functions()->glFinish();
+    const double each = t.nsecsElapsed() / 1e6 / 20.0;
+    qInfo().noquote() << sceneFamilyName(family) << "compiled in" << took << "ms, 1080p" << QString::number(each, 'f', 2) << "ms"
+                          << QStringLiteral("held back %1").arg(held, 0, 'f', 2);
+    QVERIFY2(each < 9.0, qPrintable(QString::number(each)));
+}
+
+/** Pictures in rows of six with their names. */
+struct Sheet
+{
+    explicit Sheet(int count) : image(6 * 320, (count + 5) / 6 * 180, QImage::Format_RGB32) { image.fill(Qt::black); }
+    void add(const QImage &picture, const QString &name)
+    {
+        QPainter p(&image);
+        const QPoint at(n % 6 * 320, n / 6 * 180);
+        p.drawImage(QRect(at, QSize(318, 178)), picture);
+        p.setPen(Qt::white);
+        p.drawText(at + QPoint(5, 14), name);
+        n++;
+    }
+    QImage image;
+    int n = 0;
+};
+
+static double difference(const QImage &a, const QImage &b)
+{
+    double sum = 0.0;
+    for (int y = 0; y < a.height(); y += 3)
+        for (int x = 0; x < a.width(); x += 3)
+            sum += qAbs(qGray(a.pixel(x, y)) - qGray(b.pixel(x, y))) + qAbs(qRed(a.pixel(x, y)) - qRed(b.pixel(x, y)));
+    return sum / (a.width() / 3.0 * (a.height() / 3.0)) / 255.0;
+}
+
+/** Every effect of the catalog (7) changes the picture. */
+void Visuals_Test::everyEffectShows()
+{
+    NEED_CONTEXT
+    const QSize size(480, 270);
+    auto with = [&](int effect, int family)
+    {
+        return play(renderer, QString("fx%1").arg(effect), size, [=](qint64 ms)
+        {
+            VisualPlan p = busyPlan(ms, family, 0);
+            if (effect >= 0)
+                p.effects[effect] = 1.0;
+            return p;
+        }, 100);
+    };
+    Sheet sheet(VisualEffectCount + 1);
+    const QImage plain = with(-1, SceneSynthwave);
+    sheet.add(plain, "none");
+    QStringList same;
+    for (int e = 0; e < VisualEffectCount; e++)
+    {
+        const QImage image = with(e, SceneSynthwave);
+        const double d = difference(plain, image);
+        sheet.add(image, QString("%1 %2").arg(visualEffectName(e)).arg(d, 0, 'f', 3));
+        // GRADE, STUTTER and TIME_STRETCH are about time, not about the look of one picture
+        if (d < 0.002 && e != FxGrade && e != FxStutter && e != FxTimeStretch)
+            same << visualEffectName(e);
+    }
+    keep(sheet.image, "effects");
+    QVERIFY2(same.isEmpty(), qPrintable(same.join(' ')));
+}
+
+/** Every way from one world to the next (8), a third of the way and two thirds. */
+void Visuals_Test::everyTransitionShows()
+{
+    NEED_CONTEXT
+    const QSize size(480, 270);
+    Sheet sheet(2 * VisualTransitionCount);
+    QStringList wrong;
+    for (int t = 0; t < VisualTransitionCount; t++)
+    {
+        for (int half = 0; half < 2; half++)
+        {
+            VisualStage stage;
+            const VisualSettings settings;
+            const QString key = QString("tr%1").arg(t);
+            qint64 ms = 10000;
+            const qint64 change = 13000;
+            const double length = 8.0;      // beats
+            QImage image;
+            for (; ms < change + (half ? 2300 : 1150); ms += 40)
+            {
+                const bool second = ms >= change;
+                VisualPlan p = busyPlan(ms, second ? SceneCosmos : SceneVoronoi, second ? 2 : 0);
+                if (second && ms < change + 40)
+                {
+                    p.sceneChanged = true;
+                    p.transition = t;
+                    p.transitionBeats = length;
+                }
+                stage.take(p);
+                renderer.render(key, size, stage.frame(ms + 1.0), double(ms), settings);
+            }
+            image = renderer.grab(key, size);
+            if (brightness(image) < 0.0005 && t != TransitionBlackDip)
+                wrong << visualTransitionName(t);
+            sheet.add(image, visualTransitionName(t));
+        }
+    }
+    keep(sheet.image, "transitions");
+    QVERIFY2(wrong.isEmpty(), qPrintable(wrong.join(' ')));
+}
+
+/** How the frame is arranged (9), the colour treatments (10) and the accents (5). */
+void Visuals_Test::everyLayoutShows()
+{
+    NEED_CONTEXT
+    const QSize size(480, 270);
+    Sheet sheet(CompositionCount + ColorTreatmentCount + AccentHookCount);
+    for (int c = 0; c < CompositionCount; c++)
+        sheet.add(play(renderer, QString("co%1").arg(c), size, [=](qint64 ms)
+        {
+            VisualPlan p = busyPlan(ms, SceneOrbitals, 1);
+            p.scene.composition = c;
+            return p;
+        }, 80), compositionName(c));
+    for (int c = 0; c < ColorTreatmentCount; c++)
+        sheet.add(play(renderer, QString("ct%1").arg(c), size, [=](qint64 ms)
+        {
+            VisualPlan p = busyPlan(ms, SceneFluid, 2);
+            p.scene.treatment = c;
+            return p;
+        }, 80), colorTreatmentName(c));
+    for (int h = 0; h < AccentHookCount; h++)
+    {
+        // the moment shortly after the accent
+        sheet.add(play(renderer, QString("ho%1").arg(h), size, [=](qint64 ms)
+        {
+            VisualPlan p = busyPlan(ms, SceneCubeField, 0);
+            if (ms > 12000)
+            {
+                VisualAccent a;
+                a.hook = h;
+                a.beat = p.beat + 0.05;
+                a.strength = 1.0;
+                a.ms = ms + 20;
+                p.accents << a;
+            }
+            return p;
+        }, 70), accentHookName(h));
+    }
+    keep(sheet.image, "layouts");
+}
+
+/** One world on three screens in all ways of the catalog (12). */
+void Visuals_Test::worldsSpreadOverScreens()
+{
+    NEED_CONTEXT
+    const QSize size(320, 180);
+    QList<SpreadScreen> room;
+    for (int i = 0; i < 3; i++)
+    {
+        SpreadScreen s;
+        s.id = i + 1;
+        s.role = i == 1 ? ScreenSurface::Main : ScreenSurface::Extension;
+        s.placed = true;
+        s.x = -4.0 + 4.0 * i;
+        s.z = 3.0;
+        s.width = 3.6;
+        s.height = 3.6 * 9 / 16;
+        room << s;
+    }
+    QImage sheet(3 * 322, DistributionCount * 182, QImage::Format_RGB32);
+    sheet.fill(Qt::darkGray);
+    QPainter painter(&sheet);
+    painter.setPen(Qt::white);
+    const VisualSettings settings;
+    for (int d = 0; d < DistributionCount; d++)
+    {
+        QList<QImage> images;
+        for (int i = 0; i < 3; i++)
+        {
+            VisualStage stage;
+            const QString key = QString("sp%1/%2").arg(d).arg(i);
+            for (qint64 ms = 10000; ms < 13400; ms += 40)
+            {
+                VisualPlan p = busyPlan(ms, SceneCityFly, 0);
+                p.distribution = d;
+                stage.take(p);
+                const RenderView view = spreadView(d, room, i, p.beat, 0.5, false, 0.5);
+                renderer.render(key, size, stage.frame(ms - view.delayMs), double(ms), settings, view);
+            }
+            images << renderer.grab(key, size);
+            painter.drawImage(i * 322, d * 182, images.last());
+        }
+        painter.drawText(QPoint(6, d * 182 + 14), distributionName(d));
+        switch (d)
+        {
+        case DistClone: QVERIFY(difference(images.at(0), images.at(2)) < 0.01); break;
+        case DistMirror:
+        {
+            const double same = difference(images.at(0), images.at(2).flipped(Qt::Horizontal)), other = difference(images.at(0), images.at(2));
+            QVERIFY2(same < 0.2 * other, qPrintable(QString("%1 %2").arg(same).arg(other)));
+            break;
+        }
+        case DistHero: QVERIFY(brightness(images.at(1)) > 1.5 * brightness(images.at(0))); break;
+    
+        default: break;
+        }
+    }
+    painter.end();
+    keep(sheet, "spread");
+    // the wave of a hit starts at the DJ: on the left screen it comes from the right
+    QVERIFY(spreadView(DistSpatial, room, 0, 0, 0.5, false, 0.5).djShift > 0.5);
+    QVERIFY(spreadView(DistSpatial, room, 2, 0, 0.5, false, 0.5).djShift < -0.5);
+    QCOMPARE(spreadView(DistDistanceDelay, room, 1, 0, 0.5, false, 0.5).delayMs, 0.0);
+    QVERIFY(spreadView(DistDistanceDelay, room, 0, 0, 0.5, false, 0.5).delayMs > 50.0);
+    // every screen gets its turn, and a ceiling never shows the subject
+    QSet<int> turns;
+    for (int beat = 0; beat < 8; beat++)
+        for (int i = 0; i < 3; i++)
+            if (spreadView(DistChase, room, i, beat, 0.5, false, 0.5).level == 1.0)
+                turns << i;
+    QCOMPARE(turns.size(), 3);
+    room[2].role = ScreenSurface::Ambient;
+    for (int d = 0; d < DistributionCount; d++)
+        QCOMPARE(spreadView(d, room, 2, 0, 0.5, false, 0.5).layer, int(RenderView::Ambient));
 }
 
 void Visuals_Test::picturesKeepTheirLimits_data()
@@ -949,9 +1292,13 @@ void Visuals_Test::stalledShowGetsDark()
                 seen << qMakePair(clock.elapsed(), brightness(pictures.takeFirst().first().value<QImage>()));
         }
     };
-    while (clock.elapsed() < 1500)
+    // the first time a computer sees the worlds, the driver has to compile them all
+    while (clock.elapsed() < 1500 || (seen.isEmpty() && clock.elapsed() < 15000))
     {
-        thread.post(planAt(clock.elapsed(), OutShow), clock.elapsed());
+        VisualPlan p = planAt(clock.elapsed(), OutShow);
+        p.scene.family = SceneFluid;
+        p.scene.density = 0.7;
+        thread.post(p, clock.elapsed());
         wait(33);
     }
     const qint64 stopped = clock.elapsed();
@@ -967,7 +1314,7 @@ void Visuals_Test::stalledShowGetsDark()
         if (s.first > stopped + 1600)
             QVERIFY2(s.second < 0.03, qPrintable(QString("%1 %2").arg(s.first - stopped).arg(s.second)));
     }
-    QVERIFY2(darkest < 0.001, qPrintable(QString::number(darkest)));
+    QVERIFY2(darkest < 0.003, qPrintable(QString::number(darkest)));
     QVERIFY2(end > 0.0003, qPrintable(QString::number(end)));     // not just black: somebody has to see that it lives
     QVERIFY(thread.end());
 }

@@ -24,6 +24,7 @@
 #include <QString>
 
 #include "mmvisualsafety.h"
+#include "visualspread.h"
 #include "visualstage.h"
 
 class QOpenGLFunctions_3_3_Core;
@@ -42,7 +43,12 @@ public:
     /** Draw the picture \a key. It remembers its last picture: a key always has to
      *  be used for the same screens. */
     bool render(const QString &key, const QSize &size, const StageFrame &frame, double ms,
-                const MusicMode::VisualSettings &settings);
+                const MusicMode::VisualSettings &settings, const RenderView &view = RenderView(),
+                const QString &heir = QString());
+    //! \a heir: the canvas this screen used before: what was shown there counts for the limiter
+    /** Compile a world before it is needed. False: it is there already. */
+    bool prepare(int family);
+    bool isUsable(int family);
     /** What the limiter did with the last picture. */
     MusicMode::LimiterResult limits(const QString &key) const;
 
@@ -64,7 +70,10 @@ private:
     struct Canvas
     {
         QSize size;
-        unsigned int fresh = 0, freshFbo = 0;       //!< the new picture, with mip levels
+        unsigned int world[2] = { 0, 0 }, worldFbo[2] = { 0, 0 };   //!< the old and the new world, with mip levels
+        unsigned int fresh[2] = { 0, 0 }, freshFbo[2] = { 0, 0 };   //!< the new picture and the one before
+        int newest = 0, worldNow = 1;
+        double exposure = 1.0, exposedMs = -1.0;
         unsigned int shown[2] = { 0, 0 }, shownFbo[2] = { 0, 0 };
         int current = 0;
         MusicMode::VisualLimiter limiter;
@@ -75,15 +84,24 @@ private:
     MusicMode::LightGrid measure(const Canvas &canvas);
     unsigned int mask(const QList<QPolygonF> &faces);
     void quad();
-    static QOpenGLShaderProgram *program(const char *vertex, const char *fragment, QString *error);
+    static QOpenGLShaderProgram *program(const char *vertex, const QByteArray &fragment, QString *error);
+    void uploadMusic(const StageFrame &frame);
+    static double stripes(const StageFrame &frame, const RenderView &view);
+    void drawWorld(const SceneFrame &world, const StageFrame &frame, const QSize &size, unsigned int fbo, unsigned int texture,
+                   const RenderView &view);
+    void remember(const Canvas &canvas, double ms);
 
     QOpenGLFunctions_3_3_Core *m_gl;
-    QOpenGLShaderProgram *m_scene, *m_reduce, *m_limit, *m_present;
+    QHash<int, QOpenGLShaderProgram *> m_scenes;  //!< by MusicMode::SceneFamily
+    QOpenGLShaderProgram *m_finish, *m_reduce, *m_limit, *m_present;
     unsigned int m_vao, m_gridTexture, m_gridFbo, m_smallTexture, m_smallFbo;
     QSize m_smallSize;
     QHash<QString, Canvas *> m_canvases;
     QHash<QByteArray, unsigned int> m_masks;
     int m_frame;
+    unsigned int m_dataTexture = 0, m_localTexture = 0, m_wordsTexture = 0, m_pastTexture = 0, m_pastFbo = 0;
+    int m_pastAt = 0, m_notes = 0, m_rays = 0;
+    double m_pastMs = -1e9, m_wordsAspect = 0.0;
     unsigned int m_target = 0;
 };
 

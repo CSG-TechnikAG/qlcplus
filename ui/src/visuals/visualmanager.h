@@ -142,6 +142,7 @@ private:
     struct Guest { QObject *who; QScreen *screen; qint64 sinceMs; };
     QList<Guest> m_guests;                  //!< videos that fill a display
     /** 0 = ours, 1 = fading out for a video, 2 = the video has it. */
+    static SpreadScreen spreadOf(const ScreenSurface &screen);
     int takenState(QScreen *screen) const;
     /** A double click on the visuals closes them all: otherwise there is no
      *  way back to QLC+ when they cover the only display. */

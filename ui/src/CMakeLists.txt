@@ -153,6 +153,9 @@ add_library(${module_name}
     visuals/screenscene.cpp visuals/screenscene.h
     visuals/visualstage.cpp visuals/visualstage.h
     visuals/visualrenderer.cpp visuals/visualrenderer.h
+    visuals/visualscenes.cpp visuals/visualscenes.h
+    visuals/visualspread.cpp visuals/visualspread.h
+    visuals/visualfinish.cpp visuals/visualfinish.h
     visuals/visualwindow.cpp visuals/visualwindow.h
     visuals/visualthread.cpp visuals/visualthread.h
     visuals/visualmanager.cpp visuals/visualmanager.h

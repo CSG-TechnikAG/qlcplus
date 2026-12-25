@@ -135,12 +135,14 @@ bool VisualManager::followsLights() const
 void VisualManager::slotSettings()
 {
     const VisualOptions &o = m_scene->options();
-    m_settings.families = o.families & ((1u << SceneFamilyCount) - 1);
+    m_settings.families = o.families & allScenes();
     m_settings.master = o.master;
     m_settings.followLightBlackout = o.followBlackout;
     m_settings.safeMode = o.safeMode;
     m_settings.stoppedIdleCard = o.stoppedCard;
     m_settings.idleWithoutShow = o.idleCard;
+    m_settings.night = o.night;
+    m_settings.event = o.event;
     m_director.setSettings(m_settings);
     if (o.master != m_options.master)
         m_director.applyControl(QStringLiteral("visual_master"), o.master);
@@ -188,6 +190,17 @@ bool VisualManager::control(const QString &name, const QJsonValue &value)
             m_scene->replace(changed);
         }
     }
+    else if (action == "visual_night" || action == "visual_event")
+    {
+        const bool night = action == "visual_night";
+        const int id = night ? visualNightFromName(value.toString()) : visualEventFromName(value.toString());
+        if (id >= 0)
+        {
+            VisualOptions o = m_scene->options();
+            (night ? o.night : o.event) = id;
+            m_scene->setOptions(o);
+        }
+    }
     else
         known = m_director.applyControl(action, value);
     if (known)
@@ -228,6 +241,10 @@ QJsonObject VisualManager::stateJson() const
     o.insert("visualMaster", m_director.master());
     o.insert("visualSafeMode", m_director.safeMode());
     o.insert("cameraHold", m_director.cameraHold());
+    o.insert("night", visualNightName(m_settings.night));
+    o.insert("event", visualEventName(m_settings.event));
+    o.insert("look", p.look >= 0 ? visualLookName(p.look) : QStringLiteral("NONE"));
+    o.insert("distribution", distributionName(p.distribution));
     o.insert("sceneLock", m_director.sceneLock() < 0 ? QStringLiteral("NONE") : sceneFamilyName(m_director.sceneLock()));
     return o;
 }
@@ -505,6 +522,19 @@ void VisualManager::arrange()
             m_popOuts.value(id)->setTitle(popOutTitle(*s));
     }
 
+    // the large screens the picture can spread over
+    m_settings.surfaces = 0;
+    m_settings.surfacesPlaced = true;
+    for (const ScreenSurface &s : m_scene->screens())
+    {
+        if ((m_windows.value(m_screenOf.value(s.id)) == NULL && m_popOuts.contains(s.id) == false)
+                || (s.role != ScreenSurface::Main && s.role != ScreenSurface::Extension))
+            continue;
+        m_settings.surfaces++;
+        m_settings.surfacesPlaced = m_settings.surfacesPlaced && s.placed;
+    }
+    m_settings.surfacesPlaced = m_settings.surfacesPlaced && m_settings.surfaces > 0;
+    m_settings.surfaces = qMax(1, m_settings.surfaces);
     m_settings.screenLatencyMs = int(std::lround(latency));
     m_director.setSettings(m_settings);
 
@@ -528,6 +558,7 @@ void VisualManager::arrange()
             r.latencyMs = s.latencyMs;
             r.visible = takenState(m_screenOf.value(s.id)) == 0;
             r.maxOutput = s.outputLimit(visualVenue(m_venue).maxOutput);
+            r.spread = spreadOf(s);
             config.surfaces << r;
         }
         for (QMap<int, VisualWindow *>::const_iterator it = m_popOuts.constBegin(); it != m_popOuts.constEnd(); ++it)
@@ -539,11 +570,26 @@ void VisualManager::arrange()
             r.window = it.value();
             r.previewAspect = s->width / s->height;
             r.faces = s->faces;
+            r.spread = spreadOf(*s);
             config.surfaces << r;
         }
         m_thread->configure(config);
     }
     emit statusChanged();
+}
+
+SpreadScreen VisualManager::spreadOf(const ScreenSurface &s)
+{
+    SpreadScreen p;
+    p.id = s.id;
+    p.role = s.role;
+    p.placed = s.placed;
+    p.x = s.pos.x();
+    p.y = s.pos.y();
+    p.z = s.pos.z();
+    p.width = s.width;
+    p.height = s.height;
+    return p;
 }
 
 void VisualManager::setPreviewWanted(QObject *who, bool wanted)

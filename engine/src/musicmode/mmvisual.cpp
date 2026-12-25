@@ -8,6 +8,7 @@
 #include "mmvisual.h"
 
 #include <QJsonArray>
+#include <QStringList>
 #include <cmath>
 
 namespace MusicMode
@@ -24,19 +25,70 @@ template <int N> static QString nameOf(const char *const (&names)[N], int i)
 
 static const char *const kFamilyNames[SceneFamilyCount] = {
     "VOID", "TUNNEL", "GEOMETRY", "LATTICE", "PARTICLES", "FLUID", "COSMOS", "KALEIDO",
-    "FRACTAL", "LIQUID", "ORGANIC", "GLITCH", "SPECTRUM", "RIG_ECHO", "TYPO_SCENE" };
-static const char *const kHookNames[AccentHookCount] = { "PULSE", "HIT", "SHOCKWAVE", "SPARKLE", "FREEZE" };
+    "FRACTAL", "LIQUID", "ORGANIC", "GLITCH", "SPECTRUM", "RIG_ECHO", "TYPO_SCENE",
+    "BOKEH", "EMBERS", "RAIN", "UNDERWATER", "HORIZON", "MONOLITH", "CUBE_FIELD", "CRYSTAL", "VORONOI", "CIRCUIT", "ORBITALS",
+    "SPIRAL", "WARP", "CITY_FLY", "CANYON", "FIREWORKS", "LIGHTNING_ARC", "PLASMA", "FIRE", "DISCO_BALL", "LASER_SIM", "ASCII",
+    "DATA_STREAM", "SYNTHWAVE", "DANCE_FLOOR", "OIL_LIGHTS", "WAVEFORM", "RIDGELINE", "PAD_GRID", "PIANO_ROLL", "STEM_ORBS",
+    "OSCILLOSCOPE", "BEAM_CATHEDRAL", "LOGO_SCENE", "POSTER" };
+static const char *const kHookNames[AccentHookCount] = {
+    "PULSE", "HIT", "SHOCKWAVE", "SPARKLE", "FREEZE", "BURST", "ZOOM_PUNCH", "BOUNCE", "COLOR_POP", "SLICE",
+    "EDGE_FLASH", "RIPPLE", "SPLIT", "GAP", "STAMP" };
 static const char *const kCameraNames[CameraModeCount] = {
-    "STATIC", "DRIFT", "DOLLY", "ORBIT", "CRANE", "PUSH_IN", "PULL_BACK" };
+    "STATIC", "DRIFT", "DOLLY", "ORBIT", "CRANE", "PUSH_IN", "PULL_BACK", "SNAP", "SHAKE", "TRACK", "ARC", "TILT", "ZOOM_2D",
+    "BREATHE", "BEAT_STEP", "HANDHELD", "FOLLOW", "FLY_THROUGH", "REVEAL_RISE", "DOLLY_ZOOM", "RACK_FOCUS", "TOP_DOWN",
+    "SPIRAL_IN", "ROLL", "WHIP_PAN" };
 static const char *const kTransitionNames[VisualTransitionCount] = {
-    "CUT", "DISSOLVE", "BLACK_DIP", "FLASH_CUT", "WIPE_FIELD", "ZOOM_THROUGH", "MORPH", "GLITCH_CUT" };
+    "CUT", "DISSOLVE", "BLACK_DIP", "FLASH_CUT", "WIPE_FIELD", "ZOOM_THROUGH", "MORPH", "GLITCH_CUT",
+    "LUMA_WIPE", "IRIS_WIPE", "PUSH", "DISINTEGRATE", "INK_REVEAL", "LIGHT_SWEEP", "ECHO_FADE", "SLIDE", "SHATTER",
+    "PIXEL_DISSOLVE", "MATCH_CUT", "FREEZE_CUT", "BEAT_SWAP", "WHIP", "BLINDS", "SPIN", "FADE_WHITE" };
+static const char *const kEffectNames[VisualEffectCount] = {
+    "GRADE", "BLOOM", "FEEDBACK", "CHROMA", "MIRROR", "PIXELATE", "GRAIN", "VIGNETTE", "ZOOM_BLUR", "EDGE", "DEFOCUS", "THIN",
+    "STUTTER", "TIME_STRETCH", "INVERT", "POSTERIZE", "DUOTONE", "KALEIDO_FX", "POLAR_WARP", "WAVE_WARP", "LIGHT_LEAK",
+    "GOD_RAYS", "MOTION_BLUR", "COLOR_CYCLE", "LETTERBOX", "IRIS", "HALFTONE", "DITHER", "SCANLINES", "CRT", "VHS", "SLIT_SCAN",
+    "DATAMOSH", "PIXEL_SORT", "FISHEYE", "HEAT_HAZE", "LENS_FLARE", "DEPTH_BLUR", "TILE", "SOLARIZE" };
+static const char *const kCompositionNames[CompositionCount] = {
+    "CENTER_SUBJECT", "FULL_BLEED", "HORIZON_SPLIT", "SYMMETRY_2", "SYMMETRY_N", "RULE_OF_THIRDS", "LOWER_FIELD", "DIPTYCH",
+    "TRIPTYCH", "FRAME_IN_FRAME" };
+static const char *const kTreatmentNames[ColorTreatmentCount] = {
+    "FULL_PALETTE", "MONO_P1", "DUO", "ACCENT_ON_BLACK", "WARM_SHIFT", "COLD_SHIFT", "LIGHT_MATCH_STRICT", "HARMONIC_KEY",
+    "RAINBOW_CYCLE", "BLACK_WHITE", "PASTEL", "ARTWORK_TINT" };
+static const char *const kBindingNames[MotionBindingCount] = {
+    "KICK_PUMP", "SNARE_SNAP", "HAT_SHIMMER", "OFFBEAT_BOUNCE", "BASS_SWELL", "SUB_RUMBLE", "VOCAL_GLOW", "MELODY_TRACE",
+    "GROOVE_SWAY", "HALF_TIME_FLOAT", "DOUBLE_TIME_RUSH", "PHRASE_EVOLVE", "BUILD_ACCEL", "AROUSAL_BREATH", "LOUDNESS_SCALE",
+    "STEM_ZONES", "PERC_SCATTER" };
+static const char *const kDistributionNames[DistributionCount] = {
+    "CLONE", "SPAN", "ROLE_SPLIT", "MIRROR", "SPATIAL", "DECK_SPLIT", "HERO_SURFACE", "CHASE", "DISTANCE_DELAY", "MULTI_CAMERA" };
+static const char *const kTextNames[TextStyleCount] = {
+    "LINE", "KINETIC", "HOOK", "SUBTLE", "KARAOKE", "BIG_WORD", "STACK", "SCATTER", "TYPEWRITER", "WAVE_TEXT", "OUTLINE",
+    "SPATIAL_TEXT", "CALL_RESPONSE", "ECHO_WORDS",
+    "MINIMAL_LOWER", "CENTER_CARD", "BOLD_STAMP", "SPLIT_FLAP", "NEON_SIGN", "VINYL_LABEL",
+    "NAME_CARD", "MESSAGE_CARD", "MESSAGE_TICKER", "COUNTDOWN_NUMERALS", "CLOCK", "SCHEDULE_CARD", "REQUEST_CARD", "REQUEST_INVITE",
+    "LOGO_IDLE", "LOGO_BUG", "LOGO_STING", "LOGO_BUILD", "LOGO_PARTICLES" };
+static const char *const kLookNames[VisualLookCount] = {
+    "TECHNO_TUNNEL", "STROBE_STORM", "TEASE", "CELEBRATION", "SINGALONG", "VOCAL_FOCUS", "PUNT", "IDLE_CARD", "LIGHTNING",
+    "RETRO_DISCO", "HOUSE_LIGHTS", "CUT_BLACK", "STOPPED", "PAUSED", "GATHER", "ENTRY", "CROWN",
+    "WARMUP", "PEAK_TIME", "AFTERHOURS", "SUNRISE", "CLOSING", "KEY_CHANGE_LIFT", "DOUBLE_DROP", "SOLO_SPOT", "RAP_VERSE",
+    "BASS_WOBBLE", "HARD_KICK_WALL", "BREAKDOWN_CATHEDRAL", "ACID_LINES", "LATIN_SWAY", "KARAOKE_NIGHT", "SLOW_DANCE",
+    "ROCK_STAGE", "LOUNGE", "VINTAGE_FILM", "EIGHTIES", "Y2K_POP", "BIRTHDAY", "WEDDING", "NEW_YEAR" };
 static const char *const kCouplingNames[CouplingModeCount] = { "UNISON", "COMPLEMENT", "COUNTERPOINT", "SPOTLIGHT" };
 static const char *const kOutputNames[4] = { "BLACK", "IDLE", "SHOW", "PUNT" };
 
 QString sceneFamilyName(int family) { return nameOf(kFamilyNames, family); }
+SceneMask wordScenes()
+{
+    return sceneBit(SceneTypo) | sceneBit(SceneLogo) | sceneBit(ScenePoster);
+}
+
 QString accentHookName(int hook) { return nameOf(kHookNames, hook); }
 QString cameraModeName(int mode) { return nameOf(kCameraNames, mode); }
 QString visualTransitionName(int transition) { return nameOf(kTransitionNames, transition); }
+QString visualEffectName(int effect) { return nameOf(kEffectNames, effect); }
+QString compositionName(int composition) { return nameOf(kCompositionNames, composition); }
+QString colorTreatmentName(int treatment) { return nameOf(kTreatmentNames, treatment); }
+QString motionBindingName(int binding) { return nameOf(kBindingNames, binding); }
+QString distributionName(int distribution) { return nameOf(kDistributionNames, distribution); }
+QString textStyleName(int style) { return nameOf(kTextNames, style); }
+QString visualLookName(int look) { return nameOf(kLookNames, look); }
 QString couplingModeName(int mode) { return nameOf(kCouplingNames, mode); }
 QString visualOutputName(int output) { return nameOf(kOutputNames, output); }
 
@@ -62,7 +114,8 @@ VisualSettings::VisualSettings()
     , yawMax{ 20, 40 }, rollMax{ 5, 10 }, shakeMax{ 0.01, 0.02 }
     , qualityStepDownHeadroom(0.20), qualityStepUpBars(8), frozenFrameBeats(1)
     , stoppedIdleCard(false), idleWithoutShow(true), followLightBlackout(true), safeMode(false), master(1)
-    , families((1u << SceneFamilyCount) - 1), screenLatencyMs(0)
+    , families(allScenes()), screenLatencyMs(0), surfaces(1), surfacesPlaced(false)
+    , night(NightOff), event(EventNone), karaoke(false), textInfo(0)
 {
 }
 
@@ -124,6 +177,22 @@ bool VisualSettings::set(const QString &name, const QJsonValue &value)
         return false;
     return true;
 }
+
+static const char *kNightNames[VisualSettings::NightCount] = { "OFF", "WARMUP", "PEAK", "AFTERHOURS", "CLOSING" };
+static const char *kEventNames[VisualSettings::EventCount] = { "NONE", "BIRTHDAY", "WEDDING", "NEW_YEAR" };
+
+template <int N> static int indexOfName(const char *(&names)[N], const QString &name)
+{
+    for (int i = 0; i < N; i++)
+        if (name.trimmed().compare(QLatin1String(names[i]), Qt::CaseInsensitive) == 0)
+            return i;
+    return -1;
+}
+
+QString visualNightName(int night) { return QLatin1String(kNightNames[qBound(0, night, VisualSettings::NightCount - 1)]); }
+int visualNightFromName(const QString &name) { return indexOfName(kNightNames, name); }
+QString visualEventName(int event) { return QLatin1String(kEventNames[qBound(0, event, VisualSettings::EventCount - 1)]); }
+int visualEventFromName(const QString &name) { return indexOfName(kEventNames, name); }
 
 VisualVenue visualVenue(int venue)
 {
@@ -233,8 +302,9 @@ bool VisualClock::sync(double beat, double bpm, bool running, bool jumped, qint6
 
 VisualPlan::VisualPlan()
     : serial(0), nowMs(0), beat(0), bpm(120), feelBpm(120), beatsPerBar(4), running(false), jumped(false)
-    , output(OutBlack), fadeSec(0), timeScale(1), sceneChanged(false), transition(TransitionCut), transitionBeats(0)
-    , hasNext(false), nextInBeats(-1), coupling(CoupleUnison), rainbowStep(0), mainMix(0), warm(0), energyBand(0)
+    , output(OutBlack), fadeSec(0), timeScale(1), sceneChanged(false), transition(TransitionCut), transitionBeats(0), transitionDrive(-1)
+    , hasNext(false), nextInBeats(-1), nextTransition(TransitionCut), nextTransitionBeats(0), look(VLookNone), part(0)
+    , distribution(DistClone), effects(VisualEffectCount, 0.0), effectBeats(0), coupling(CoupleUnison), rainbowStep(0), mainMix(0), warm(0), energyBand(0)
     , aplCap(0.03), aplPeak(0.05), level(1), flashCapHz(3), strictComfort(false), safeMode(false), tension(0)
     , underwater(0), stutterBeats(0), buildProgress(-1), pulse(0.5), darkness(0.5)
 {
@@ -255,6 +325,18 @@ static QJsonObject sceneJson(const SceneCard &c)
     o.insert("density", rounded(c.density));
     o.insert("camera", cameraModeName(c.camera));
     o.insert("cameraBeats", rounded(c.cameraBeats));
+    o.insert("angle", c.angle);
+    o.insert("composition", compositionName(c.composition));
+    o.insert("colors", colorTreatmentName(c.treatment));
+    QStringList fx, bound;
+    for (int e : c.effects)
+        if (e >= 0)
+            fx << visualEffectName(e);
+    for (int b = 0; b < MotionBindingCount; b++)
+        if (c.bindings & (1u << b))
+            bound << motionBindingName(b);
+    o.insert("effects", fx.join(' '));
+    o.insert("bindings", bound.join(' '));
     return o;
 }
 
@@ -266,6 +348,9 @@ QJsonObject VisualPlan::toJson() const
     o.insert("output", visualOutputName(output));
     o.insert("scene", sceneJson(scene));
     o.insert("changed", sceneChanged);
+    if (look >= 0)
+        o.insert("look", visualLookName(look));
+    o.insert("distribution", distributionName(distribution));
     if (sceneChanged)
     {
         o.insert("transition", visualTransitionName(transition));
@@ -291,6 +376,8 @@ QJsonObject VisualPlan::toJson() const
         e.insert("beat", rounded(a.beat));
         e.insert("strength", rounded(a.strength));
         e.insert("flash", a.flash);
+        if (a.effect >= 0)
+            e.insert("effect", visualEffectName(a.effect));
         e.insert("name", a.name);
         list << e;
     }

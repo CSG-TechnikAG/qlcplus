@@ -180,6 +180,10 @@ int djFxFromName(const QString &name)
     if (n == "reverb" || n == "wash_out") return FxReverb;
     if (n == "scratch") return FxScratch;
     if (n == "gate" || n == "trans" || n == "transform") return FxGate;
+    if (n == "flanger" || n == "phaser") return FxFlanger;
+    if (n == "pitch") return FxPitch;
+    if (n == "noise") return FxNoise;
+    if (n == "crush" || n == "bitcrusher" || n == "bit_crush") return FxCrush;
     return FxOther;
 }
 

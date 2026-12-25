@@ -23,18 +23,27 @@ than its wording suggests.
 | 2026-12-25 | Music of the visuals | They always follow the music of the Live Music widget and nothing else: with its show engine, so that light and screens fit, also while LIVE is off. With the classic engine they plan their own show for the same music. Without a Live Music widget there is the idle picture. |
 | 2026-12-25 | Without lamps | While LIVE is off, or with the classic engine, the screens never flash: "only together with the lights" has nothing to join. |
 | 2026-12-25 | Settings of the visuals (instead of 25.3) | They belong to the workspace, next to the screens, and not to a preset of the lights. All Visuals widgets control the same visuals. Previews also run in Design mode, displays are only filled in Operate mode. |
+| 2026-12-25 | Options catalog | `visuals-catalog.md` lists the options and the rules for choosing them. All 278 are in `mmvisualcatalog`; a test compares their number. |
+| 2026-12-25 | Texts | Left out for now by the owner: titles, lyrics, event texts and logos (catalog 13). `TYPO_SCENE`, `LOGO_SCENE` and `POSTER` are never chosen until then and are not offered in the settings. |
+| 2026-12-25 | Limiter (20) | It holds back only the places that get brighter too fast, softly from 80 % of the limit on. The first version mixed in old pictures, which smeared every world with a visible beat. |
+| 2026-12-25 | Exposure (7.7) | The picture is lifted slowly, at most 2.8 times, towards half of what the part of the song allows, and deep blue and violet get a little white: otherwise a drop in such a palette is nearly black. The limits stay above that. |
+| 2026-12-25 | Pattern guard (20.2) | The area of regular lines is a table per world and variant, not a measurement. More than a quarter: less contrast. |
+| 2026-12-25 | Folding effects (catalog 7) | `KALEIDO_FX` and `MIRROR` only for PARTY, EDM and songs tagged "psy", and never on worlds with depth. |
+| 2026-12-25 | Looks of an era (catalog 14) | Their world belongs to drops and choruses. In the other parts it comes only now and then, or a whole song would be one picture. |
+| 2026-12-25 | `TRIPTYCH` (catalog 9) | Only with three screens or more. |
+| 2026-12-25 | Part of the evening | Chosen by the operator or a tag of the song, never guessed from the clock. |
+| 2026-12-25 | `ARTWORK_TINT` | Not chosen: no source delivers colours of a cover yet. |
 
 ## State
 
 | Milestone | State |
 |---|---|
 | 1 Engine groundwork | done |
-| 2 Outputs | done: screens in the 3D preview and in the workspace, windows, render thread, idle card, emergency picture, limiter. While a song plays, every world is still drawn as the same calm dark space. |
+| 2 Outputs | done: screens in the 3D preview and in the workspace, windows, render thread, idle card, emergency picture, limiter. |
 | 3 Widget sync | done: Visuals widget with switches, brightness and live picture, its pages "Screens" and "Visuals", controls and state in the API, variations with the pattern slider, way for Video functions |
-| 4 to 7 | open |
-
-Pattern guard and camera comfort (`mmvisualsafety`) are finished and tested, but
-nothing uses them before the first worlds of milestone 4.
+| 4 Visual vocabulary | done: 47 of the 50 worlds with all variants, cameras, 40 effects, 25 transitions, compositions, colour treatments, accents, bindings, looks, spreading over several screens |
+| 5 Text | postponed by the owner |
+| 6 and 7 | open |
 
 Not tested on real hardware, only one display was there: several displays,
 unplugging one (V21), projectors, LED walls and their real delay, 30 minutes

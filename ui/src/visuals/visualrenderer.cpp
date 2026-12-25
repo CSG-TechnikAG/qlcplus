@@ -6,11 +6,14 @@
 */
 
 #include "visualrenderer.h"
+#include "visualfinish.h"
+#include "visualscenes.h"
 
 #include <QOpenGLContext>
 #include <QOpenGLFunctions_3_3_Core>
 #include <QOpenGLShaderProgram>
 #include <QOpenGLVersionFunctionsFactory>
+#include <QDebug>
 #include <QPainter>
 #include <QTransform>
 #include <QVector2D>
@@ -44,90 +47,6 @@ void main() {
 }
 )";
 
-/** The calm worlds: idle card, dark space for the show, emergency picture. */
-static const char *kSceneFragment = R"(#version 330 core
-in vec2 vUv;
-out vec4 fragColor;
-uniform vec4 uWeights;      // black, idle, show, punt
-uniform float uAspect, uScene, uWall, uHit, uShock, uPulse, uDensity, uTension, uUnder, uWarm, uSeed, uSeedBefore, uSeedMix;
-uniform vec3 uP1, uP3, uAcc, uFloor, uMain;
-
-float hash(vec2 p) {
-    vec3 q = fract(vec3(p.xyx) * 0.1031);
-    q += dot(q, q.yzx + 33.33);
-    return fract((q.x + q.y) * q.z);
-}
-float noise(vec2 p) {
-    vec2 i = floor(p), f = fract(p);
-    f = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
-    return mix(mix(hash(i), hash(i + vec2(1, 0)), f.x), mix(hash(i + vec2(0, 1)), hash(i + vec2(1, 1)), f.x), f.y);
-}
-float fbm(vec2 p) {
-    float v = 0.0, a = 0.5;
-    for (int i = 0; i < 5; i++) {
-        v += a * noise(p);
-        p = mat2(1.6, 1.2, -1.2, 1.6) * p + 7.3;
-        a *= 0.5;
-    }
-    return v;
-}
-/** Soft veils that drift into each other. */
-float veil(vec2 p, float t) {
-    vec2 q = vec2(fbm(p + vec2(0.0, 0.07 * t)), fbm(p + vec2(5.2, 1.3 - 0.05 * t)));
-    return fbm(p + 1.8 * q + vec2(0.04 * t, 0.0));
-}
-/** Dust in the light: small, slow, every grain breathes on its own. */
-float dust(vec2 p, float t, float scale, float share) {
-    vec2 g = p * scale + vec2(0.05 * t, 0.03 * t);
-    vec2 cell = floor(g), f = fract(g) - 0.5;
-    float h = hash(cell + 17.0 * scale);
-    if (h > share) return 0.0;
-    vec2 at = 0.6 * (vec2(hash(cell + 3.1), hash(cell + 9.7)) - 0.5);
-    float r = length(f - at);
-    return (1.0 - smoothstep(0.0, 0.09, r)) * (0.55 + 0.45 * sin(0.7 * t + 40.0 * h));
-}
-/** The dark space of the running show. */
-vec3 space(vec2 p, float r, float seed, float vignette) {
-    float t = uScene + 0.08 * uWall;    // slows down with the music, but never stands still
-    float v = veil((1.6 + 0.5 * uTension) * p + seed, 0.8 * t);
-    float body = pow(v, mix(4.0, 2.0, uDensity));
-    vec3 c = uFloor * 0.04 + mix(uP1, uMain, smoothstep(0.3, 0.75, v)) * body * (0.35 + 0.9 * uDensity) * vignette;
-    c += uMain * 0.6 * uPulse * body * exp(-5.0 * r * r);
-    float grains = dust(p + seed, 1.5 * t, 13.0, 0.10 + 0.25 * uDensity) + 0.6 * dust(p + seed + 3.0, 2.2 * t, 23.0, 0.08 + 0.2 * uDensity);
-    c += mix(uMain, uAcc, 0.4) * grains * (0.5 + uDensity);
-    // a hit opens the middle and sends a wave out
-    return c + mix(uMain, uAcc, 0.35) * uHit * (0.25 + 1.1 * exp(-3.5 * r * r)) * (0.5 + 0.8 * v);
-}
-void main() {
-    vec2 p = vec2((vUv.x - 0.5) * uAspect, vUv.y - 0.5);
-    float seed = 19.0 * uSeed;
-    float r = length(p);
-    float vignette = 1.0 - smoothstep(0.15, 1.15, r);
-    vec3 idle = vec3(0.0), show = vec3(0.0), punt = vec3(0.0);
-    if (uWeights.y > 0.0) {
-        float v = veil(1.3 * p + seed, 0.35 * uWall);
-        idle = uFloor * 0.05 + mix(uFloor, uP1, v) * pow(v, 3.0) * 0.32 * vignette;
-        idle += uP1 * 0.5 * dust(p, 0.5 * uWall, 14.0, 0.10);
-    }
-    if (uWeights.z > 0.0) {
-        show = space(p, r, seed, vignette);
-        if (uSeedMix < 1.0) show = mix(space(p, r, 19.0 * uSeedBefore, vignette), show, uSeedMix);
-        if (uShock >= 0.0) {
-            float d = (r - 1.2 * uShock) / 0.10;
-            show += uAcc * 0.7 * exp(-d * d) * (1.0 - uShock);
-        }
-        show *= 1.0 - 0.45 * uUnder;
-        show = mix(show, vec3(dot(show, vec3(0.2126, 0.7152, 0.0722))), 0.35 * uUnder);
-        show = mix(show, show * vec3(1.25, 0.95, 0.62), 0.6 * uWarm);
-    }
-    if (uWeights.w > 0.0) {
-        float n = fbm(1.5 * p + 0.03 * uWall);
-        punt = mix(uFloor * 0.02, uP1 * 0.10, (1.0 - vUv.y) * (0.8 + 0.4 * n));
-    }
-    fragColor = vec4(max(vec3(0.0), uWeights.y * idle + uWeights.z * show + uWeights.w * punt), 1.0);
-}
-)";
-
 /** The average of a part of the picture. */
 static const char *kReduceFragment = R"(#version 330 core
 in vec2 vUv;
@@ -140,11 +59,13 @@ void main() { fragColor = textureLod(uNew, vUv, uLevel); }
 static const char *kLimitFragment = R"(#version 330 core
 in vec2 vUv;
 out vec4 fragColor;
-uniform sampler2D uNew, uOld;
-uniform float uGain, uBlend, uFinal;
+uniform sampler2D uNew, uLocal;
+uniform float uGain, uExposure;
+uniform int uHasLocal;
 void main() {
-    vec3 fresh = min(texture(uNew, vUv).rgb, vec3(1.0)) * uGain;
-    fragColor = vec4(uFinal * mix(texture(uOld, vUv).rgb, fresh, uBlend), 1.0);
+    vec3 c = min(texture(uNew, vUv).rgb * uExposure, vec3(1.0)) * uGain;
+    if (uHasLocal == 1) c *= texture(uLocal, vUv).r;
+    fragColor = vec4(c, 1.0);
 }
 )";
 
@@ -170,7 +91,7 @@ void main() {
 )";
 
 VisualRenderer::VisualRenderer()
-    : m_gl(NULL), m_scene(NULL), m_reduce(NULL), m_limit(NULL), m_present(NULL), m_vao(0), m_gridTexture(0), m_gridFbo(0), m_smallTexture(0), m_smallFbo(0), m_frame(0)
+    : m_gl(NULL), m_finish(NULL), m_reduce(NULL), m_limit(NULL), m_present(NULL), m_vao(0), m_gridTexture(0), m_gridFbo(0), m_smallTexture(0), m_smallFbo(0), m_frame(0)
 {
 }
 
@@ -179,10 +100,11 @@ VisualRenderer::~VisualRenderer()
     // shutdown() needs the context, so the owner has to call it
 }
 
-QOpenGLShaderProgram *VisualRenderer::program(const char *vertex, const char *fragment, QString *error)
+QOpenGLShaderProgram *VisualRenderer::program(const char *vertex, const QByteArray &fragment, QString *error)
 {
     QOpenGLShaderProgram *p = new QOpenGLShaderProgram();
-    if (p->addShaderFromSourceCode(QOpenGLShader::Vertex, vertex) && p->addShaderFromSourceCode(QOpenGLShader::Fragment, fragment)
+    if (p->addCacheableShaderFromSourceCode(QOpenGLShader::Vertex, vertex)
+            && p->addCacheableShaderFromSourceCode(QOpenGLShader::Fragment, fragment)
             && p->link())
         return p;
     if (error != NULL)
@@ -204,16 +126,16 @@ bool VisualRenderer::initialize(QString *error)
             *error = QStringLiteral("OpenGL 3.3 core functions are not available");
         return false;
     }
-    m_scene = program(kFullVertex, kSceneFragment, error);
-    m_reduce = m_scene == NULL ? NULL : program(kFullVertex, kReduceFragment, error);
+    m_finish = program(kFullVertex, visualFinishSource(), error);
+    m_reduce = m_finish == NULL ? NULL : program(kFullVertex, kReduceFragment, error);
     m_limit = m_reduce == NULL ? NULL : program(kFullVertex, kLimitFragment, error);
     m_present = m_limit == NULL ? NULL : program(kQuadVertex, kPresentFragment, error);
     if (m_present == NULL)
     {
-        delete m_scene;
+        delete m_finish;
         delete m_reduce;
         delete m_limit;
-        m_scene = m_reduce = m_limit = NULL;
+        m_finish = m_reduce = m_limit = NULL;
         return false;
     }
     m_gl = gl;
@@ -227,6 +149,21 @@ bool VisualRenderer::initialize(QString *error)
     m_gl->glGenFramebuffers(1, &m_gridFbo);
     m_gl->glBindFramebuffer(GL_FRAMEBUFFER, m_gridFbo);
     m_gl->glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, m_gridTexture, 0);
+    auto plain = [this](unsigned int &texture, int internal, int width, int height, unsigned int format, unsigned int type, const void *data, int filter)
+    {
+        m_gl->glGenTextures(1, &texture);
+        m_gl->glBindTexture(GL_TEXTURE_2D, texture);
+        m_gl->glTexImage2D(GL_TEXTURE_2D, 0, internal, width, height, 0, format, type, data);
+        m_gl->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, filter);
+        m_gl->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, filter);
+        m_gl->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        m_gl->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    };
+    // the numbers of the music: waveform, last seconds, notes, lamps
+    plain(m_dataTexture, GL_RGBA32F, 128, 6, GL_RGBA, GL_FLOAT, NULL, GL_LINEAR);
+    const unsigned char nothing[4] = { 0, 0, 0, 0 };
+    plain(m_localTexture, GL_R32F, kGridWidth, kGridHeight, GL_RED, GL_FLOAT, NULL, GL_LINEAR);
+    plain(m_wordsTexture, GL_R8, 1, 1, GL_RED, GL_UNSIGNED_BYTE, nothing, GL_LINEAR);
     return true;
 }
 
@@ -248,17 +185,28 @@ void VisualRenderer::shutdown()
     m_gl->glDeleteFramebuffers(1, &m_gridFbo);
     m_gl->glDeleteTextures(1, &m_gridTexture);
     m_gl->glDeleteVertexArrays(1, &m_vao);
-    delete m_scene;
+    qDeleteAll(m_scenes);
+    m_scenes.clear();
+    m_gl->glDeleteTextures(1, &m_dataTexture);
+    m_gl->glDeleteTextures(1, &m_localTexture);
+    m_gl->glDeleteTextures(1, &m_wordsTexture);
+    if (m_pastTexture != 0)
+    {
+        m_gl->glDeleteTextures(1, &m_pastTexture);
+        m_gl->glDeleteFramebuffers(1, &m_pastFbo);
+        m_pastTexture = m_pastFbo = 0;
+    }
+    delete m_finish;
     delete m_reduce;
     delete m_limit;
     delete m_present;
-    m_scene = m_reduce = m_limit = m_present = NULL;
+    m_finish = m_reduce = m_limit = m_present = NULL;
     m_gl = NULL;
 }
 
 bool VisualRenderer::createCanvas(Canvas &c, const QSize &size)
 {
-    auto target = [this, &size](unsigned int &texture, unsigned int &fbo, bool levels)
+    auto target = [this, &size](unsigned int &texture, unsigned int &fbo, bool levels, bool mirrored = false)
     {
         m_gl->glGenTextures(1, &texture);
         m_gl->glBindTexture(GL_TEXTURE_2D, texture);
@@ -267,6 +215,13 @@ bool VisualRenderer::createCanvas(Canvas &c, const QSize &size)
         m_gl->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
         m_gl->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
         m_gl->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        if (mirrored)
+        {
+            // effects may look over the border
+            m_gl->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_MIRRORED_REPEAT);
+            m_gl->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_MIRRORED_REPEAT);
+            m_gl->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
+        }
         if (levels)
             m_gl->glGenerateMipmap(GL_TEXTURE_2D);
         m_gl->glGenFramebuffers(1, &fbo);
@@ -279,17 +234,21 @@ bool VisualRenderer::createCanvas(Canvas &c, const QSize &size)
     };
     c.size = size;
     c.current = 0;
-    return target(c.fresh, c.freshFbo, true) && target(c.shown[0], c.shownFbo[0], false)
+    return target(c.fresh[0], c.freshFbo[0], true) && target(c.fresh[1], c.freshFbo[1], true)
+            && target(c.world[0], c.worldFbo[0], true, true) && target(c.world[1], c.worldFbo[1], true, true) && target(c.shown[0], c.shownFbo[0], false)
             && target(c.shown[1], c.shownFbo[1], false);
 }
 
 void VisualRenderer::destroyCanvas(Canvas &c)
 {
-    const unsigned int fbos[3] = { c.freshFbo, c.shownFbo[0], c.shownFbo[1] };
-    const unsigned int textures[3] = { c.fresh, c.shown[0], c.shown[1] };
-    m_gl->glDeleteFramebuffers(3, fbos);
-    m_gl->glDeleteTextures(3, textures);
-    c.fresh = c.freshFbo = c.shown[0] = c.shown[1] = c.shownFbo[0] = c.shownFbo[1] = 0;
+    for (int i = 0; i < 2; i++)
+    {
+        const unsigned int fbos[3] = { c.freshFbo[i], c.shownFbo[i], c.worldFbo[i] };
+        const unsigned int textures[3] = { c.fresh[i], c.shown[i], c.world[i] };
+        m_gl->glDeleteFramebuffers(3, fbos);
+        m_gl->glDeleteTextures(3, textures);
+        c.fresh[i] = c.freshFbo[i] = c.shown[i] = c.shownFbo[i] = c.world[i] = c.worldFbo[i] = 0;
+    }
 }
 
 void VisualRenderer::keepOnly(const QSet<QString> &used)
@@ -320,7 +279,7 @@ void VisualRenderer::quad()
 LightGrid VisualRenderer::measure(const Canvas &c)
 {
     m_gl->glActiveTexture(GL_TEXTURE0);
-    m_gl->glBindTexture(GL_TEXTURE_2D, c.fresh);
+    m_gl->glBindTexture(GL_TEXTURE_2D, c.fresh[c.newest]);
     m_gl->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
     m_gl->glGenerateMipmap(GL_TEXTURE_2D);
     m_gl->glBindFramebuffer(GL_FRAMEBUFFER, m_gridFbo);
@@ -346,8 +305,179 @@ LightGrid VisualRenderer::measure(const Canvas &c)
     return grid;
 }
 
-bool VisualRenderer::render(const QString &key, const QSize &size, const StageFrame &f, double ms,
-                            const VisualSettings &settings)
+/** Compiling a world takes a moment: better before it is needed. */
+bool VisualRenderer::prepare(int family)
+{
+    if (m_gl == NULL || m_scenes.contains(family))
+        return false;
+    QString error;
+    QOpenGLShaderProgram *p = program(kFullVertex, visualSceneSource(family), &error);
+    if (p == NULL)
+        qWarning().noquote() << "[Visuals] scene" << sceneFamilyName(family) << error;
+    m_scenes.insert(family, p);
+    return true;
+}
+
+bool VisualRenderer::isUsable(int family)
+{
+    prepare(family);
+    return m_scenes.value(family) != NULL;
+}
+
+/** The numbers the worlds are made from. */
+void VisualRenderer::uploadMusic(const StageFrame &f)
+{
+    QVector<float> d(128 * 6 * 4, 0.0f);
+    std::copy(f.wave.constBegin(), f.wave.constBegin() + qMin(int(f.wave.size()), 128 * 4), d.begin());
+    std::copy(f.history.constBegin(), f.history.constBegin() + qMin(int(f.history.size()), 128 * 4), d.begin() + 128 * 4);
+    m_notes = qMin(int(f.notes.size()) / 4, 64);
+    for (int i = 0; i < m_notes; i++)
+    {
+        float *t = d.data() + 2 * 128 * 4 + 4 * i;
+        t[0] = f.notes.at(4 * i) - float(f.beat);
+        for (int k = 1; k < 4; k++)
+            t[k] = f.notes.at(4 * i + k);
+    }
+    m_rays = qMin(int(f.rays.size()), 32);
+    auto lin = [](double v) { return float(v <= 0.04045 ? v / 12.92 : std::pow((v + 0.055) / 1.055, 2.4)); };
+    for (int i = 0; i < m_rays; i++)
+    {
+        const LightRay &r = f.rays.at(i);
+        const float rows[3][4] = { { float(r.x), float(r.z), float(r.level), r.beam ? 1.0f : 0.0f },
+                                   { float(r.dx), float(r.dy), float(r.dz), float(r.y) }, { lin(r.r), lin(r.g), lin(r.b), float(r.level) } };
+        for (int k = 0; k < 3; k++)
+            std::copy(rows[k], rows[k] + 4, d.begin() + (3 + k) * 128 * 4 + 4 * i);
+    }
+    m_gl->glBindTexture(GL_TEXTURE_2D, m_dataTexture);
+    m_gl->glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+    m_gl->glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 128, 6, GL_RGBA, GL_FLOAT, d.constData());
+}
+
+/** Part of the picture that regular lines, bars or rings fill (20.2). Those whose
+ *  lines differ in width and distance count less. */
+double VisualRenderer::stripes(const StageFrame &f, const RenderView &view)
+{
+    const SceneFrame &w = f.now;
+    if (f.weights[OutShow] <= 0.0 || view.layer == RenderView::Ambient || view.layer == RenderView::Particles)
+        return 0.0;
+    static const QHash<int, QVector<double> > areas = {
+        { SceneTunnel, { 0.32, 0.30, 0.22, 0.24 } }, { SceneGeometry, { 0.10, 0.45, 0.10 } }, { SceneLattice, { 0.28, 0.24, 0.40 } },
+        { SceneKaleido, { 0.22, 0.10, 0.32 } }, { SceneSpectrum, { 0.36, 0.24, 0.42 } }, { SceneSpiral, { 0.30, 0.32, 0.45 } },
+        { SceneLaserSim, { 0.30, 0.30, 0.0 } }, { SceneDataStream, { 0.24, 0.05, 0.50 } }, { SceneSynthwave, { 0.30, 0.28, 0.30 } },
+        { SceneDanceFloor, { 0.24, 0.30, 0.45 } }, { SceneRidgeline, { 0.32, 0.32, 0.30 } }, { SceneCubeField, { 0.24, 0.12, 0.28 } },
+        { ScenePadGrid, { 0.15, 0.20, 0.22 } }, { SceneWaveform, { 0.28, 0.28, 0.24 } }, { SceneCityFly, { 0.10, 0.30, 0.10 } },
+        { SceneCanyon, { 0.0, 0.0, 0.26 } }, { SceneRain, { 0.15, 0.26, 0.26 } } };
+    const QVector<double> list = areas.value(w.family);
+    double area = list.isEmpty() ? 0.0 : list.at(qBound(0, w.variant, int(list.size()) - 1));
+    // the same lines once more
+    area *= 1.0 + 0.5 * qMax(f.effects[FxTile], qMax(f.effects[FxMirror], f.effects[FxKaleido]));
+    return qMin(1.0, area);
+}
+
+/** Draw one world into \a fbo. */
+void VisualRenderer::drawWorld(const SceneFrame &w, const StageFrame &f, const QSize &size, unsigned int fbo, unsigned int texture,
+                               const RenderView &view)
+{
+    QOpenGLShaderProgram *p = isUsable(w.family) ? m_scenes.value(w.family) : (isUsable(SceneVoid) ? m_scenes.value(SceneVoid) : NULL);
+    m_gl->glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+    m_gl->glViewport(0, 0, size.width(), size.height());
+    if (p == NULL)
+    {
+        m_gl->glClearColor(0, 0, 0, 1);
+        m_gl->glClear(GL_COLOR_BUFFER_BIT);
+        return;
+    }
+    m_gl->glActiveTexture(GL_TEXTURE1);
+    m_gl->glBindTexture(GL_TEXTURE_2D, m_wordsTexture);
+    m_gl->glActiveTexture(GL_TEXTURE0);
+    m_gl->glBindTexture(GL_TEXTURE_2D, m_dataTexture);
+    p->bind();
+    auto four = [p](const char *name, double a, double b, double c, double d) { p->setUniformValue(name, float(a), float(b), float(c), float(d)); };
+    const double aspect = double(size.width()) / size.height();
+    // a subject beside the middle, or one that fills the frame (catalog 9)
+    const double lower = w.composition == CompHorizon ? -0.07 : 0.0;     // the horizon at one third
+    const double side = w.composition == CompThirds ? (w.flow > 0 ? 0.16 : -0.16) * aspect : 0.0, fill = w.composition == CompFullBleed ? 1.15 : 1.0;
+    four("uView", view.part.x(), view.part.y(), view.part.width(), view.part.height());
+    p->setUniformValue("uAspect", float(aspect * view.part.height() > 0.0 ? aspect * view.part.height() / view.part.width() : aspect));
+    p->setUniformValue("uFlip", view.flip ? 1.0f : 0.0f);
+    p->setUniformValue("uData", 0);
+    p->setUniformValue("uWords", 1);
+    four("uWordArea", m_wordsAspect, m_wordsAspect > 0.0 ? 1.0 : 0.0, 0, 0);
+    p->setUniformValue("uTime", float(std::fmod(f.sceneSec, 3600.0)));
+    p->setUniformValue("uWall", float(std::fmod(f.wallSec, 3600.0)));
+    p->setUniformValue("uBeat", float(std::fmod(f.beat, 4096.0)));
+    p->setUniformValue("uBar", float(f.bar));
+    p->setUniformValue("uPhrase", float(f.phrase));
+    p->setUniformValue("uBeats", float(w.beats));
+    p->setUniformValue("uSeed", float(w.seed));
+    p->setUniformValue("uDensity", float(w.density));
+    p->setUniformValue("uComplex", float(w.complexity));
+    p->setUniformValue("uGlow", float(w.glow));
+    p->setUniformValue("uTension", float(f.tension));
+    p->setUniformValue("uFlow", float(w.flow));
+    p->setUniformValue("uBuild", float(f.build));
+    p->setUniformValue("uVariant", w.variant);
+    p->setUniformValue("uBpb", f.beatsPerBar);
+    p->setUniformValue("uNotes", m_notes);
+    p->setUniformValue("uRays", m_rays);
+    p->setUniformValue("uHasWave", f.wave.isEmpty() ? 0 : 1);
+    four("uBands", f.sub, f.low, f.mid, f.high);
+    four("uHits", f.kick, f.snare, f.hat, f.perc);
+    four("uStems", f.stems[0], f.stems[1], f.stems[2], f.stems[3]);
+    four("uHooks1", f.hit, f.shock, f.hooks[HookBurst], qMax(f.hooks[HookSparkle], f.shimmer));
+    four("uHooks2", f.beatPulse, f.hooks[HookRipple], f.melody, f.scatter);
+    four("uSong", f.energy, f.loud, f.vocal, f.waveAt);
+    four("uMood", f.arousal, f.valence, f.aggressive, f.major);
+    four("uCam", w.yaw + view.yaw, w.pitch, w.roll, w.height);
+    four("uCam2", w.travel, w.zoom * fill, w.panX + side, w.panY + lower);
+    four("uMove", f.pump, f.swell, f.rumble, f.evolve);
+    four("uMove2", f.bounce, f.sway, f.snap, f.shimmer);
+    four("uHook", f.hookPlace, f.hookLight, f.vocalGlow, f.djX);
+    p->setUniformValue("uP1", w.p1);
+    p->setUniformValue("uP2", w.p2);
+    p->setUniformValue("uP3", w.p3);
+    p->setUniformValue("uAcc", w.acc);
+    p->setUniformValue("uFloor", w.floor);
+    p->setUniformValue("uMain", w.main);
+    quad();
+    p->release();
+    m_gl->glBindTexture(GL_TEXTURE_2D, texture);
+    m_gl->glGenerateMipmap(GL_TEXTURE_2D);
+}
+
+/** Small copies of the last second, for SLIT_SCAN. */
+void VisualRenderer::remember(const Canvas &c, double ms)
+{
+    static const int kLayers = 32, kWidth = 320, kHeight = 180;
+    if (m_pastTexture == 0)
+    {
+        m_gl->glGenTextures(1, &m_pastTexture);
+        m_gl->glBindTexture(GL_TEXTURE_2D_ARRAY, m_pastTexture);
+        m_gl->glTexImage3D(GL_TEXTURE_2D_ARRAY, 0, GL_RGBA16F, kWidth, kHeight, kLayers, 0, GL_RGBA, GL_HALF_FLOAT, NULL);
+        m_gl->glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+        m_gl->glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        m_gl->glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        m_gl->glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        m_gl->glGenFramebuffers(1, &m_pastFbo);
+        m_pastMs = -1e9;
+    }
+    if (ms - m_pastMs < 45.0 && ms >= m_pastMs)
+        return;
+    // the first time all of them show the same
+    const int count = ms - m_pastMs > 1000.0 ? kLayers : 1;
+    m_pastMs = ms;
+    m_gl->glBindFramebuffer(GL_READ_FRAMEBUFFER, c.worldFbo[c.worldNow]);
+    for (int i = 0; i < count; i++)
+    {
+        m_pastAt = (m_pastAt + 1) % kLayers;
+        m_gl->glBindFramebuffer(GL_DRAW_FRAMEBUFFER, m_pastFbo);
+        m_gl->glFramebufferTextureLayer(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, m_pastTexture, 0, m_pastAt);
+        m_gl->glBlitFramebuffer(0, 0, c.size.width(), c.size.height(), 0, 0, kWidth, kHeight, GL_COLOR_BUFFER_BIT, GL_LINEAR);
+    }
+}
+
+bool VisualRenderer::render(const QString &key, const QSize &size, const StageFrame &f, double ms, const VisualSettings &settings,
+                            const RenderView &view, const QString &heir)
 {
     if (m_gl == NULL || size.isEmpty())
         return false;
@@ -360,6 +490,12 @@ bool VisualRenderer::render(const QString &key, const QSize &size, const StageFr
             destroyCanvas(*c);
             delete c;
             return false;
+        }
+        if (const Canvas *before = m_canvases.value(heir))
+        {
+            c->limiter = before->limiter;
+            c->exposure = before->exposure;
+            c->exposedMs = before->exposedMs;
         }
         m_canvases.insert(key, c);
     }
@@ -379,51 +515,160 @@ bool VisualRenderer::render(const QString &key, const QSize &size, const StageFr
         destroyCanvas(*c);
         next.result = c->result;
         next.limiter = c->limiter;
+        next.exposure = c->exposure;
+        next.exposedMs = c->exposedMs;
         *c = next;
     }
 
     m_gl->glDisable(GL_BLEND);
     m_gl->glDisable(GL_DEPTH_TEST);
     m_gl->glViewport(0, 0, size.width(), size.height());
-    m_gl->glBindFramebuffer(GL_FRAMEBUFFER, c->freshFbo);
-    m_scene->bind();
-    m_scene->setUniformValue("uWeights", QVector4D(float(f.weights[0]), float(f.weights[1]), float(f.weights[2]), float(f.weights[3])));
-    m_scene->setUniformValue("uAspect", float(size.width()) / float(size.height()));
-    m_scene->setUniformValue("uScene", float(std::fmod(f.sceneSec, 7200.0)));
-    m_scene->setUniformValue("uWall", float(std::fmod(f.wallSec, 7200.0)));
-    m_scene->setUniformValue("uHit", float(f.hit));
-    m_scene->setUniformValue("uShock", float(f.shock));
-    m_scene->setUniformValue("uPulse", float(f.beatPulse));
-    m_scene->setUniformValue("uDensity", float(f.density));
-    m_scene->setUniformValue("uTension", float(f.tension));
-    m_scene->setUniformValue("uUnder", float(f.underwater));
-    m_scene->setUniformValue("uWarm", float(f.warm));
-    m_scene->setUniformValue("uSeed", float(f.seed));
-    m_scene->setUniformValue("uSeedBefore", float(f.seedBefore));
-    m_scene->setUniformValue("uSeedMix", float(f.seedMix));
-    m_scene->setUniformValue("uP1", f.p1);
-    m_scene->setUniformValue("uP3", f.p3);
-    m_scene->setUniformValue("uAcc", f.acc);
-    m_scene->setUniformValue("uFloor", f.floor);
-    m_scene->setUniformValue("uMain", f.main);
-    quad();
-    m_scene->release();
+    const bool show = f.weights[OutShow] > 0.0;
+    if (show)
+    {
+        m_gl->glActiveTexture(GL_TEXTURE0);
+        uploadMusic(f);
+        SceneFrame now = f.now, before = f.before;
+        if (view.layer == RenderView::Particles)
+        {
+            // the same colours and the same air, without the subject
+            for (SceneFrame *w : { &now, &before })
+            {
+                w->family = SceneParticles;
+                w->variant = 0;
+                w->density *= 0.7;
+            }
+        }
+        drawWorld(now, f, size, c->worldFbo[1], c->world[1], view);
+        c->worldNow = 1;
+        if (f.mix < 1.0 && f.fromBlack == false)
+            drawWorld(before, f, size, c->worldFbo[0], c->world[0], view);
+        if (f.effects[FxSlitScan] > 0.02)
+            remember(*c, ms);
+    }
 
-    c->result = c->limiter.update(measure(*c), ms, f.aplCap, f.aplPeak, f.flashAllowed, f.peak, settings);
+    const int newest = 1 - c->newest;
+    m_gl->glBindFramebuffer(GL_FRAMEBUFFER, c->freshFbo[newest]);
+    m_gl->glViewport(0, 0, size.width(), size.height());
+    m_gl->glActiveTexture(GL_TEXTURE3);
+    m_gl->glBindTexture(GL_TEXTURE_2D_ARRAY, m_pastTexture);
+    m_gl->glActiveTexture(GL_TEXTURE2);
+    m_gl->glBindTexture(GL_TEXTURE_2D, c->fresh[c->newest]);
+    m_gl->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    m_gl->glActiveTexture(GL_TEXTURE1);
+    m_gl->glBindTexture(GL_TEXTURE_2D, c->world[1]);
+    m_gl->glActiveTexture(GL_TEXTURE0);
+    m_gl->glBindTexture(GL_TEXTURE_2D, c->world[0]);
+    QOpenGLShaderProgram *p = m_finish;
+    p->bind();
+    auto one = [p](const char *name, double v) { p->setUniformValue(name, float(v)); };
+    p->setUniformValue("uA", 0);
+    p->setUniformValue("uB", 1);
+    p->setUniformValue("uTrail", 2);
+    p->setUniformValue("uPast", 3);
+    p->setUniformValue("uPastAt", m_pastAt);
+    p->setUniformValue("uWeights", QVector4D(float(f.weights[0]), float(f.weights[1]), float(f.weights[2]), float(f.weights[3])));
+    p->setUniformValue("uTransition", f.transition);
+    p->setUniformValue("uFromBlack", f.fromBlack ? 1 : 0);
+    p->setUniformValue("uComposition", f.now.family == SceneKaleido && f.now.composition == CompSymmetryN ? int(CompCenter) : f.now.composition);
+    p->setUniformValue("uBpb", f.beatsPerBar);
+    p->setUniformValue("uStrict", settings.safeMode ? 1 : 0);
+    one("uMix", f.mix);
+    one("uAspect", double(size.width()) / size.height());
+    one("uTime", std::fmod(f.sceneSec, 3600.0));
+    one("uWall", std::fmod(f.wallSec, 3600.0));
+    one("uBeat", std::fmod(f.beat, 4096.0));
+    one("uBar", f.bar);
+    one("uSeed", f.now.seed);
+    const PatternGuard guard = guardPattern(PatternInfo(stripes(f, view), 1.0, true), settings);
+    one("uStripes", guard.contrast);
+    one("uStripeArea", guard.area);
+    one("uHit", f.hit);
+    one("uShock", f.shock);
+    one("uShake", f.shake);
+    one("uWarm", f.warm);
+    one("uUnder", f.underwater);
+    one("uSnap", f.snap);
+    one("uShimmer", f.shimmer);
+    one("uScatter", f.scatter);
+    one("uMelody", f.melody);
+    one("uHookPlace", f.hookPlace);
+    one("uFocus", f.now.focus);
+    one("uFlow", f.now.flow);
+    one("uLow", f.low);
+    one("uVocal", f.vocal);
+    one("uSpeed", 1.0);
+    one("uSide", view.side);
+    one("uScale", f.scale);
+    // the DJ in this part of the room
+    const double dj = view.djShift != 0.0 || view.djScale != 1.0 ? 0.5 + view.djShift : (f.djX - view.part.x()) / qMax(0.01, view.part.width());
+    p->setUniformValue("uDj", QVector2D(float(view.flip ? 1.0 - dj : dj), 0.15f));
+    one("uWaveWay", 1.7 * qMax(1.0, view.djScale));
+    one("uLevel", view.level);
+    p->setUniformValue("uPixel", QVector2D(1.0f / size.width(), 1.0f / size.height()));
+    float fx[VisualEffectCount], hooks[AccentHookCount];
+    for (int i = 0; i < VisualEffectCount; i++)
+        fx[i] = float(f.effects[i]);
+    if (view.layer == RenderView::Ambient)
+    {
+        fx[FxDefocus] = 1.0f;
+        fx[FxGrain] = 0.0f;
+    }
+    else if (view.layer == RenderView::Outlines)
+        fx[FxEdge] = 1.0f;
+    for (int i = 0; i < AccentHookCount; i++)
+        hooks[i] = float(f.hooks[i]);
+    p->setUniformValueArray("uFx", fx, VisualEffectCount, 1);
+    p->setUniformValueArray("uHook", hooks, AccentHookCount, 1);
+    p->setUniformValue("uP1", f.now.p1);
+    p->setUniformValue("uP2", f.now.p2);
+    p->setUniformValue("uP3", f.now.p3);
+    p->setUniformValue("uAcc", f.now.acc);
+    p->setUniformValue("uFloor", f.now.floor);
+    p->setUniformValue("uMain", f.now.main);
+    p->setUniformValue("uIdle1", f.p1);
+    p->setUniformValue("uIdle2", f.floor);
+    quad();
+    p->release();
+    c->newest = newest;
+
+    // Deep blue and violet give the eye little light, and some worlds are mostly black: the exposure
+    // follows slowly, like a camera, towards half of what this part of the song may be.
+    LightGrid grid = measure(*c);
+    const double sec = c->exposedMs < 0.0 ? 0.0 : qBound(0.0, (ms - c->exposedMs) / 1000.0, 0.2);
+    c->exposedMs = ms;
+    if (grid.isValid())
+    {
+        const double wanted = 0.5 * f.aplCap * clamp01(f.level), average = grid.average();
+        const double target = show && average > 1e-4 ? qBound(1.0, std::sqrt(wanted / average), 2.8) : 1.0;
+        c->exposure += (target - c->exposure) * (1.0 - std::exp(-sec / 1.2));
+        for (int i = 0; i < grid.luma.size(); i++)
+        {
+            grid.luma[i] = float(clamp01(grid.luma.at(i) * c->exposure));
+            grid.red[i] = float(clamp01(grid.red.at(i) * c->exposure));
+        }
+    }
+    c->result = c->limiter.update(grid, ms, f.aplCap, f.aplPeak, f.flashAllowed, f.peak, settings);
 
     const int next = 1 - c->current;
     m_gl->glBindFramebuffer(GL_FRAMEBUFFER, c->shownFbo[next]);
     m_gl->glViewport(0, 0, size.width(), size.height());
     m_gl->glActiveTexture(GL_TEXTURE1);
-    m_gl->glBindTexture(GL_TEXTURE_2D, c->shown[c->current]);
+    m_gl->glBindTexture(GL_TEXTURE_2D, m_localTexture);
+    const bool local = c->result.local.size() == kGridWidth * kGridHeight;
+    if (local)
+    {
+        m_gl->glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+        m_gl->glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, kGridWidth, kGridHeight, GL_RED, GL_FLOAT, c->result.local.constData());
+    }
     m_gl->glActiveTexture(GL_TEXTURE0);
-    m_gl->glBindTexture(GL_TEXTURE_2D, c->fresh);
+    m_gl->glBindTexture(GL_TEXTURE_2D, c->fresh[c->newest]);
     m_limit->bind();
     m_limit->setUniformValue("uNew", 0);
-    m_limit->setUniformValue("uOld", 1);
+    m_limit->setUniformValue("uLocal", 1);
+    m_limit->setUniformValue("uHasLocal", local ? 1 : 0);
+    m_limit->setUniformValue("uExposure", float(c->exposure));
     m_limit->setUniformValue("uGain", float(c->result.gain * f.level));
-    m_limit->setUniformValue("uBlend", float(c->result.blend));
-    m_limit->setUniformValue("uFinal", float(c->result.finalGain));
     quad();
     m_limit->release();
     c->current = next;

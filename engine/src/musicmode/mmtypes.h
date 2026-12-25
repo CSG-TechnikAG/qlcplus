@@ -168,7 +168,11 @@ enum DjFxType
     FxReverb,
     FxScratch,
     FxGate,
-    FxOther
+    FxOther,
+    FxFlanger,      //!< also phaser
+    FxPitch,
+    FxNoise,
+    FxCrush
 };
 int djFxFromName(const QString &name);
 

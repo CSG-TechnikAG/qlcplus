@@ -868,6 +868,8 @@ void StateBuilder::computeEnergy(const QList<DeckCalc> &decks, const DeckCalc *m
     s.echo = s.loopRoll = s.brake = s.eqLowKill = s.reverb = false;
     s.scratching = s.loopActive = false;
     s.loopBeats = 0;
+    s.otherFx = FxNone;
+    s.otherFxAmount = s.otherFxBeats = s.echoBeats = 0.0;
     if (master != NULL && master->state != NULL)
     {
         const DeckState *ds = master->state;
@@ -879,13 +881,22 @@ void StateBuilder::computeEnergy(const QList<DeckCalc> &decks, const DeckCalc *m
             {
             case FxHighPass: s.hpf = qMax(s.hpf, fx.amount); break;
             case FxLowPass: s.lpf = qMax(s.lpf, fx.amount); break;
-            case FxEcho: s.echo = true; break;
+            case FxEcho: s.echo = true; s.echoBeats = fx.beats; break;
             case FxLoopRoll: s.loopRoll = true; s.loopBeats = fx.beats; break;
             case FxBrake:
             case FxSpinBack: s.brake = true; break;
             case FxEqLowKill: s.eqLowKill = true; break;
             case FxReverb: s.reverb = true; break;
             case FxScratch: s.scratching = true; break;
+            case FxFlanger:
+            case FxPitch:
+            case FxNoise:
+            case FxCrush:
+            case FxGate:
+                s.otherFx = fx.type;
+                s.otherFxAmount = fx.amount > 0.0 ? clamp01(fx.amount) : 0.6;
+                s.otherFxBeats = fx.beats;
+                break;
             default: break;
             }
         }

@@ -33,6 +33,12 @@ private slots:
     void propertiesOfTheWidget();
 
     // these need a graphics card and are skipped without one
+    void everyWorldDraws_data();
+    void everyWorldDraws();
+    void everyEffectShows();
+    void everyTransitionShows();
+    void everyLayoutShows();
+    void worldsSpreadOverScreens();
     void picturesKeepTheirLimits_data();
     void picturesKeepTheirLimits();
     void blackIsBlack();

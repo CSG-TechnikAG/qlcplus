@@ -36,11 +36,13 @@ struct LightGrid
     double average() const;
 };
 
-/** What the renderer has to do: out = finalGain x mix(previous out, gain x new, blend). */
+/** What the renderer has to do: out = gain x local x new. */
 struct LimiterResult
 {
-    LimiterResult() : gain(1), blend(1), finalGain(1), apl(0), slowed(false) { }
-    double gain, blend, finalGain;
+    LimiterResult() : gain(1), held(0), apl(0), slowed(false) { }
+    double gain;                //!< 0 = nobody could measure the picture: show nothing
+    QVector<float> local;       //!< per cell of the grid, 0..1; empty = nothing is held back
+    double held;                //!< share of the light that is held back
     double apl;                 //!< average brightness that is shown
     bool slowed;                //!< a jump in brightness was turned into a fade
 };

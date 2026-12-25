@@ -56,7 +56,7 @@ LimiterResult VisualLimiter::update(const LightGrid &picture, double ms, double 
     if (picture.isValid() == false)
     {
         // nobody knows what this picture looks like: better none
-        r.finalGain = 0.0;
+        r.gain = 0.0;
         return r;
     }
     const int cells = picture.luma.size();
@@ -104,47 +104,39 @@ LimiterResult VisualLimiter::update(const LightGrid &picture, double ms, double 
                 lowRed[i] = qMin(lowRed.at(i), p.grid.red.at(i));
             }
         }
-        QVector<float> luma(cells), red(cells);
-        auto tooFast = [&](double k)
+        // The share of the picture that gets brighter as fast as a flash does.
+        const double limit = settings.flashLuminance, most = settings.flashArea;
+        const double share = qMax(rising(now.luma, low, limit), rising(now.red, lowRed, limit));
+        if (share >= 0.8 * most)
         {
+            // Only those places are held back, softly and before the limit is reached, so that nothing jumps.
+            // Never by mixing in old pictures: that would smear every movement.
+            const double cap = 0.97 * limit * (1.0 + 12.0 * qMax(0.0, (most - share) / (0.2 * most)));
+            auto held = [cap](double value, double from)
+            {
+                const double rise = value - from;
+                return rise <= 0.0 ? value : from + rise / std::pow(1.0 + std::pow(rise / cap, 4.0), 0.25);
+            };
+            r.local.fill(1.0f, cells);
+            double all = 0.0, left = 0.0;
             for (int i = 0; i < cells; i++)
             {
-                luma[i] = m_out.luma.at(i) + float(k) * (now.luma.at(i) - m_out.luma.at(i));
-                red[i] = m_out.red.at(i) + float(k) * (now.red.at(i) - m_out.red.at(i));
+                double k = 1.0;
+                if (now.luma.at(i) > 1e-5f)
+                    k = held(now.luma.at(i), low.at(i)) / now.luma.at(i);
+                if (now.red.at(i) > 1e-5f)
+                    k = qMin(k, held(now.red.at(i), lowRed.at(i)) / now.red.at(i));
+                all += now.luma.at(i);
+                r.local[i] = float(k);
+                now.luma[i] *= float(k);
+                now.red[i] *= float(k);
+                left += now.luma.at(i);
             }
-            return rising(luma, low, settings.flashLuminance) >= settings.flashArea
-                    || rising(red, lowRed, settings.flashLuminance) >= settings.flashArea;
-        };
-        if (tooFast(1.0))
-        {
-            // the picture is right, only too sudden: go there step by step
-            double from = 0.0, to = 1.0;
-            for (int i = 0; i < 10; i++)
-            {
-                const double k = 0.5 * (from + to);
-                (tooFast(k) ? to : from) = k;
-            }
-            r.blend = from;
-            r.slowed = true;
+            r.held = all > 0.0 ? 1.0 - left / all : 0.0;
+            r.slowed = share >= most;
         }
     }
-
-    for (int i = 0; i < cells; i++)
-    {
-        m_out.luma[i] += float(r.blend) * (now.luma.at(i) - m_out.luma.at(i));
-        m_out.red[i] += float(r.blend) * (now.red.at(i) - m_out.red.at(i));
-    }
-    // the old picture may still be too bright for a limit that has just become lower
-    const double shown = m_out.average();
-    if (shown > cap)
-    {
-        r.finalGain = cap / shown;
-        for (int i = 0; i < cells; i++)
-        {
-            m_out.luma[i] *= float(r.finalGain);
-            m_out.red[i] *= float(r.finalGain);
-        }
-    }
+    m_out = now;
     r.apl = m_out.average();
     m_past << Past{ ms, m_out };
     return r;

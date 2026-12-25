@@ -200,6 +200,8 @@ void VisualThread::loop(VisualRenderer &renderer)
     int frames = 0;
     QHash<VisualWindow *, int> swaps;
     QHash<int, double> gains;               // surfaces come and go softly
+    QHash<int, QString> heirs;              // the canvas every surface used last
+    int compiled = 0;                       // worlds that are ready
     bool phrase = false;
     bool freeRunning = false;               // the driver does not wait for the display
     int early = 0;                          // pictures in a row that came too fast for it
@@ -251,6 +253,12 @@ void VisualThread::loop(VisualRenderer &renderer)
             m_beatMs = nowMs();
             continue;
         }
+        // all worlds before the first picture: later that would be a hiccup. The driver remembers them for next time.
+        while (compiled < SceneFamilyCount && m_quit == false)
+        {
+            renderer.prepare(compiled++);
+            m_beatMs = nowMs();
+        }
         if (hasPlan && start - planAt > kPlanTimeoutMs)
         {
             // nobody decides any more: dark first, then the emergency picture
@@ -298,11 +306,12 @@ void VisualThread::loop(VisualRenderer &renderer)
         QSet<int> latencies;
         QHash<int, QString> keyOf;
         m_context->makeCurrent(pace != NULL ? static_cast<QSurface *>(pace) : m_surface);
-        auto draw = [&](double latency, const QSize &size)
+        auto draw = [&](double latency, const QSize &size, const RenderView &view = RenderView(), const QString &heir = QString(), const QString &own = QString())
         {
-            const int ms = int(std::lround(latency));
+            const int ms = int(std::lround(latency - view.delayMs));
             latencies << ms;
-            const QString key = QStringLiteral("%1/%2x%3").arg(ms).arg(size.width()).arg(size.height());
+            const QString key = QStringLiteral("%1/%2x%3/%4").arg(ms).arg(size.width()).arg(size.height()).arg(view.key())
+                              + own;
             if (used.contains(key))
                 return key;
             if (stages.contains(ms) == false)
@@ -313,9 +322,9 @@ void VisualThread::loop(VisualRenderer &renderer)
             }
             used << key;
             const QSize pixels = (QSizeF(size) * scale).toSize().expandedTo(QSize(16, 9));
-            const double at = start + offset + budget + latency;
+            const double at = start + offset + budget + ms;
             const StageFrame frame = stages[ms].frame(at);
-            if (renderer.render(key, pixels, frame, at, config.settings))
+            if (renderer.render(key, pixels, frame, at, config.settings, view, heir))
             {
                 const LimiterResult r = renderer.limits(key);
                 stats.apl = r.apl;
@@ -323,6 +332,19 @@ void VisualThread::loop(VisualRenderer &renderer)
             }
             return key;
         };
+        QList<SpreadScreen> room;
+        QHash<int, int> roomOf;
+        for (int i = 0; i < config.surfaces.size(); i++)
+        {
+            bool known = false;
+            for (const SpreadScreen &k : room)
+                known = known || k.id == config.surfaces.at(i).spread.id;
+            if (known == false)
+            {
+                roomOf.insert(i, room.size());
+                room << config.surfaces.at(i).spread;
+            }
+        }
         for (int i = 0; i < config.surfaces.size(); i++)
         {
             const RenderSurface &s = config.surfaces.at(i);
@@ -331,7 +353,22 @@ void VisualThread::loop(VisualRenderer &renderer)
             QSize size = s.area(s.window->pixels()).size();
             if (s.previewAspect > 0.0 && size.width() > kPreviewWidth)
                 size = QSize(kPreviewWidth, int(std::lround(kPreviewWidth / s.previewAspect)));
-            keyOf.insert(i, draw(s.latencyMs, size.expandedTo(QSize(16, 9))));
+            RenderView view;
+            if (s.previewAspect > 0.0 || room.size() < 2)
+            {
+                // a preview shows what its screen shows
+                for (int k = 0; k < room.size(); k++)
+                    if (room.at(k).id == s.spread.id && room.size() > 1)
+                        view = spreadView(last.distribution, room, k, last.beat, 60.0 / qMax(40.0, last.bpm), last.transitionDrive >= 0.0, last.mods.djX);
+            }
+            else
+            {
+                view = spreadView(last.distribution, room, roomOf.value(i), last.beat, 60.0 / qMax(40.0, last.bpm), last.transitionDrive >= 0.0, last.mods.djX);
+            }
+            const QString key = draw(s.latencyMs, size.expandedTo(QSize(16, 9)), view, heirs.value(s.id),
+                                     last.distribution == DistChase ? QStringLiteral("/s%1").arg(s.id) : QString());
+            heirs.insert(s.id, key);
+            keyOf.insert(i, key);
         }
         const bool wantsPreview = config.preview.isEmpty() == false && start - previewAt >= 1000.0 / config.previewFps - 1.0;
         if (wantsPreview)

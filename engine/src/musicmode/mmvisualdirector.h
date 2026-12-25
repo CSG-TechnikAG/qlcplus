@@ -16,6 +16,7 @@
 #include <QHash>
 
 #include "mmvisual.h"
+#include "mmvisualcatalog.h"
 
 namespace MusicMode
 {
@@ -49,13 +50,31 @@ public:
     const VisualPlan &plan() const { return m_plan; }
 
     static int worldOfLook(int look);
+    /** CatalogPart of a look of the lights. */
+    static int partOf(const VisualSnapshot &v, int look);
+    static double transitionLength(int transition, int beatsPerBar, bool calm);
 
 private:
     int steadyLook(const VisualSnapshot &v);
     int chooseOutput(const VisualSnapshot &v) const;
     int chooseCoupling(const VisualSnapshot &v) const;
+    /** InfoMask: what is known in this moment (catalog 1). */
+    quint64 known(const VisualSnapshot &v) const;
+    ChoiceContext context(const VisualSnapshot &v, int part, int band) const;
+    int chooseLook(const VisualSnapshot &v, int part) const;
+    int chooseScene(const VisualSnapshot &v, int part, int look, int band, quint32 seed) const;
+    /** Frame, colours, bindings, effects and camera for a world. */
+    void furnish(const VisualSnapshot &v, int part, int look, int band, SceneCard &card) const;
+    void chooseCamera(const VisualSnapshot &v, int part, int look, int band, SceneCard &card, int turn) const;
+    int chooseTransition(const VisualSnapshot &v, int part, int look, int band, const SceneCard &from, const SceneCard &to, bool opens) const;
+    int chooseDistribution(const VisualSnapshot &v) const;
+    void updateEffects(const VisualSnapshot &v);
+    void updateMods(const VisualSnapshot &v);
+    /** Small answers to drums, voices and phrases (catalog 5). */
+    void updateHooks(const VisualSnapshot &v);
+    void dressHit(const VisualSnapshot &v, VisualAccent &a);
     /** The world for a part of the song: the same one whenever it comes back. */
-    SceneCard world(const VisualSnapshot &v, int group, int section, const QString &pattern);
+    SceneCard world(const VisualSnapshot &v, int part, int look, int section, const QString &pattern, int band);
     void dress(const VisualSnapshot &v, int look, SceneCard &card) const;
     void updateScene(const VisualSnapshot &v);
     /** Another variant of the same world every few bars (12.2). */
@@ -84,8 +103,23 @@ private:
     QString m_pattern;
     int m_occurrence;
     QHash<QString, SceneCard> m_worlds;     //!< by pattern or part of the song
-    QList<int> m_recentPeaks;               //!< families of the last songs
-    int m_peakFamily;
+    QList<int> m_recentPeaks;               //!< big worlds of the last songs
+    QList<int> m_peaks;                     //!< and of this one
+    QList<int> m_recentScenes, m_songScenes;
+    int m_part, m_vlook;
+    int m_partBar, m_lastAngleBar, m_variations;
+    bool m_shortOver;
+    // budgets (14.2)
+    int m_lastGlitchBar, m_lastFlashCutBar, m_lastShakeBar;
+    bool m_whiteUsed, m_dollyZoomUsed, m_invertUsed;
+    double m_liftUntilBeat, m_doubleUntilBeat, m_openedBeat;
+    QString m_nextKey;
+    double m_blendFrom;                     //!< crossfader when the worlds began to change, -1 = no blend
+    bool m_blendWipe;
+    int m_hookBar, m_hooksUsed;
+    QString m_curvesOf;
+    double m_curveMax[9];
+    QVector<float> m_waveMax;
     double m_announcedBeat;                 //!< a hit that is already on its way to the screens
     bool m_announcedFlash;                  //!< it has a place in the list of flashes
     double m_lastHitBeat;

@@ -50,6 +50,7 @@ add_library(${module_name} SHARED
     musicmode/mmrender.cpp musicmode/mmrender.h
     musicmode/mmflash.cpp musicmode/mmflash.h
     musicmode/mmvisual.cpp musicmode/mmvisual.h
+    musicmode/mmvisualcatalog.cpp musicmode/mmvisualcatalog.h
     musicmode/mmvisualdirector.cpp musicmode/mmvisualdirector.h
     musicmode/mmvisualsafety.cpp musicmode/mmvisualsafety.h
     musicmode/mmstream.cpp musicmode/mmstream.h
