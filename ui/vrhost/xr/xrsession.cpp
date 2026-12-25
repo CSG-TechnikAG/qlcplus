@@ -1162,6 +1162,7 @@ qint64 XrHostSession::Impl::toXrTimeNow() const
 
 void XrHostSession::Impl::syncInput(XrTime predictedDisplayTime)
 {
+    const XrInputSnapshot previous = inputState;
     inputState = XrInputSnapshot();
     if (session == XR_NULL_HANDLE || actionSet == XR_NULL_HANDLE)
         return;
@@ -1175,23 +1176,32 @@ void XrHostSession::Impl::syncInput(XrTime predictedDisplayTime)
     const XrResult syncResult = xrSyncActions(session, &sync);
     actionSyncOk = XR_SUCCEEDED(syncResult);
     if (!actionSyncOk)
+    {
+        inputState = previous;
         return;
+    }
     inputState.focused = (sessionState == XR_SESSION_STATE_FOCUSED);
     inputState.inputActive = (sessionState == XR_SESSION_STATE_FOCUSED);
-    auto readPoseSpace = [&](XrSpace space, XrTime time, QVector3D &pos, QQuaternion &rot) {
+    auto readPoseSpace = [&](XrSpace space, XrTime time, QVector3D &pos,
+                             QQuaternion &rot, bool &posValid, bool &oriValid) {
+        posValid = false;
+        oriValid = false;
         if (space == XR_NULL_HANDLE || playSpace == XR_NULL_HANDLE)
-            return false;
+            return;
         XrSpaceLocation loc{};
         loc.type = XR_TYPE_SPACE_LOCATION;
         if (XR_FAILED(xrLocateSpace(space, playSpace, time, &loc)))
-            return false;
-        const XrSpaceLocationFlags valid = XR_SPACE_LOCATION_POSITION_VALID_BIT |
-                XR_SPACE_LOCATION_ORIENTATION_VALID_BIT;
-        if ((loc.locationFlags & valid) != valid)
-            return false;
-        pos = toQlcPos(loc.pose.position);
-        rot = toQlcOri(loc.pose.orientation);
-        return true;
+            return;
+        if (loc.locationFlags & XR_SPACE_LOCATION_POSITION_VALID_BIT)
+        {
+            pos = toQlcPos(loc.pose.position);
+            posValid = true;
+        }
+        if (loc.locationFlags & XR_SPACE_LOCATION_ORIENTATION_VALID_BIT)
+        {
+            rot = toQlcOri(loc.pose.orientation);
+            oriValid = true;
+        }
     };
     if (viewSpace != XR_NULL_HANDLE && playSpace != XR_NULL_HANDLE)
     {
@@ -1212,10 +1222,35 @@ void XrHostSession::Impl::syncInput(XrTime predictedDisplayTime)
     for (int hand = 0; hand < 2; ++hand)
     {
         XrControllerState &c = inputState.controllers[hand];
-        c.poseValid = readPoseSpace(controllerSpaces[hand][0], predictedDisplayTime,
-                                    c.posePos, c.poseRot);
-        c.aimValid = readPoseSpace(controllerSpaces[hand][1], predictedDisplayTime,
-                                   c.aimPos, c.aimRot);
+        const XrControllerState &prev = previous.controllers[hand];
+        bool posePosValid = false, poseOriValid = false;
+        bool aimPosValid = false, aimOriValid = false;
+        readPoseSpace(controllerSpaces[hand][0], predictedDisplayTime,
+                      c.posePos, c.poseRot, posePosValid, poseOriValid);
+        if (!posePosValid && prev.poseValid)
+        {
+            c.posePos = prev.posePos;
+            posePosValid = true;
+        }
+        if (!poseOriValid && prev.poseValid)
+        {
+            c.poseRot = prev.poseRot;
+            poseOriValid = true;
+        }
+        readPoseSpace(controllerSpaces[hand][1], predictedDisplayTime,
+                      c.aimPos, c.aimRot, aimPosValid, aimOriValid);
+        if (!aimPosValid && prev.aimValid)
+        {
+            c.aimPos = prev.aimPos;
+            aimPosValid = true;
+        }
+        if (!aimOriValid && prev.aimValid)
+        {
+            c.aimRot = prev.aimRot;
+            aimOriValid = true;
+        }
+        c.poseValid = posePosValid && poseOriValid;
+        c.aimValid = aimPosValid && aimOriValid;
         if (!c.aimValid && c.poseValid)
         {
             c.aimValid = true;

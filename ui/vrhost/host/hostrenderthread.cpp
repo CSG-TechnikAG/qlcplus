@@ -592,7 +592,7 @@ void HostRenderThread::runOpenXr()
             triggerPressedOut = trigDown && !prevTriggerDown[hand];
             triggerReleasedOut = !trigDown && prevTriggerDown[hand];
             gripPressedOut = grabGrip && !prevGripDown[hand];
-            gripReleasedOut = !grabGrip && prevGripDown[hand];
+            gripReleasedOut = prevGripDown[hand] && !gripDown;
             out.triggerPressed = triggerPressedOut;
             out.triggerReleased = triggerReleasedOut;
             out.gripPressed = gripPressedOut;

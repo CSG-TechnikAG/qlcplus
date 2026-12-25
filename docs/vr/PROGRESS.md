@@ -191,6 +191,9 @@ Post-M8 real-hardware fixes:
   incidence, so nearby downward LED bars visibly wash the molleton; normal LED
   PARs and LED bar beams are brighter; molleton albedo/sheen is much darker so
   it reads as black cloth under low show ambient while catching coloured light.
+- VR controller tracking resilience: per-hand pose/aim components fall back to
+  the last valid sample when OpenXR briefly omits position/orientation flags or
+  action sync fails, preventing a controller from disappearing mid-session.
 - Stage molleton persistence and VR locomotion: molleton wall toggles are
   saved with the project (`<Molleton Sides="..."/>`) and VR comfort/render/
   control settings are saved per project in `<Preview3D><VR .../></Preview3D>`
