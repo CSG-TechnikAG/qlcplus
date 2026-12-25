@@ -83,6 +83,8 @@ public:
         update();
     }
 
+    QImage image() const { return m_image; }
+
     void clear()
     {
         m_image = QImage();
@@ -1163,6 +1165,12 @@ void VCLiveMusic::slotSongAnalysisReady(const QString &songKey,
     m_engine->setPlayback(m_playback);
     applyCurrentPreset();
     updateUI(m_engine->frameInfo(m_playback.position));
+}
+
+QImage VCLiveMusic::coverOf(const QString &title) const
+{
+    // the picture belongs to the song of the player, which need not be the one the show follows
+    return title.isEmpty() || title != m_playback.title ? QImage() : m_thumbnail->image();
 }
 
 void VCLiveMusic::slotThumbnailReady(const QString &songKey,

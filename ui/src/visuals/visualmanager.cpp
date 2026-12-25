@@ -10,6 +10,7 @@
 #include <QGuiApplication>
 #include <QJsonArray>
 #include <QJsonObject>
+#include <QImageReader>
 #include <QLabel>
 #include <QScreen>
 #include <QTimer>
@@ -143,6 +144,14 @@ void VisualManager::slotSettings()
     m_settings.idleWithoutShow = o.idleCard;
     m_settings.night = o.night;
     m_settings.event = o.event;
+    if (o.logo != m_options.logo)
+    {
+        m_logo = o.logo.isEmpty() ? QImage() : loadLogo(m_doc->denormalizeComponentPath(o.logo));
+        if (o.logo.isEmpty() == false && m_logo.isNull())
+            qWarning() << "[Visuals] cannot read the logo" << o.logo;
+        m_settings.logo = m_logo.isNull() == false;
+        arrange();
+    }
     m_director.setSettings(m_settings);
     if (o.master != m_options.master)
         m_director.applyControl(QStringLiteral("visual_master"), o.master);
@@ -299,6 +308,16 @@ void VisualManager::slotEngineFrame(const VisualSnapshot &snapshot)
     // the screens also follow the music while the lamps are off
     VisualSnapshot v = snapshot;
     v.lightsOn = snapshot.output;
+    const QImage cover = m_widget->coverOf(v.state.track.title);
+    if (cover.cacheKey() != m_coverKey)
+    {
+        m_coverKey = cover.cacheKey();
+        const QColor c = mainColour(cover);
+        m_settings.cover = c.isValid();
+        m_settings.coverHue = c.isValid() ? c.hsvHueF() * 360.0 : 0.0;
+        m_settings.coverSat = c.isValid() ? c.hsvSaturationF() : 0.0;
+        m_director.setSettings(m_settings);
+    }
     show(v, m_widget->conceptEngine()->flashLedger());
 }
 
@@ -525,15 +544,18 @@ void VisualManager::arrange()
     // the large screens the picture can spread over
     m_settings.surfaces = 0;
     m_settings.surfacesPlaced = true;
+    int side = 0;
     for (const ScreenSurface &s : m_scene->screens())
     {
         if ((m_windows.value(m_screenOf.value(s.id)) == NULL && m_popOuts.contains(s.id) == false)
                 || (s.role != ScreenSurface::Main && s.role != ScreenSurface::Extension))
             continue;
         m_settings.surfaces++;
+        side += s.role == ScreenSurface::Extension ? 1 : 0;
         m_settings.surfacesPlaced = m_settings.surfacesPlaced && s.placed;
     }
     m_settings.surfacesPlaced = m_settings.surfacesPlaced && m_settings.surfaces > 0;
+    m_settings.surfacesMixed = side > 0 && side < m_settings.surfaces;
     m_settings.surfaces = qMax(1, m_settings.surfaces);
     m_settings.screenLatencyMs = int(std::lround(latency));
     m_director.setSettings(m_settings);
@@ -543,6 +565,7 @@ void VisualManager::arrange()
         RenderConfig config;
         config.serial = ++m_serial;
         config.settings = m_settings;
+        config.logo = m_logo;
         config.preview = preview ? kPreviewSize : QSize();
         for (const ScreenSurface &s : m_scene->screens())
         {
@@ -576,6 +599,53 @@ void VisualManager::arrange()
         m_thread->configure(config);
     }
     emit statusChanged();
+}
+
+QColor VisualManager::mainColour(const QImage &picture)
+{
+    if (picture.isNull())
+        return QColor();
+    const QImage small = picture.scaled(48, 48, Qt::IgnoreAspectRatio, Qt::SmoothTransformation).convertToFormat(QImage::Format_RGB32);
+    double weight[24] = { }, x[24] = { }, y[24] = { }, sat[24] = { }, all = 0.0;
+    for (int i = 0; i < small.width() * small.height(); i++)
+    {
+        const QColor c = small.pixelColor(i % small.width(), i / small.width());
+        const double w = c.hsvSaturationF() * c.valueF();
+        if (c.hsvHueF() < 0.0 || w < 0.08)
+            continue;
+        const int bin = qBound(0, int(c.hsvHueF() * 24.0), 23);
+        weight[bin] += w;
+        x[bin] += w * std::cos(2.0 * M_PI * c.hsvHueF());
+        y[bin] += w * std::sin(2.0 * M_PI * c.hsvHueF());
+        sat[bin] += w * c.hsvSaturationF();
+        all += w;
+    }
+    // black and white covers have no colour
+    if (all < 0.03 * small.width() * small.height())
+        return QColor();
+    int best = 0;
+    auto around = [&weight](int i) { return weight[i] + 0.5 * (weight[(i + 1) % 24] + weight[(i + 23) % 24]); };
+    for (int i = 1; i < 24; i++)
+        if (around(i) > around(best))
+            best = i;
+    if (weight[best] <= 0.0)
+        return QColor();
+    double hue = std::atan2(y[best], x[best]) / (2.0 * M_PI);
+    if (hue < 0.0)
+        hue += 1.0;
+    return QColor::fromHsvF(float(qBound(0.0, hue, 0.9999)), float(qBound(0.0, sat[best] / weight[best], 1.0)), 1.0f);
+}
+
+QImage VisualManager::loadLogo(const QString &path)
+{
+    QImageReader reader(path);
+    reader.setAutoTransform(true);
+    // a vector file may be tiny and still has to be sharp
+    const QSize size = reader.size();
+    if (size.isValid() && (size.width() > 1024 || size.height() > 1024 || path.endsWith(".svg", Qt::CaseInsensitive)))
+        reader.setScaledSize(size.scaled(1024, 1024, Qt::KeepAspectRatio));
+    const QImage image = reader.read();
+    return image.width() < 8 || image.height() < 8 ? QImage() : image;
 }
 
 SpreadScreen VisualManager::spreadOf(const ScreenSurface &s)

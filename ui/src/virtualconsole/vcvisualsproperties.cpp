@@ -11,17 +11,20 @@
 #include <QComboBox>
 #include <QCoreApplication>
 #include <QDialogButtonBox>
+#include <QFileDialog>
 #include <QFormLayout>
 #include <QGridLayout>
 #include <QGroupBox>
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QLineEdit>
+#include <QMessageBox>
 #include <QPushButton>
 #include <QScrollArea>
 #include <QTabWidget>
 #include <QVBoxLayout>
 
+#include "doc.h"
 #include "mmvisual.h"
 #include "vcvisuals.h"
 #include "visuals/screenpanel.h"
@@ -131,6 +134,23 @@ void VCVisualsProperties::buildVisualsPage()
                                     << tr("After hours: dark and slow") << tr("Closing"));
     m_night->setCurrentIndex(o.night);
     form->addRow(tr("Part of the evening"), m_night);
+    QHBoxLayout *logoRow = new QHBoxLayout();
+    m_logo = new QLineEdit(o.logo.isEmpty() ? QString() : VisualManager::instance()->doc()->denormalizeComponentPath(o.logo), page);
+    m_logo->setObjectName("logo");
+    m_logo->setPlaceholderText(tr("None"));
+    m_logo->setToolTip(tr("Your logo now and then opens or closes a song. Light on dark, dark on light or with a transparent background."));
+    m_logo->setClearButtonEnabled(true);
+    logoRow->addWidget(m_logo, 1);
+    QPushButton *browse = new QPushButton(tr("Choose..."), page);
+    browse->setAutoDefault(false);
+    connect(browse, &QPushButton::clicked, this, [this]()
+    {
+        const QString path = QFileDialog::getOpenFileName(this, tr("Logo"), m_logo->text(), tr("Pictures (*.png *.svg *.jpg *.jpeg *.webp *.bmp)"));
+        if (path.isEmpty() == false)
+            m_logo->setText(path);
+    });
+    logoRow->addWidget(browse);
+    form->addRow(tr("Logo"), logoRow);
 
     auto box = [&](const char *name, const QString &text, bool on)
     {
@@ -219,6 +239,13 @@ void VCVisualsProperties::accept()
     VisualOptions o = scene->options();
     for (QMap<int, QCheckBox *>::const_iterator it = m_families.constBegin(); it != m_families.constEnd(); ++it)
         o.families = it.value()->isChecked() ? o.families | MusicMode::sceneBit(it.key()) : o.families & ~MusicMode::sceneBit(it.key());
+    const QString logo = m_logo->text().trimmed();
+    if (logo.isEmpty() == false && VisualManager::loadLogo(logo).isNull())
+    {
+        QMessageBox::warning(this, windowTitle(), tr("This file is no picture that can be used as a logo:\n%1").arg(logo));
+        return;
+    }
+    o.logo = logo.isEmpty() ? QString() : VisualManager::instance()->doc()->normalizeComponentPath(logo);
     o.event = m_event->currentIndex();
     o.night = m_night->currentIndex();
     o.followBlackout = m_followBlackout->isChecked();

@@ -1105,7 +1105,7 @@ void MusicModeVisuals_Test::songsKeepTheRules()
             bindings += f.p.scene.bindings & (1u << b) ? 1 : 0;
         QVERIFY(bindings <= 4);
         if (VisualCatalog::hasDepth(f.p.scene.family) == false)
-            QVERIFY2(QList<int>({ CamStatic, CamDrift, CamZoom2D, CamBreathe, CamBeatStep, CamHandheld }).contains(f.p.scene.camera),
+            QVERIFY2(QList<int>({ CamStatic, CamDrift, CamZoom2D, CamBreathe, CamBeatStep, CamHandheld, CamFollow }).contains(f.p.scene.camera),
                      qPrintable(scene.id + " " + cameraModeName(f.p.scene.camera)));
         if (f.p.sceneChanged)
         {
@@ -1200,6 +1200,141 @@ void MusicModeVisuals_Test::answersToTheMixer()
         QVERIFY2(during > 0.4, test.type);
         QVERIFY2(after < 0.95 * during, test.type);
     }
+}
+
+/** A filter that stays closed takes the show under water, an open one brings it back (15). */
+void MusicModeVisuals_Test::longFilterGoesUnderWater()
+{
+    MusicModeEngine engine;
+    setupRig(engine);
+    VisualDirector director;
+    const double from = kDrop2 + 2.0;
+    MessageStream stream = songStream(madeUpTrack(), songAnalysis(), kBpm, from, from + 1.0);
+    for (int i = 0; i <= 260; i++)
+    {
+        const double at = 1.0 + i * 0.05;
+        QJsonObject deck = deckState("sha1:made-up", from + at, kBpm);
+        if (at < 8.5)
+            deck.insert("fx", QJsonArray{ QJsonObject{ { "type", "lpf" }, { "active", true }, { "amount", 0.9 } } });
+        stream.append(deck, "dj", kStart + qint64(at * 1000.0));
+    }
+    bool shortOnes = false, dived = false, back = false;
+    play(m_doc, engine, &director, stream, from, true, [&](const Frame &f)
+    {
+        const double t = f.pos - from;
+        const bool under = f.p.scene.family == SceneUnderwater;
+        shortOnes = shortOnes || (under && t < 4.0);
+        dived = dived || (under && t > 7.0 && t < 8.4);
+        back = back || (under == false && t > 12.0);
+    });
+    QVERIFY(shortOnes == false);
+    QVERIFY(dived);
+    QVERIFY(back);
+}
+
+void MusicModeVisuals_Test::rareMomentsStayRare_data()
+{
+    QTest::addColumn<QString>("genre");
+    QTest::addColumn<QString>("venue");
+    for (const char *genre : { "HARD", "EDM", "TRANCE", "DNB", "HIPHOP", "POP" })
+        for (const char *venue : { "CLUB", "HOME" })
+            QTest::newRow(qPrintable(QString("%1 %2").arg(genre, venue))) << genre << venue;
+}
+
+/** The budgets of the rare options (7, 8), and what a calm camera never does (20.4). */
+void MusicModeVisuals_Test::rareMomentsStayRare()
+{
+    QFETCH(QString, genre);
+    QFETCH(QString, venue);
+    for (int song = 0; song < 4; song++)
+    {
+        m_doc->clearContents();
+        MusicModeEngine engine;
+        setupRig(engine);
+        engine.control("genre_override", genre);
+        engine.control("venue_profile", venue);
+        VisualDirector director;
+        QJsonObject track = madeUpTrack(), analysis = songAnalysis();
+        const QString id = QString("sha1:made-up-%1").arg(song);
+        track.insert("id", id);
+        analysis.insert("trackId", id);
+        int invert = 0, solarize = 0, zooms = 0, gaps = 0;
+        bool zooming = false;
+        play(m_doc, engine, &director, songStream(track, analysis, kBpm, 0.0, kEnd - 1.0), 0.0, true, [&](const Frame &f)
+        {
+            const bool strict = venue == "HOME";
+            for (const VisualAccent &a : f.p.accents)
+            {
+                invert += a.effect == FxInvert ? 1 : 0;
+                solarize += a.effect == FxSolarize ? 1 : 0;
+                if (a.effect == FxInvert || a.effect == FxSolarize)
+                    QVERIFY(a.flash);
+                if (a.hook == HookGap)
+                {
+                    gaps++;
+                    QVERIFY(a.beats <= 0.25 && f.v.state.barsToBoundary * f.v.state.beatsPerBar <= 0.31);
+                }
+            }
+            const bool now = f.p.scene.camera == CamDollyZoom;
+            zooms += now && zooming == false ? 1 : 0;
+            zooming = now;
+            if (now)
+                QVERIFY(f.p.buildProgress >= 0.0);
+            if (strict)
+            {
+                QVERIFY(f.p.cameraMove != CamWhipPan && f.p.scene.camera != CamRoll);
+                QVERIFY(f.p.sceneChanged == false || (f.p.transition != TransitionSpin && f.p.transition != TransitionWhip));
+            }
+            // white only at midnight or in the last song
+            QVERIFY(f.p.sceneChanged == false || f.p.transition != TransitionFadeWhite);
+            QVERIFY(f.p.scene.family != SceneLogo && f.p.scene.treatment != TreatArtwork);
+        });
+        if (QTest::currentTestFailed())
+            return;
+        QVERIFY2(invert <= 1 && solarize <= 1 && zooms <= 1, qPrintable(QString("%1 %2 %3").arg(invert).arg(solarize).arg(zooms)));
+        QVERIFY(gaps <= 4);
+    }
+}
+
+/** A logo only shows when there is one, and only where a song begins or ends. The cover only colours what goes with it. */
+void MusicModeVisuals_Test::logoAndCoverNeedAPlace()
+{
+    VisualDirector none;
+    none.applyControl("scene_lock", "LOGO_SCENE");
+    QCOMPARE(none.sceneLock(), -1);
+    int logos = 0, covers = 0;
+    for (int song = 0; song < 10; song++)
+    {
+        m_doc->clearContents();
+        MusicModeEngine engine;
+        setupRig(engine);
+        VisualDirector director;
+        VisualSettings settings;
+        settings.logo = settings.cover = true;
+        settings.coverHue = 36.0 * song;
+        settings.coverSat = 0.8;
+        director.setSettings(settings);
+        QJsonObject track = madeUpTrack(), analysis = songAnalysis();
+        const QString id = QString("sha1:logo-%1").arg(song);
+        track.insert("id", id);
+        analysis.insert("trackId", id);
+        bool logo = false, cover = false;
+        play(m_doc, engine, &director, songStream(track, analysis, kBpm, 0.0, kDrop1 + 4.0), 0.0, true, [&](const Frame &f)
+        {
+            if (f.p.scene.family == SceneLogo)
+            {
+                logo = true;
+                QVERIFY2(f.p.part == CPartIntro || f.p.part == CPartOutro || f.p.part == CPartSilence || f.p.part == CPartBuildA, qPrintable(QString::number(f.p.part)));
+            }
+            cover = cover || f.p.scene.treatment == TreatArtwork;
+        });
+        if (QTest::currentTestFailed())
+            return;
+        logos += logo ? 1 : 0;
+        covers += cover ? 1 : 0;
+    }
+    QVERIFY2(logos >= 1 && logos <= 8, qPrintable(QString::number(logos)));
+    QVERIFY2(covers >= 1 && covers <= 8, qPrintable(QString::number(covers)));
 }
 
 /** Controls for the screens alone (19.1). */

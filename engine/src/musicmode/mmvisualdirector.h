@@ -72,6 +72,12 @@ private:
     void updateMods(const VisualSnapshot &v);
     /** Small answers to drums, voices and phrases (catalog 5). */
     void updateHooks(const VisualSnapshot &v);
+    /** Rare moments that belong to a place in the song: fills, ends of builds, long filters. */
+    void updateMoments(const VisualSnapshot &v);
+    /** The lights play a melody in the next beats. */
+    static bool melodyAhead(const MusicalState &s, double beats);
+    /** INVERT and SOLARIZE: each once per song, only together with a flash of the lamps. -1 = not now. */
+    int rareFlash(const VisualSnapshot &v, bool drop);
     void dressHit(const VisualSnapshot &v, VisualAccent &a);
     /** The world for a part of the song: the same one whenever it comes back. */
     SceneCard world(const VisualSnapshot &v, int part, int look, int section, const QString &pattern, int band);
@@ -111,7 +117,16 @@ private:
     bool m_shortOver;
     // budgets (14.2)
     int m_lastGlitchBar, m_lastFlashCutBar, m_lastShakeBar;
-    bool m_whiteUsed, m_dollyZoomUsed, m_invertUsed;
+    bool m_whiteUsed;                       //!< once per night
+    bool m_dollyZoomUsed, m_invertUsed;
+    bool m_solarizeUsed = false;
+    bool m_lampsFlash = false;              //!< in this song a hit already had a flash of the lamps
+    double m_zoomSection = -1e9;            //!< start of the build that has the vertigo zoom
+    double m_fillBeat = -1e9;               //!< last beat inside of a fill
+    double m_stopBeat = -1e9;               //!< last gap or freeze at the end of a fill
+    double m_moshUntilBeat = -1e9;          //!< the old picture smears into the new one until then
+    double m_lowPassBeat = -1e9;            //!< the DJ has closed the filter here
+    bool m_dive = false;                    //!< ... for so long that the show is under water
     double m_liftUntilBeat, m_doubleUntilBeat, m_openedBeat;
     QString m_nextKey;
     double m_blendFrom;                     //!< crossfader when the worlds began to change, -1 = no blend

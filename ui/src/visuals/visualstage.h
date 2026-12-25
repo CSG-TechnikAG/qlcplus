@@ -31,6 +31,7 @@ struct SceneFrame
     double focus = 0;                       //!< 0 = sharp in front .. 1 = sharp behind
     double flow = 1;
     int composition = MusicMode::CompCenter;
+    QVector3D back;                         //!< tint of the background (ARTWORK_TINT), black = none
     QVector3D p1, p2, p3, acc, floor, main; //!< linear light, after the colour treatment
     double beats = 0;                       //!< since the world appeared
 };
@@ -63,6 +64,7 @@ struct StageFrame
            melody = 0, scale = 1;
     double effects[MusicMode::VisualEffectCount] = { };
     double shake = 0;
+    double haze = 0;                        //!< 1 = there is haze in the room
     double djX = 0.5;
     double waveAt = 32;                     //!< place of the playhead in the waveform, in beats
     QVector<float> wave, history, notes;

@@ -24,7 +24,7 @@ than its wording suggests.
 | 2026-12-25 | Without lamps | While LIVE is off, or with the classic engine, the screens never flash: "only together with the lights" has nothing to join. |
 | 2026-12-25 | Settings of the visuals (instead of 25.3) | They belong to the workspace, next to the screens, and not to a preset of the lights. All Visuals widgets control the same visuals. Previews also run in Design mode, displays are only filled in Operate mode. |
 | 2026-12-25 | Options catalog | `visuals-catalog.md` lists the options and the rules for choosing them. All 278 are in `mmvisualcatalog`; a test compares their number. |
-| 2026-12-25 | Texts | Left out for now by the owner: titles, lyrics, event texts and logos (catalog 13). `TYPO_SCENE`, `LOGO_SCENE` and `POSTER` are never chosen until then and are not offered in the settings. |
+| 2026-12-25 | Texts | Left out for now by the owner: titles, lyrics and event texts (catalog 13). `TYPO_SCENE` and `POSTER` are never chosen until then and are not offered in the settings. |
 | 2026-12-25 | Limiter (20) | It holds back only the places that get brighter too fast, softly from 80 % of the limit on. The first version mixed in old pictures, which smeared every world with a visible beat. |
 | 2026-12-25 | Exposure (7.7) | The picture is lifted slowly, at most 2.8 times, towards half of what the part of the song allows, and deep blue and violet get a little white: otherwise a drop in such a palette is nearly black. The limits stay above that. |
 | 2026-12-25 | Pattern guard (20.2) | The area of regular lines is a table per world and variant, not a measurement. More than a quarter: less contrast. |
@@ -32,7 +32,13 @@ than its wording suggests.
 | 2026-12-25 | Looks of an era (catalog 14) | Their world belongs to drops and choruses. In the other parts it comes only now and then, or a whole song would be one picture. |
 | 2026-12-25 | `TRIPTYCH` (catalog 9) | Only with three screens or more. |
 | 2026-12-25 | Part of the evening | Chosen by the operator or a tag of the song, never guessed from the clock. |
-| 2026-12-25 | `ARTWORK_TINT` | Not chosen: no source delivers colours of a cover yet. |
+| 2026-12-25 | Logo (4.9, 13.4) | The operator chooses a picture file. `LOGO_SCENE` needs no text: variant A is LOGO_BUILD, B is LOGO_PARTICLES. It opens or closes at most one song in three. With a logo, `STAMP` shows it instead of a ring. Logo bug, sting and idle logo come with the texts. |
+| 2026-12-25 | `ARTWORK_TINT` | Only songs from SongRequest have a cover (its thumbnail). Only the main colour is used, within 30 degrees of P1 or FLOOR; the picture is never shown. |
+| 2026-12-25 | `HARMONIC_KEY` | Is no choice of its own: with the harmonic setting of the lights the palette already comes from the key, and the screens use that palette. |
+| 2026-12-25 | `GAP` | Black at the end of a fill only before a drop or chorus of a song in which the lamps have already flashed with a hit. Otherwise the way back to the picture would have to be a slow fade, so it is a `FREEZE`. |
+| 2026-12-25 | `FADE_WHITE` | Once per night: New Year, or the drop of the song that the operator marks as the last one. |
+| 2026-12-25 | How the choice weighs | A genre pool counts 6 points, a genre in the row of an option 3, the pool of the part 4. With more weight for the genre most P2 and P3 options were never seen. Checked with 63 real songs in a row. |
+| 2026-12-25 | Horizon | `ROLL` and `SPIRAL_IN` are not used on worlds with a horizon (VC 20.4). `EDGE` is not used on worlds without edges. |
 
 ## State
 
@@ -41,7 +47,7 @@ than its wording suggests.
 | 1 Engine groundwork | done |
 | 2 Outputs | done: screens in the 3D preview and in the workspace, windows, render thread, idle card, emergency picture, limiter. |
 | 3 Widget sync | done: Visuals widget with switches, brightness and live picture, its pages "Screens" and "Visuals", controls and state in the API, variations with the pattern slider, way for Video functions |
-| 4 Visual vocabulary | done: 47 of the 50 worlds with all variants, cameras, 40 effects, 25 transitions, compositions, colour treatments, accents, bindings, looks, spreading over several screens |
+| 4 Visual vocabulary | done, P1 to P3: 48 of the 50 worlds with all variants, cameras, 40 effects, 25 transitions, compositions, colour treatments, accents, bindings, looks, spreading over several screens |
 | 5 Text | postponed by the owner |
 | 6 and 7 | open |
 

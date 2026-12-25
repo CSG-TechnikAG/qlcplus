@@ -57,6 +57,7 @@ struct RenderConfig
     int quality = MusicMode::QualityControl::High;
     QSize preview;                          //!< empty = nobody wants one
     double previewFps = 15.0;
+    QImage logo;                            //!< of the operator, null = none
 };
 
 struct RenderStats

@@ -19,6 +19,7 @@
 #include <QLineEdit>
 #include <QComboBox>
 #include <QPainter>
+#include <QTemporaryDir>
 #include <QPushButton>
 #include <QSlider>
 #include <QTabWidget>
@@ -393,6 +394,7 @@ void Visuals_Test::optionsAreSaved()
     o.followBlackout = o.idleCard = false;
     o.night = VisualSettings::NightAfterhours;
     o.event = VisualSettings::EventWedding;
+    o.logo = "logo.png";
     doc.resetModified();
     manager.scene()->setOptions(o);
     QVERIFY(doc.isModified());
@@ -653,11 +655,28 @@ void Visuals_Test::everyWorldDraws_data()
         QTest::newRow(qPrintable(sceneFamilyName(f))) << f;
 }
 
+/** A logo with a transparent background. */
+static QImage testLogo()
+{
+    QImage image(400, 200, QImage::Format_ARGB32);
+    image.fill(Qt::transparent);
+    QPainter p(&image);
+    p.setRenderHint(QPainter::Antialiasing);
+    p.setPen(QPen(Qt::red, 22));
+    p.drawEllipse(QRect(24, 24, 152, 152));
+    p.drawLine(200, 170, 260, 30);
+    p.drawLine(260, 30, 320, 170);
+    p.drawLine(320, 170, 380, 30);
+    return image;
+}
+
 /** Every scene family of the catalog with all its variants. */
 void Visuals_Test::everyWorldDraws()
 {
     NEED_CONTEXT
     QFETCH(int, family);
+    if (family == SceneLogo)
+        renderer.setLogo(testLogo());
     QElapsedTimer compile;
     compile.start();
     QVERIFY2(renderer.isUsable(family), "the shader does not compile");
@@ -672,7 +691,7 @@ void Visuals_Test::everyWorldDraws()
     {
         const QImage image = play(renderer, QString("v%1").arg(v), size, [&](qint64 ms) { return busyPlan(ms, family, v); });
         QVERIFY(image.isNull() == false);
-        const bool text = family == SceneTypo || family == SceneLogo || family == ScenePoster;
+        const bool text = family == SceneTypo || family == ScenePoster;
         QVERIFY2(text || brightness(image) > 0.0015, qPrintable(QString("variant %1: %2").arg(v).arg(brightness(image))));
         for (const QImage &other : pictures)
             QVERIFY2(text || image != other, "two variants look the same");
@@ -718,6 +737,82 @@ static double difference(const QImage &a, const QImage &b)
         for (int x = 0; x < a.width(); x += 3)
             sum += qAbs(qGray(a.pixel(x, y)) - qGray(b.pixel(x, y))) + qAbs(qRed(a.pixel(x, y)) - qRed(b.pixel(x, y)));
     return sum / (a.width() / 3.0 * (a.height() / 3.0)) / 255.0;
+}
+
+/** The logo of the operator and the cover of the song (4.9, 10). */
+void Visuals_Test::logoAndCover()
+{
+    // a file that is a logo, one that is none, and what stays in the workspace
+    QTemporaryDir dir;
+    const QString path = dir.filePath("logo.png"), text = dir.filePath("text.png");
+    QVERIFY(testLogo().save(path));
+    QFile broken(text);
+    QVERIFY(broken.open(QIODevice::WriteOnly));
+    broken.write("no picture");
+    broken.close();
+    QVERIFY(VisualManager::loadLogo(path).isNull() == false);
+    QVERIFY(VisualManager::loadLogo(text).isNull());
+    QVERIFY(VisualManager::loadLogo(dir.filePath("missing.png")).isNull());
+
+    // the colour of a cover; black and white has none
+    QImage cover(200, 200, QImage::Format_RGB32);
+    cover.fill(QColor(20, 20, 24));
+    {
+        QPainter p(&cover);
+        p.fillRect(0, 0, 200, 90, QColor(220, 60, 20));
+        p.fillRect(0, 150, 60, 50, QColor(20, 60, 220));
+    }
+    const QColor main = VisualManager::mainColour(cover);
+    QVERIFY(main.isValid());
+    QVERIFY2(qAbs(main.hsvHue() - 12) < 8, qPrintable(QString::number(main.hsvHue())));
+    cover.fill(QColor(128, 128, 128));
+    QVERIFY(VisualManager::mainColour(cover).isValid() == false);
+    QVERIFY(VisualManager::mainColour(QImage()).isValid() == false);
+
+    NEED_CONTEXT
+    const QSize size(480, 270);
+    // the picture builds up over the first phrase
+    double early = 0.0, late = 0.0;
+    renderer.setLogo(testLogo());
+    for (int frames : { 12, 420 })
+        (frames < 100 ? early : late) = brightness(play(renderer, QString("logo%1").arg(frames), size,
+                                                        [&](qint64 ms) { return busyPlan(ms, SceneLogo, 0); }, frames));
+    QVERIFY2(late > 1.1 * early, qPrintable(QString("%1 %2").arg(early).arg(late)));
+    // a stamp shows the logo instead of a ring
+    auto stamp = [&](const QString &key)
+    {
+        return play(renderer, key, size, [&](qint64 ms)
+        {
+            VisualPlan p = busyPlan(ms, SceneCubeField, 0);
+            VisualAccent a;
+            a.hook = HookStamp;
+            a.beat = p.beat;
+            a.ms = ms;
+            p.accents << a;
+            return p;
+        }, 60);
+    };
+    const QImage with = stamp("st1");
+    renderer.setLogo(QImage());
+    const QImage without = stamp("st2");
+    QVERIFY(difference(with, without) > 0.005);
+    keep(with, "stamp");
+    // the cover tints what is dark
+    auto tinted = [&](const QString &key, double sat)
+    {
+        return play(renderer, key, size, [=](qint64 ms)
+        {
+            VisualPlan p = busyPlan(ms, SceneOrbitals, 1);
+            p.scene.treatment = TreatArtwork;
+            p.mods.coverHue = 200.0;
+            p.mods.coverSat = sat;
+            return p;
+        }, 60);
+    };
+    const QImage blue = tinted("co1", 0.9);
+    keep(blue, "cover");
+    const QColor corner = blue.scaled(8, 8, Qt::IgnoreAspectRatio, Qt::SmoothTransformation).pixelColor(0, 4);
+    QVERIFY2(corner.blue() > corner.red(), qPrintable(corner.name()));
 }
 
 /** Every effect of the catalog (7) changes the picture. */

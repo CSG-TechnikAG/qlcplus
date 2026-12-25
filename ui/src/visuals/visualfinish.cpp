@@ -34,7 +34,9 @@ static QByteArray names()
 static const char *kHead = R"(#version 330 core
 in vec2 vUv;
 out vec4 fragColor;
-uniform sampler2D uA, uB, uTrail;
+uniform sampler2D uA, uB, uTrail, uLogo;
+uniform float uLogoAspect;  // 0 = none
+uniform vec3 uBack;         // tone of the cover behind everything
 uniform sampler2DArray uPast;
 uniform vec4 uWeights;      // black, idle, show, punt
 uniform int uTransition, uFromBlack, uComposition, uPastAt, uBpb, uStrict;
@@ -191,7 +193,8 @@ vec2 bend(vec2 uv) {
     if (uFx[FX_HEAT_HAZE] > 0.01) p += uFx[FX_HEAT_HAZE] * 0.014 * (vec2(noise(vec2(14.0 * p.x, 9.0 * p.y - 3.0 * uWall)), noise(vec2(11.0 * p.x + 5.0, 9.0 * p.y - 2.6 * uWall))) - 0.5) * smoothstep(0.6, -0.5, p.y);
     float polar = uFx[FX_POLAR_WARP];
     if (polar > 0.01) {
-        vec2 q = vec2(atan(p.x, p.y) / PI * 0.5 * uAspect, 0.5 - 0.42 * log(1.0 + 3.0 * length(p)) / log(2.6));
+        vec2 q = vec2((abs(atan(p.x, p.y)) / PI - 0.5) * uAspect,     // folded: without a seam
+                       0.5 - 0.42 * log(1.0 + 3.0 * length(p)) / log(2.6));
         p = mix(p, q, 0.55 * polar);
     }
     float kal = uFx[FX_KALEIDO_FX];
@@ -344,7 +347,13 @@ vec3 show(vec2 uv) {
     if (uFx[FX_INVERT] > 0.02) c = mix(c, toInk(1.0 - smoothstep(0.0, 0.7, lit)) * 0.9, uFx[FX_INVERT]);
     if (uFx[FX_SOLARIZE] > 0.02) c = mix(c, c / max(l, 1e-3) * sq(1.0 - abs(2.0 * lit - 1.0)), uFx[FX_SOLARIZE]);
     if (uFx[FX_LIGHT_LEAK] > 0.02) {
-        float a = fbm(vec2(1.2 * p.x + 0.05 * uWall, 1.1 * p.y - 0.04 * uWall) + 9.0 * uSeed), side = smoothstep(0.35, 0.95, abs(p.x) / (0.5 * uAspect));
+        float a = 0.45 + 0.8 * fbm(vec2(1.2 * p.x + 0.05 * uWall, 1.1 * p.y - 0.04 * uWall) + 9.0 * uSeed), side = 0.0;
+        // round lights that creep in over the edge
+        for (int i = 0; i < 3; i++) {
+            float h = hash(vec2(i, 7.0 + uSeed)), way = 0.09 * uWall * (0.6 + h) + 6.0 * h;
+            vec2 at = vec2((i == 1 ? -0.56 : 0.56) * uAspect + 0.10 * sin(way), 0.42 * sin(0.7 * way + 2.0 * float(i)));
+            side += exp(-5.0 * dot(p - at, p - at)) * (0.6 + 0.4 * sin(way * 1.7));
+        }
         c += mix(uMain, vec3(1.0, 0.50, 0.16), 0.55) * side * pow(a, 2.0) * uFx[FX_LIGHT_LEAK] * 0.75;
     }
 
@@ -379,8 +388,15 @@ vec3 show(vec2 uv) {
         c += mix(uAcc, uMain, h) * exp(-1400.0 * d * d) * smoothstep(0.5, 0.1, abs(fract(a * 13.0) - 0.5)) * uHook[H_BURST] * 1.3;
     }
     if (uHook[H_STAMP] > 0.02) {
-        float d = abs(length(p) - 0.30 - 0.03 * (1.0 - uHook[H_STAMP]));
-        c += uAcc * 0.55 * smoothstep(0.016, 0.010, d) * uHook[H_STAMP];
+        if (uLogoAspect > 0.0) {
+            float size = min(0.34, 0.9 / uLogoAspect) * (1.0 + 0.10 * (1.0 - uHook[H_STAMP]));
+            vec2 q = p / vec2(size * uLogoAspect, size) + 0.5;
+            float v = any(lessThan(q, vec2(0.0))) || any(greaterThan(q, vec2(1.0))) ? 0.0 : texture(uLogo, vec2(q.x, 1.0 - q.y)).r;
+            c = mix(c, mix(uAcc, vec3(1.0), 0.3) * 0.7, v * uHook[H_STAMP]);
+        } else {
+            float d = abs(length(p) - 0.30 - 0.03 * (1.0 - uHook[H_STAMP]));
+            c += uAcc * 0.55 * smoothstep(0.016, 0.010, d) * uHook[H_STAMP];
+        }
     }
     if (uScatter > 0.02) {
         vec2 g = p * 11.0, cell = floor(g);
@@ -394,6 +410,8 @@ vec3 show(vec2 uv) {
 
     // a hit fills the frame: allowed at once with a flash of the lamps, otherwise the limiter makes it swell
     c += (c * 0.7 + mix(uMain, uAcc, 0.4) * 0.42 * exp(-1.6 * dot(p, p))) * uHit;
+
+    c += uBack * 0.055 * (0.5 + 0.9 * fbm(1.6 * p + 0.04 * uWall)) * (1.0 - smoothstep(0.05, 0.35, luma(c)));
 
     // --- frame ---
     float dark = max(uFx[FX_VIGNETTE], 0.25);

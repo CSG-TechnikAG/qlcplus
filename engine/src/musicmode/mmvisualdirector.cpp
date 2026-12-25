@@ -97,7 +97,7 @@ bool VisualDirector::applyControl(const QString &name, const QJsonValue &value)
         const int family = sceneFamilyFromName(value.toString());
         if (family < 0 && value.toString().isEmpty() == false && value.toString().toUpper() != "NONE")
             return true;        // a world nobody knows changes nothing
-        if (family >= 0 && m_settings.textInfo == 0 && (wordScenes() & sceneBit(family)))
+        if (family >= 0 && m_settings.textInfo == 0 && (wordScenes() & sceneBit(family)) && (family != SceneLogo || m_settings.logo == false))
             return true;        // nor does one that has nothing to show
         m_newWorld = m_newWorld || family != m_sceneLock;
         m_sceneLock = family;
@@ -196,7 +196,9 @@ void VisualDirector::onTrack(const VisualSnapshot &v)
     m_part = -1;
     m_announcedBeat = m_lastHitBeat = -1e9;
     m_liftUntilBeat = m_doubleUntilBeat = m_openedBeat = -1e9;
-    m_dollyZoomUsed = m_invertUsed = false;
+    m_dollyZoomUsed = m_invertUsed = m_solarizeUsed = m_lampsFlash = false;
+    m_zoomSection = m_fillBeat = m_stopBeat = m_moshUntilBeat = m_lowPassBeat = -1e9;
+    m_dive = false;
     m_lastGlitchBar = m_lastFlashCutBar = m_lastShakeBar = -1000;
     m_nextKey.clear();
 }
@@ -336,6 +338,9 @@ quint64 VisualDirector::known(const VisualSnapshot &v) const
     add(InfoPIX, v.lightsOn && v.lights > 0);
     add(InfoPOS, m_settings.surfacesPlaced);
     add(InfoATM, v.haze);
+    add(InfoART, m_settings.cover);
+    // what the operator says about the evening is information as well
+    add(InfoOPS, m_settings.logo || m_settings.event != VisualSettings::EventNone || v.plan.moment != MomentNone);
     return k;
 }
 
@@ -356,7 +361,7 @@ ChoiceContext VisualDirector::context(const VisualSnapshot &v, int part, int ban
     c.coupling = m_plan.coupling;
     c.allowed = m_settings.families;
     if (m_settings.textInfo == 0)
-        c.allowed &= ~wordScenes();
+        c.allowed &= ~(wordScenes() & ~(m_settings.logo ? sceneBit(SceneLogo) : SceneMask(0)));
     c.seed = m_seed;
     return c;
 }
@@ -493,6 +498,12 @@ int VisualDirector::chooseScene(const VisualSnapshot &v, int part, int look, int
         c.allowed &= ~sceneBit(SceneTypo);
     if (m_shortOver)
         c.allowed &= ~(sceneBit(SceneSpectrum) | sceneBit(SceneFireworks));
+    // notes that fly by need notes
+    if (melodyAhead(v.state, 32.0) == false)
+        c.allowed &= ~sceneBit(ScenePianoRoll);
+    // a logo is a greeting, not the picture of a drop
+    if (part != CPartIntro && part != CPartOutro && part != CPartSilence)
+        c.allowed &= ~sceneBit(SceneLogo);
     if (part == CPartDrop || part == CPartChorus)
     {
         // no two songs in a row with the same big world, no two peaks of a song either
@@ -500,6 +511,9 @@ int VisualDirector::chooseScene(const VisualSnapshot &v, int part, int look, int
             if (c.recent.contains(used) == false)
                 c.recent.prepend(used);
     }
+    // the logo of the operator greets and says good-bye (13.4), not in every song
+    if (m_settings.logo && (c.allowed & sceneBit(SceneLogo)) && c.recent.contains(SceneLogo) == false && hashUnit(seed ^ 0x1060u) < 0.4)
+        return SceneLogo;
     if (look >= 0)
     {
         c.anyPart = true;
@@ -574,6 +588,7 @@ void VisualDirector::furnish(const VisualSnapshot &v, int part, int look, int ba
     case SceneLattice: case SceneSynthwave: case SceneHorizon: case SceneCanyon: card.composition = CompHorizon; break;
     case SceneMonolith: case SceneStemOrbs: case SceneDiscoBall: card.composition = CompCenter; break;
     case SceneKaleido: card.composition = CompSymmetryN; break;
+    case SceneLogo: card.composition = card.seed % 3u == 0 ? CompFrameInFrame : CompCenter; break;
     default:
     {
         QVector<int> from{ CompCenter, CompFullBleed, CompThirds };
@@ -595,7 +610,21 @@ void VisualDirector::furnish(const VisualSnapshot &v, int part, int look, int ba
     QVector<int> colours{ TreatFull, TreatMono, TreatDuo, TreatAccentOnBlack, TreatWarm, TreatCold, TreatBlackWhite };
     if (c.genre == GenrePop && c.year >= 1980 && c.year <= 1989)
         colours << TreatPastel;
-    if (v.plan.palette.rainbow)
+    // the colour of the cover, where it fits the colours of the show (10)
+    bool cover = m_settings.cover && m_settings.coverSat > 0.12 && (part == CPartIntro || part == CPartVerse || part == CPartOutro);
+    if (cover)
+    {
+        cover = false;
+        for (int slot : { SlotP1, SlotFloor })
+        {
+            const LightColor x = v.plan.palette.slot(slot, v.plan.rainbowStep);
+            const double away = std::fabs(std::remainder(x.hue - m_settings.coverHue, 360.0));
+            cover = cover || (x.isWhite() == false && away <= 30.0);
+        }
+    }
+    if (cover)
+        card.treatment = TreatArtwork;
+    else if (v.plan.palette.rainbow)
         card.treatment = TreatRainbow;
     else if (card.family == SceneRigEcho)
         card.treatment = TreatLightMatch;
@@ -652,6 +681,13 @@ void VisualDirector::furnish(const VisualSnapshot &v, int part, int look, int ba
         if (moment == false && from.contains(e) == false)
             from << e;
     }
+    // the ones no pool names, where the catalog wants them
+    if (c.year > 0 && c.year <= 1999 && (c.genre == GenrePop || c.genre == GenreRock || c.genre == GenreParty || c.genre == GenreRnbSoul))
+        from << FxHalftone;
+    if (c.year >= 1980 && c.year <= 1999)
+        from << FxCrt;
+    if (c.digital() > 0.4 || card.family == SceneGlitch || card.family == ScenePadGrid || card.family == SceneSynthwave)
+        from << FxDither;
     // retro pictures belong to retro music, a second mirror would be too much
     if (card.family == SceneKaleido || card.composition == CompSymmetry2 || card.composition == CompSymmetryN)
     {
@@ -661,7 +697,33 @@ void VisualDirector::furnish(const VisualSnapshot &v, int part, int look, int ba
     if (VisualCatalog::hasDepth(card.family) == false)
         from.removeAll(FxGodRays);
     QVector<int> own = special ? recipe.effects : QVector<int>();
-    for (int i = 0; i < count; i++)
+    // some pictures bring their own air or their own screen
+    const quint32 fate = hashMix(card.seed, 0xa1u);
+    if (card.family == SceneFire || (tagged(v.state.track, { "summer", "sommer" }) && special == false))
+        own.prepend(FxHeatHaze);
+    else if ((card.family == SceneAscii || card.family == SceneDataStream) && hashUnit(fate) < 0.6)
+        own = { hashUnit(fate ^ 3u) < 0.7 ? int(FxCrt) : int(FxScanlines) };
+    else if (card.treatment == TreatPastel && special == false && hashUnit(fate) < 0.4)
+        own.prepend(FxHalftone);
+    // outlines need something with edges
+    switch (card.family)
+    {
+    case SceneFire: case SceneEmbers: case SceneFluid: case SceneBokeh: case SceneOrganic: case SceneCosmos: case SceneParticles: case SceneRain:
+    case SceneUnderwater: case SceneVoid: case ScenePlasma: case SceneOilLights: case SceneFireworks:
+        own.removeAll(FxEdge);
+        from.removeAll(FxEdge);
+        break;
+    default:
+        break;
+    }
+    c.anyPart = card.family == SceneFire || card.family == SceneAscii || card.family == SceneDataStream;
+    if (c.anyPart && own.isEmpty() == false && band >= cat.option(CatEffect, own.first()).from)
+    {
+        card.effects[0] = own.takeFirst();
+        from.removeAll(card.effects[0]);
+    }
+    c.anyPart = false;
+    for (int i = card.effects[0] >= 0 ? 1 : 0; i < count; i++)
     {
         const int e = pick(CatEffect, own, from, 0xe0u + quint32(i));
         card.effects[i] = e;
@@ -688,6 +750,21 @@ void VisualDirector::chooseCamera(const VisualSnapshot &v, int part, int look, i
                 continue;
             if (m == CamRoll && (m_plan.strictComfort || c.genre != GenreTrance))
                 continue;
+            // a horizon stays level (20.4)
+            if ((m == CamRoll || m == CamSpiralIn) && (card.family == SceneHorizon || card.family == SceneSynthwave || card.family == SceneLattice
+                                                       || card.family == SceneCityFly || card.family == SceneCanyon || card.family == SceneCubeField
+                                                       || card.family == SceneOrganic || card.family == SceneRain || card.family == SceneRigEcho))
+                continue;
+            // from above only what looks like something from there
+            if (m == CamTopDown && card.family != SceneDanceFloor && card.family != SceneCubeField && card.family != SceneCityFly)
+                continue;
+            // what the camera follows are notes or the light of a stem
+            if (m == CamFollow && depth == false && (card.family == ScenePianoRoll || card.family == SceneOrbitals || card.family == SceneStemOrbs
+                                                     || card.family == SceneParticles || card.family == SceneOscilloscope))
+            {
+                out << m;
+                continue;
+            }
             if (depth || m == CamStatic || m == CamDrift || m == CamZoom2D || m == CamBreathe || m == CamBeatStep || m == CamHandheld)
                 out << m;
         }
@@ -704,7 +781,13 @@ void VisualDirector::chooseCamera(const VisualSnapshot &v, int part, int look, i
     }
     if (mode < 0)
     {
-        QVector<int> list = usable(cat.partPool(part, CatCamera));
+        QVector<int> wanted = cat.partPool(part, CatCamera);
+        if (c.genre == GenreTrance)
+            wanted << CamRoll;
+        if (card.family == ScenePadGrid || card.family == SceneWaveform || card.family == ScenePianoRoll || card.family == SceneSpectrum
+                || card.family == SceneDataStream)
+            wanted << CamStatic;    // graphic pictures may simply stand
+        QVector<int> list = usable(wanted);
         if (depth == false)
             list << CamZoom2D << CamBreathe;
         if (turn > 0 && list.size() > 1)
@@ -912,6 +995,16 @@ int VisualDirector::chooseTransition(const VisualSnapshot &v, int part, int look
     const bool own = list.isEmpty() == false;
     if (own == false)
         list = cat.partPool(part, CatTransition);
+    if (own == false)
+    {
+        // moments that are not in the pool of a part
+        for (int t : { TransitionSpin, TransitionBeatSwap, TransitionFreezeCut, TransitionFadeWhite, TransitionBlinds, TransitionPixelDissolve })
+            if (list.contains(t) == false)
+                list << t;
+        // the nave of light opens like an eye (14.2)
+        if (opens && m_vlook == VLookCathedral)
+            return TransitionIrisWipe;
+    }
     for (int t : cat.genrePool(c.genre, CatTransition))
         if (own == false && list.contains(t) == false)
             list << t;
@@ -924,13 +1017,15 @@ int VisualDirector::chooseTransition(const VisualSnapshot &v, int part, int look
         case TransitionMorph: ok = false; break;                    // another family can not
         case TransitionMatchCut: ok = shapeOf(from.family) != 0 && shapeOf(from.family) == shapeOf(to.family); break;
         case TransitionFlashCut: ok = opens && band >= 5 && s.barIndex - m_lastFlashCutBar >= 32; break;
-        case TransitionFadeWhite: ok = look == VLookNewYear && m_whiteUsed == false; break;
+        case TransitionFadeWhite: ok = m_whiteUsed == false && m_plan.safeMode == false
+                && (look == VLookNewYear || (opens && v.plan.moment == MomentLastSong)); break;
         case TransitionGlitchCut: ok = s.barIndex - m_lastGlitchBar >= 8; break;
         case TransitionEchoFade: ok = s.echo || xfd || part == CPartOutro; break;
         case TransitionFreezeCut: ok = s.brake || s.inCut || c.genre == GenreHipHop; break;
-        case TransitionBeatSwap: ok = s.fillStartBeat >= 0.0 && m_plan.safeMode == false; break;
+        case TransitionBeatSwap: ok = m_plan.safeMode == false && (s.fillStartBeat >= 0.0 || s.beat - m_fillBeat < 2.0 * qMax(1, s.beatsPerBar)); break;
         case TransitionBlackDip: ok = opens == false; break;
-        case TransitionSpin: case TransitionWhip: ok = m_plan.strictComfort == false; break;
+        case TransitionSpin: ok = m_plan.strictComfort == false && (c.genre == GenreTrance || tagged(s.track, { "psy" })); break;
+        case TransitionWhip: ok = m_plan.strictComfort == false; break;
         case TransitionBlinds: ok = c.year > 0 && c.year <= 1999; break;
         case TransitionPixelDissolve: ok = c.digital() > 0.3 || (c.year >= 1980 && c.year <= 1999); break;
         case TransitionLightSweep: ok = v.lightLevel() > 0.15; break;
@@ -995,6 +1090,13 @@ void VisualDirector::updateScene(const VisualSnapshot &v)
             }
             SceneCard card = world(v, part, m_vlook, s.section, s.patterns[PatOverall].id, wanted);
             m_shortOver = false;
+            if (m_dive && m_sceneLock < 0)
+            {
+                card.family = SceneUnderwater;
+                card.variant = int(card.seed % 3u);
+                card.camera = card.cameraWish = CamDrift;
+                card.composition = CompFullBleed;
+            }
             if (m_sceneLock >= 0 && card.family != m_sceneLock)
             {
                 card.family = m_sceneLock;
@@ -1028,6 +1130,11 @@ void VisualDirector::updateScene(const VisualSnapshot &v)
                 m_lastFlashCutBar = s.barIndex;
             if (p.transition == TransitionFadeWhite)
                 m_whiteUsed = true;
+            const int genre = visualGenreFor(v.genre, v.genreConfidence, v.plan.style);
+            if (p.sceneChanged && first == false && cut == false && p.energyBand >= 3 && p.safeMode == false
+                    && (p.transition == TransitionGlitchCut || (p.transition == TransitionCut && (genre == GenreBass || genre == GenreHipHop
+                                                                                                 || (s.aggressiveness > 0.6 && hashUnit(card.seed ^ 0xda7au) < 0.4)))))
+                m_moshUntilBeat = s.beat + bpb;
             if (p.sceneChanged && s.transitionState == TransBlending && s.transitionProgress >= 0.0 && s.trackChanged)
             {
                 // two songs overlap: the border between their worlds follows the crossfader (18)
@@ -1102,6 +1209,17 @@ void VisualDirector::vary(const VisualSnapshot &v)
         {
             m_lastAngleBar = s.barIndex;
             p.scene.angle++;
+            p.cameraMove = CamSnap;
+            // at the start of a phrase the camera may also be thrown there
+            const int genre = visualGenreFor(v.genre, v.genreConfidence, v.plan.style);
+            if (s.isPhraseStart && band == 4 && p.strictComfort == false && VisualCatalog::hasDepth(p.scene.family)
+                    && hashUnit(hashMix(m_seed, quint32(s.barIndex))) < (genre == GenreDnb ? 0.8 : 0.35))
+            {
+                p.cameraMove = CamWhipPan;
+                p.sceneChanged = true;
+                p.transition = TransitionWhip;
+                p.transitionBeats = 0.5;
+            }
         }
         // the small ones at phrase starts
         if (s.isPhraseStart && band >= 2 && calm == false && s.barIndex - m_partBar >= 4)
@@ -1208,7 +1326,7 @@ void VisualDirector::updateEffects(const VisualSnapshot &v)
     case FxFlanger: answer(FxWaveWarp, s.otherFxAmount); answer(FxColorCycle, 0.5 * s.otherFxAmount); break;
     case FxPitch: answer(FxColorCycle, s.otherFxAmount); break;
     case FxNoise: answer(FxGrain, s.otherFxAmount); answer(FxDither, 0.6 * s.otherFxAmount); break;
-    case FxCrush: answer(FxPixelate, s.otherFxAmount); answer(FxPosterize, 0.7 * s.otherFxAmount); break;
+    case FxCrush: answer(FxPixelate, s.otherFxAmount); answer(FxPosterize, 0.7 * s.otherFxAmount); answer(FxDither, 0.5 * s.otherFxAmount); break;
     default: break;
     }
     p.effectBeats = s.otherFxBeats > 0.0 ? s.otherFxBeats : s.echoBeats;
@@ -1238,6 +1356,19 @@ void VisualDirector::updateEffects(const VisualSnapshot &v)
                 fx[p.scene.effects[1]] = 0.0;
             answer(m_part == CPartBuildB ? int(FxIris) : int(FxVignette), smooth01(p.buildProgress));
         }
+    }
+    // the old world runs into the new one (DATAMOSH)
+    if (s.beat < m_moshUntilBeat && dj == false)
+    {
+        // never more than two at a time: only the strongest one stays beside it
+        int keep = -1;
+        for (int e = 1; e < VisualEffectCount; e++)
+            if (e != FxStutter && e != FxTimeStretch && (keep < 0 || fx[e] > fx[keep]))
+                keep = e;
+        for (int e = 1; e < VisualEffectCount; e++)
+            if (e != FxStutter && e != FxTimeStretch && e != keep)
+                fx[e] = 0.0;
+        answer(FxDatamosh, 0.25 + 0.75 * clamp01((m_moshUntilBeat - s.beat) / qMax(1, s.beatsPerBar)));
     }
     p.effects = fx;
 }
@@ -1303,6 +1434,9 @@ void VisualDirector::updateMods(const VisualSnapshot &v)
     m.major = s.mode == 1 ? 1 : (s.mode == 0 ? -1 : 0);
     m.riser = qMax(0.0, s.riser);
     m.downlifter = qMax(0.0, s.downlifter);
+    m.haze = v.haze;
+    m.coverHue = m_settings.coverHue;
+    m.coverSat = m_settings.coverSat;
     m.stemsKnown = a.hasStems();
     if (m.stemsKnown)
     {
@@ -1370,9 +1504,13 @@ int VisualDirector::chooseDistribution(const VisualSnapshot &v) const
         return DistDeckSplit;
     if (v.djSpot || v.plan.look == LookSpeech)
         return DistHero;
+    if (m_plan.scene.family == SceneLightningArc && m_settings.surfacesPlaced)
+        return DistSpan;            // arcs jump from screen to screen
     QVector<int> list{ DistClone };
     if (m_settings.surfacesPlaced)
         list << DistSpan << DistMirror << DistSpatial << DistDistanceDelay;
+    if (m_settings.surfacesMixed)
+        list << DistRoleSplit;
     if (m_settings.surfaces >= 3)
         list << DistChase;
     if (VisualCatalog::hasDepth(m_plan.scene.family))
@@ -1529,6 +1667,7 @@ void VisualDirector::updateAccents(const VisualSnapshot &v, FlashLedger &ledger)
             a.hook = HookPulse;
             a.flash = true;
             a.name = QStringLiteral("FLASH");
+            a.effect = rareFlash(v, drop);
             p.accents << a;
             continue;
         }
@@ -1551,26 +1690,54 @@ void VisualDirector::updateAccents(const VisualSnapshot &v, FlashLedger &ledger)
                 m_lastHitBeat = m_openedBeat = s.beat;
                 dressHit(v, a);
             }
+            else if (a.flash)
+            {
+                a.effect = rareFlash(v, false);
+            }
         }
         p.accents << a;
     }
 }
 
 /** What flares up with a big hit (10.6): one effect, and only at high energy. */
+int VisualDirector::rareFlash(const VisualSnapshot &v, bool drop)
+{
+    const int genre = visualGenreFor(v.genre, v.genreConfidence, v.plan.style);
+    m_lampsFlash = true;
+    // the big moments only (E5): a drop from the second one on, or a hit at full energy
+    if (m_plan.safeMode || (drop ? v.plan.escalation < 2 : v.plan.energyBand < 5))
+        return -1;
+    const bool last = v.state.dropRole == DropFinal || v.plan.escalation >= 3;
+    if (last && m_invertUsed == false && (genre == GenreHard || genre == GenreEdm))
+    {
+        m_invertUsed = true;
+        return FxInvert;
+    }
+    if (m_solarizeUsed == false && v.state.aggressiveness > 0.4 && hashUnit(m_seed ^ 0x501au) < 0.6)
+    {
+        m_solarizeUsed = true;
+        return FxSolarize;
+    }
+    return -1;
+}
+
 void VisualDirector::dressHit(const VisualSnapshot &v, VisualAccent &a)
 {
     const int band = v.plan.energyBand;
     if (a.hook != HookHit || band < 4 || m_plan.safeMode)
         return;
-    const int genre = visualGenreFor(v.genre, v.genreConfidence, v.plan.style);
-    const bool last = v.state.dropRole == DropFinal || v.plan.escalation >= 3;
-    if (band >= 5 && a.flash && last && m_invertUsed == false && (genre == GenreHard || genre == GenreEdm))
+    const int rare = a.flash ? rareFlash(v, a.name == QLatin1String("DROP_HIT")) : -1;
+    if (rare >= 0)
     {
-        a.effect = FxInvert;
-        m_invertUsed = true;
+        a.effect = rare;
         return;
     }
-    a.effect = hashUnit(hashMix(m_seed, quint32(v.state.barIndex))) < 0.5 ? FxChroma : FxZoomBlur;
+    const int genre = visualGenreFor(v.genre, v.genreConfidence, v.plan.style);
+    const double dice = hashUnit(hashMix(m_seed, quint32(v.state.barIndex)));
+    if (m_part == CPartChorus && (genre == GenreTrance || genre == GenrePop || genre == GenreParty || genre == GenreEdm || dice < 0.35))
+        a.effect = FxLensFlare;         // the hit lets go, the light spills over
+    else
+        a.effect = dice < 0.5 ? FxChroma : FxZoomBlur;
 }
 
 void VisualDirector::updateHooks(const VisualSnapshot &v)
@@ -1626,6 +1793,10 @@ void VisualDirector::updateHooks(const VisualSnapshot &v)
     if (s.isPhraseStart && band >= 3 && s.sectionChanged == false)
         fire(hashUnit(turn ^ 0x5u) < 0.35 ? HookStamp : HookColorPop, 0.8, 1.0, EnvPunch, "PHRASE_START");
 
+    if (s.scratching && s.isOffbeat)
+        fire(HookSlice, 0.7, 0.5, EnvSnap, "SCRATCH");
+    if (s.isOffbeat && s.hasEvent(EvHat) && p.mods.high > 0.55 && hashUnit(hashMix(turn, quint32(s.beatIndex))) < 0.12)
+        fire(HookSparkle, 0.8, 1.0, EnvAfterglow, "HAT");
     if (kick)
     {
         const bool wet = p.scene.family == SceneLiquid || p.scene.family == SceneOrganic || p.scene.family == SceneUnderwater
@@ -1658,6 +1829,64 @@ void VisualDirector::updateHooks(const VisualSnapshot &v)
     }
 }
 
+bool VisualDirector::melodyAhead(const MusicalState &s, double beats)
+{
+    double sung = 0.0;
+    for (const HookSpan &h : s.song.hooks)
+        sung += qMax(0.0, qMin(h.end, s.beat + beats) - qMax(h.start, s.beat));
+    return sung >= 0.4 * beats;
+}
+
+void VisualDirector::updateMoments(const VisualSnapshot &v)
+{
+    const MusicalState &s = v.state;
+    VisualPlan &p = m_plan;
+    const int bpb = qMax(1, s.beatsPerBar), band = p.energyBand;
+    if (s.fillStartBeat >= 0.0 && s.beat >= s.fillStartBeat)
+        m_fillBeat = s.beat;
+    const bool calm = m_vlook >= 0 && catalog().recipe(m_vlook).calm;
+
+    // The last bars of a build, once per song: closer and wider at the same time (DOLLY_ZOOM).
+    if (p.buildProgress >= 0.72 && band >= 3 && calm == false && VisualCatalog::hasDepth(p.scene.family) && s.sectionStartBeat != m_zoomSection
+            && m_dollyZoomUsed == false && m_cameraHold == false && s.buildEndsInDrop != 0)
+    {
+        m_zoomSection = s.sectionStartBeat;
+        m_dollyZoomUsed = true;
+    }
+    if (p.buildProgress >= 0.0 && s.sectionStartBeat == m_zoomSection && m_cameraHold == false && v.freeze == false)
+        p.scene.camera = CamDollyZoom;
+
+    // The end of a fill: everything stops for a moment. Black only where the lamps let the picture jump back.
+    const double left = s.planned && s.barsToBoundary >= 0.0 ? s.barsToBoundary * bpb : -1.0;
+    if (left > 0.0 && left <= 0.30 && s.beat - m_fillBeat < 1.0 && s.beat - m_stopBeat > 4.0 && band >= 3 && calm == false && p.running
+            && p.output == OutShow && p.safeMode == false)
+    {
+        m_stopBeat = s.beat;
+        VisualAccent a;
+        const bool gap = v.lightsOn && m_lampsFlash && isPeakSection(s.nextSection) && hashUnit(hashMix(m_seed, quint32(s.barIndex))) < 0.65;
+        a.hook = gap ? HookGap : HookFreeze;
+        a.beat = s.beat;
+        a.ms = s.nowMs;
+        a.beats = qMin(0.25, left);
+        a.envelope = EnvSnap;
+        a.name = QStringLiteral("FILL_END");
+        p.accents << a;
+    }
+
+    // A filter that stays closed takes the show under water, and up again when it opens (15).
+    const bool low = v.plan.underwater > 0.45 || s.lpf > 0.45;
+    if (low == false)
+        m_lowPassBeat = -1e9;
+    else if (m_lowPassBeat < -1e8)
+        m_lowPassBeat = s.beat;
+    const bool deep = low && s.beat - m_lowPassBeat >= 2.0 * bpb;
+    if (deep != m_dive && s.isDownbeat && m_sceneLock < 0 && (m_settings.families & sceneBit(SceneUnderwater)))
+    {
+        m_dive = deep;
+        m_newWorld = true;
+    }
+}
+
 const VisualPlan &VisualDirector::update(const VisualSnapshot &v, FlashLedger &ledger)
 {
     const MusicalState &s = v.state;
@@ -1682,6 +1911,7 @@ const VisualPlan &VisualDirector::update(const VisualSnapshot &v, FlashLedger &l
     p.beatsPerBar = qMax(1, s.beatsPerBar);
     p.running = s.playing && v.plan.beatCoupled;
     p.sceneChanged = false;
+    p.cameraMove = -1;
     p.safeMode = v.plan.safeMode || safeMode();
 
     const bool newTrack = v.show && s.trackId.isEmpty() == false && s.trackId != m_trackId;
@@ -1716,12 +1946,11 @@ const VisualPlan &VisualDirector::update(const VisualSnapshot &v, FlashLedger &l
     }
     updateMods(v);
     updateScene(v);
-    if (p.scene.camera == CamDollyZoom && p.buildProgress >= 0.9)
-        m_dollyZoomUsed = true;
     updateNext(v);
     updateAccents(v, ledger);
     updateHooks(v);
     updateLight(v);
+    updateMoments(v);
     updateEffects(v);
     p.distribution = chooseDistribution(v);
 

@@ -202,6 +202,7 @@ void VisualThread::loop(VisualRenderer &renderer)
     QHash<int, double> gains;               // surfaces come and go softly
     QHash<int, QString> heirs;              // the canvas every surface used last
     int compiled = 0;                       // worlds that are ready
+    qint64 logoKey = QImage().cacheKey();
     bool phrase = false;
     bool freeRunning = false;               // the driver does not wait for the display
     int early = 0;                          // pictures in a row that came too fast for it
@@ -227,6 +228,11 @@ void VisualThread::loop(VisualRenderer &renderer)
                 quality.reset(input.config->quality);
             config = *input.config;
             swaps.clear();
+            if (config.logo.cacheKey() != logoKey)
+            {
+                logoKey = config.logo.cacheKey();
+                renderer.setLogo(config.logo);
+            }
             QHash<int, double> kept;
             for (const RenderSurface &s : config.surfaces)
                 kept.insert(s.id, gains.value(s.id, 0.0));

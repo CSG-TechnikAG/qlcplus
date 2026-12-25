@@ -49,6 +49,8 @@ public:
     /** Compile a world before it is needed. False: it is there already. */
     bool prepare(int family);
     bool isUsable(int family);
+    /** The logo of the operator: white on black or with transparency. Null = none. */
+    void setLogo(const QImage &logo);
     /** What the limiter did with the last picture. */
     MusicMode::LimiterResult limits(const QString &key) const;
 
@@ -99,7 +101,7 @@ private:
     QHash<QString, Canvas *> m_canvases;
     QHash<QByteArray, unsigned int> m_masks;
     int m_frame;
-    unsigned int m_dataTexture = 0, m_localTexture = 0, m_wordsTexture = 0, m_pastTexture = 0, m_pastFbo = 0;
+    unsigned int m_dataTexture = 0, m_localTexture = 0, m_wordsTexture = 0, m_pastTexture = 0, m_pastFbo = 0, m_underTexture = 0, m_underFbo = 0;
     int m_pastAt = 0, m_notes = 0, m_rays = 0;
     double m_pastMs = -1e9, m_wordsAspect = 0.0;
     unsigned int m_target = 0;

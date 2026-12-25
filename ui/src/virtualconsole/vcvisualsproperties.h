@@ -39,6 +39,7 @@ private:
     QLineEdit *m_name;
     QMap<int, QCheckBox *> m_families;  //!< by MusicMode::SceneFamily
     QComboBox *m_event, *m_night;
+    QLineEdit *m_logo;                  //!< full path
     QCheckBox *m_followBlackout, *m_stoppedCard, *m_idleCard;
 };
 

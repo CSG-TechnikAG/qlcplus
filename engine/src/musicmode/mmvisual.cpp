@@ -351,6 +351,8 @@ QJsonObject VisualPlan::toJson() const
     if (look >= 0)
         o.insert("look", visualLookName(look));
     o.insert("distribution", distributionName(distribution));
+    if (cameraMove >= 0)
+        o.insert("cameraMove", cameraModeName(cameraMove));
     if (sceneChanged)
     {
         o.insert("transition", visualTransitionName(transition));

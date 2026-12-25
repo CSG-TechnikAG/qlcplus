@@ -62,6 +62,10 @@ private slots:
     void looksForTheMusic_data();
     void looksForTheMusic();
     void answersToTheMixer();
+    void longFilterGoesUnderWater();
+    void rareMomentsStayRare_data();
+    void rareMomentsStayRare();
+    void logoAndCoverNeedAPlace();
     void operatorControls();
     void variationsFollowTheSlider();
     void sameStreamSamePlan();

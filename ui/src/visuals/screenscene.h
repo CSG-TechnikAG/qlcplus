@@ -100,11 +100,12 @@ struct VisualOptions
     bool idleCard = true;               //!< no music at all: idle picture instead of black
     int night = 0;                      //!< MusicMode::VisualSettings::Night: part of the evening
     int event = 0;                      //!< MusicMode::VisualSettings::Event
+    QString logo;                       //!< picture file as in the workspace (Doc::normalizeComponentPath), empty = none
 
     bool operator==(const VisualOptions &o) const
     {
         return families == o.families && master == o.master && safeMode == o.safeMode && followBlackout == o.followBlackout
-                && stoppedCard == o.stoppedCard && idleCard == o.idleCard && night == o.night && event == o.event;
+                && stoppedCard == o.stoppedCard && idleCard == o.idleCard && night == o.night && event == o.event && logo == o.logo;
     }
 };
 

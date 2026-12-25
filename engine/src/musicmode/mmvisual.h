@@ -193,12 +193,16 @@ struct VisualSettings
     SceneMask families;             //!< the worlds the user allows
     int screenLatencyMs;            //!< slowest surface, set by the output manager
     int surfaces;                   //!< screens in use, set by the output manager
+    bool surfacesMixed = false;     //!< main and side screens: they may show different layers
     bool surfacesPlaced;            //!< they have a place in the room
     // the night (catalog 14.2), chosen by the operator
     enum Night { NightOff = 0, NightWarmup, NightPeak, NightAfterhours, NightClosing, NightCount };
     enum Event { EventNone = 0, EventBirthday, EventWedding, EventNewYear, EventCount };
     int night, event;
     bool karaoke;
+    bool logo = false;              //!< the operator has given a logo
+    bool cover = false;             //!< main colour of the cover of this song is known
+    double coverHue = 0.0, coverSat = 0.0;
     quint64 textInfo;               //!< InfoMask: lyrics, word timing, texts and logos that are there
 };
 
@@ -368,6 +372,8 @@ struct VisualMods
     double stems[4] = { 0, 0, 0, 0 };   //!< drums, bass, vocals, other
     bool stemsKnown = false;
     double riser = 0, downlifter = 0;
+    bool haze = false;          //!< there is haze in the room
+    double coverHue = 0, coverSat = 0;  //!< main colour of the cover, for ARTWORK_TINT
     double hookPlace = 0.5, hookStrength = 0, hookSince = 99;   //!< note that sounds now
     double waveBeat = 0;        //!< beat of the first value of the waveform
     QVector<float> wave;        //!< low, mid, high, energy per beat; empty = unknown
@@ -395,6 +401,7 @@ struct VisualPlan
     bool sceneChanged;
     int transition;
     double transitionBeats;
+    int cameraMove = -1;        //!< CamSnap, CamWhipPan or CamShake: a moment of this frame, the camera of the scene goes on
     double transitionDrive;     //!< 0..1: moved by the crossfader, -1 = by the time
     bool hasNext;               //!< a planned section follows: prepare its world
     SceneCard next;

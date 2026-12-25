@@ -177,6 +177,17 @@ void VisualStage::move(Player &p, double ms, double dt, double beat, double beat
     case CamRoll: wish.roll = 10.0 * std::sin(2.0 * M_PI * since / (2.0 * phrase)); wish.speed = segment; break;
     default: break;
     }
+    // what rises in the music lifts the camera, what falls lets it dive (6, CANYON)
+    const double lift = m_plan.mods.riser - m_plan.mods.downlifter;
+    if (c.family == SceneCanyon || c.family == SceneCityFly)
+    {
+        height += (c.family == SceneCanyon ? 0.55 : 0.30) * lift;
+        pitch -= 0.10 * lift;
+    }
+    else if (c.camera == CamCrane || c.camera == CamTilt || c.camera == CamRevealRise)
+    {
+        height += 0.25 * lift;
+    }
     // every cut shows the same world from somewhere else (SNAP)
     if (c.angle > 0)
     {
@@ -258,6 +269,10 @@ void VisualStage::colours(const SceneCard &card, SceneFrame &f) const
         light[2] = 0.4;
         light[0] = 0.7;
         break;
+    case TreatArtwork:
+        // the cover only colours what lies behind everything else
+        f.back = linear(LightColor(m_plan.mods.coverHue, qMin(0.55, 0.6 * m_plan.mods.coverSat)));
+        break;
     case TreatPastel:
         for (LightColor &x : c)
             x.sat *= 0.45;
@@ -298,7 +313,8 @@ SceneFrame VisualStage::picture(const Player &p, double beat, double beatSec) co
     f.zoom = p.zoom;
     f.panX = p.panX;
     f.panY = p.panY;
-    f.focus = c.camera == CamRackFocus ? 0.5 - 0.5 * std::cos(2.0 * M_PI * (beat - p.startBeat) / (16.0 * qMax(1, m_plan.beatsPerBar))) : 0.0;
+    // sharp in front while somebody sings, behind it in between (RACK_FOCUS)
+    f.focus = c.camera == CamRackFocus ? 0.75 * (1.0 - smooth01(2.2 * m_vocal)) : 0.0;
     f.flow = c.flow;
     f.composition = c.composition;
     f.beats = qMax(0.0, beat - p.startBeat);
@@ -526,6 +542,8 @@ StageFrame VisualStage::frame(double ms)
     f.notes = mods.notes;
     f.rays = mods.rays;
     f.djX = mods.djX;
+    f.haze = mods.haze ? 1.0 : 0.0;
+    f.effects[FxFisheye] *= 0.35 + 0.65 * f.kick;       // the lens breathes with the kick
 
     const double mix = m_colourLength <= 0.0 ? 1.0 : clamp01((ms - m_colourMs) / m_colourLength);
     for (int i = 0; i < 5; i++)

@@ -64,7 +64,8 @@ uniform vec4 uMove;         // pump, swell, rumble, evolve
 uniform vec4 uMove2;        // bounce, sway, snap, shimmer
 uniform vec4 uHook;         // place, light, vocal glow, dj x
 uniform vec3 uP1, uP2, uP3, uAcc, uFloor, uMain;
-uniform sampler2D uData, uWords;
+uniform sampler2D uData, uWords, uUnder;
+uniform float uHaze;        // 1 = haze in the room
 uniform vec4 uWordArea;     // size of the text texture (aspect, used, -, -)
 )";
 
@@ -401,13 +402,13 @@ vec3 scene(vec2 q) {
         vec2 cell = floor(g), f = fract(g) - 0.5;
         float h = hash(cell);
         if (h > 0.12 + 0.30 * uDensity + 0.15 * uBands.y) continue;
-        vec2 at = 0.6 * (hash2(cell + 2.0) - 0.5);
+        vec2 at = vec2(0.44, 0.30) * (hash2(cell + 2.0) - 0.5);
         vec2 e = f - at;
         e.y *= uVariant == 1 ? 1.0 : 0.6;
         float d = length(e), flick = 0.5 + 0.5 * sin(9.0 * t * (0.5 + h) + 90.0 * h) + 0.8 * SHIMMER;
         float life = uVariant == 1 ? 0.8 : smoothstep(0.62, -0.35, p.y);
         vec3 tone = uVariant == 2 ? mix(uAcc, vec3(1.0), 0.25) : mix(uMain, uAcc, 0.5 + 0.5 * sin(60.0 * h));
-        c += tone * (0.004 / (d * d + 0.004)) * smoothstep(0.5, 0.15, d) * smoothstep(0.5, 0.30, max(abs(f.x), abs(f.y))) * flick * life * mix(0.45, 1.3, depth);
+        c += tone * (0.004 / (d * d + 0.004)) * smoothstep(0.20, 0.05, d) * flick * life * mix(0.45, 1.3, depth);
     }
     return c * (1.0 + 0.8 * HIT);
 }
@@ -814,7 +815,7 @@ vec3 scene(vec2 q) {
         float rim = pow(1.0 - max(0.0, dot(n, -d)), 2.5);
         vec3 bent = refract(d, n, 0.68), back = reflect(d, n);
         // the light inside runs in facets
-        float inside = 0.5 + 0.5 * sin(9.0 * dot(bent, vec3(0.8, 0.4, 0.3)) + 5.0 * w.y + 0.5 * uTime), smoky = uVariant == 2 ? 0.35 : 1.0;
+        float inside = 0.5 + 0.5 * sin(9.0 * dot(bent, vec3(0.8, 0.4, 0.3)) + 5.0 * w.y + 0.5 * uTime), smoky = (uVariant == 2 ? 0.35 : 1.0) * (uMood.w < -0.5 ? 0.45 : 1.0);     // minor is smoky
         vec3 tone = uVariant == 1 ? slot(2.0 * inside + 0.3 * n.y) : mix(uP1, uMain, inside);
         c = tone * (0.20 + 0.75 * inside * inside) * smoky + mix(uAcc, vec3(1.0), 0.4) * (0.75 * rim + 1.3 * pow(max(0.0, dot(back, normalize(vec3(0.4, 0.9, -0.3)))), 22.0));
         c += vec3(1.0) * 0.9 * SHIMMER * step(0.93, hash(floor(w.xy * 14.0) + floor(uBeat * 2.0)));
@@ -873,7 +874,14 @@ vec3 scene(vec2 q) {
         c += tone * line * (0.10 + 1.6 * packet) * (1.0 - 0.45 * float(k)) + uAcc * ring * (0.25 + 0.9 * SHIMMER * step(0.5, hash(cell + floor(uBeat * 2.0))));
         if (uVariant == 2) c += uMain * 0.10 * step(0.72, hash(cell + 8.0)) * step(max(abs(f.x), abs(f.y)), 0.42) * (0.4 + uBands.z);
     }
-    c += uAcc * uHook.y * exp(-160.0 * sq(q.y - 0.7 * (uHook.x - 0.5))) * 0.7;
+    // the notes of the melody run along the board, higher ones higher up
+    for (int i = 0; i < uNotes; i++) {
+        vec4 n = note(i);
+        if (abs(n.x) > 2.5) continue;
+        float row = floor(0.72 * (n.z - 0.5) * 14.0 + 0.5) / 14.0, x = -0.36 * n.x * uFlow;
+        float line = smoothstep(0.004, 0.002, abs(q.y - row)) * step(0.0, (x - q.x) * uFlow) * exp(-7.0 * abs(x - q.x));
+        c += mix(uMain, mix(uAcc, vec3(1.0), 0.4), n.z) * n.w * (1.3 * glowLine(length(q - vec2(x, row)), 0.010) + 0.7 * line);
+    }
     return c * (0.75 + 0.6 * uDensity) * (1.0 + 0.3 * PULSE + 0.6 * HIT);
 }
 )";
@@ -1339,7 +1347,7 @@ vec3 scene(vec2 q) {
     for (int k = 0; k < 3; k++) {
         vec2 g = p * (9.0 + 4.0 * float(k)) + vec2(0.8 * sin(3.0 * p.y + t + float(k)), -2.6 * t) + 7.0 * float(k), cell = floor(g), f = fract(g) - 0.5;
         float h = hash(cell);
-        if (h < 0.06 + 0.10 * uDensity) c += uAcc * glowLine(length(f - 0.5 * (hash2(cell) - 0.5)), 0.035) * smoothstep(0.5, 0.25, max(abs(f.x), abs(f.y))) * smoothstep(0.55, -0.2, p.y) * 1.2;
+        if (h < 0.06 + 0.10 * uDensity) c += uAcc * glowLine(length(f - 0.4 * (hash2(cell) - 0.5)), 0.035) * smoothstep(0.30, 0.06, length(f - 0.4 * (hash2(cell) - 0.5))) * smoothstep(0.55, -0.2, p.y) * 1.2;
     }
     return c * (0.8 + 0.3 * uDensity) * (1.0 + 0.4 * HIT);
 }
@@ -1397,7 +1405,7 @@ vec3 scene(vec2 q) {
 static const char *kLaserSim = R"(
 vec3 scene(vec2 q) {
     vec2 p = (q - uCam2.zw) / uCam2.y;
-    float t = uTime + 0.1 * uWall, haze = 0.5 + 0.9 * fbm(vec2(2.2 * p.x + 0.10 * t, 3.0 * p.y - 0.05 * t) + 5.0 * uSeed);
+    float t = uTime + 0.1 * uWall, haze = (0.5 + 0.9 * fbm(vec2(2.2 * p.x + 0.10 * t, 3.0 * p.y - 0.05 * t) + 5.0 * uSeed)) * (1.0 + 0.45 * uHaze);
     vec3 c = uP1 * 0.03 * haze;
     if (uVariant == 0) {        // fans from below open with the kick
         for (int f = 0; f < 3; f++) {
@@ -1470,8 +1478,9 @@ vec3 scene(vec2 q) {
     vec2 g = p * vec2(n * 1.25, n), cell = floor(g), f = fract(g), c0 = (cell + 0.5) / vec2(n * 1.25, n);
     float t = 0.4 * uTime + 0.05 * uWall, r = length(c0);
     // the picture behind the letters
-    float v = 0.55 * fbm(3.0 * c0 + vec2(0.3 * t * uFlow, 0.1 * t) + 5.0 * uSeed) + 0.35 * (0.5 + 0.5 * sin(13.0 * r - 2.5 * uTime)) * (0.6 + 0.8 * KICK) + 0.25 * uBands.z;
-    v = clamp((v - 0.32) * 1.9 * (0.7 + 0.5 * uDensity) + 0.4 * HIT, 0.0, 1.0);
+    // another world, seen through the letters
+    vec3 under = textureLod(uUnder, vec2(c0.x / uAspect, c0.y) + 0.5, 1.5).rgb;
+    float v = clamp(1.25 * sqrt(max(luma(under), 0.0)) * (0.8 + 0.4 * uDensity) + 0.10 * noise(9.0 * c0 + t) - 0.03 + 0.3 * HIT * exp(-3.0 * r), 0.0, 1.0);
     float text = words(c0, 0.30);
     v = max(v * (1.0 - 0.75 * text), text);
     // a letter is a grid of 4 x 5 points; the brighter, the more of them
@@ -1479,7 +1488,7 @@ vec3 scene(vec2 q) {
     float roll = floor(6.0 * hash(cell) + uBeat * 0.5 * step(0.93, hash(cell + 1.0)));
     float bit = step(hash(vec2(s.x > 2.0 ? 4.0 - s.x : s.x, s.y) + 11.0 * roll + 3.0 * floor(v * 6.0)), 0.15 + 0.70 * v);
     bit *= step(s.x, 3.5) * step(s.y, 4.5);
-    vec3 tone = uVariant == 0 ? mix(uP1, uMain, v) : (uVariant == 1 ? mix(uMain, vec3(1.0), 0.5) : slot(v + 0.2 * hash(cell)));
+    vec3 tone = uVariant == 0 ? mix(uP1, uMain, v) : (uVariant == 1 ? mix(uMain, vec3(1.0), 0.5) : under / max(max(under.r, max(under.g, under.b)), 0.02));
     return tone * bit * (0.08 + 0.95 * v) * (1.0 + 0.3 * PULSE) + uAcc * text * bit * 0.6;
 }
 )";
@@ -1575,6 +1584,16 @@ vec3 scene(vec2 q) {
         float lit = on * (0.35 + 0.65 * exp(-1.6 * fract(uBeat))) + 1.1 * ring;
         float bandLevel = h < 0.33 ? uBands.y : (h < 0.66 ? uBands.z : uBands.w);
         vec3 tone = uVariant == 1 ? ramp(0.25 + 0.6 * bandLevel + 0.2 * ring) : slot(fract(h * 3.0 + 0.125 * beat));
+        if (uVariant == 1 && uRays > 0) {       // the LED floor shows what the lamps above it show
+            vec4 lamp = vec4(0.0);
+            float away = 9.0;
+            for (int i = 0; i < uRays; i++) {
+                vec4 at = rayAt(i, 0);
+                float x = abs(at.x - 0.5 - cell.x / 16.0) + 0.05 * hash(vec2(i, cell.y));
+                if (at.w < 0.5 && x < away) { away = x; lamp = vec4(rayAt(i, 2).rgb, at.z); }
+            }
+            tone = mix(tone, lamp.rgb * (0.25 + 1.2 * lamp.a), 0.75 * step(away, 0.5));
+        }
         float pane = smoothstep(0.47, 0.42, max(abs(f.x), abs(f.y))), glow = 0.55 + 0.45 * exp(-4.0 * dot(f, f));
         float dots = uVariant == 1 ? smoothstep(0.32, 0.18, length(fract(w * 5.0) - 0.5)) : 1.0;
         c = (uP1 * 0.05 + tone * lit * glow * dots * (0.6 + 0.7 * (uVariant == 1 ? bandLevel : 0.5))) * pane * fog(s, 0.075) * 0.95;
@@ -1866,7 +1885,7 @@ static const char *kBeamCathedral = R"(
 vec3 scene(vec2 q) {
     vec2 p = (q - uCam2.zw) / uCam2.y;
     p.y -= 0.20 * uCam.w;
-    float t = uTime + 0.1 * uWall, haze = 0.35 + 1.0 * fbm(vec2(2.0 * p.x + 0.06 * t, 2.4 * p.y - 0.05 * t) + 4.0 * uSeed), close = 1.0 - 0.6 * uTension + 0.5 * HIT;
+    float t = uTime + 0.1 * uWall, haze = (0.35 + 1.0 * fbm(vec2(2.0 * p.x + 0.06 * t, 2.4 * p.y - 0.05 * t) + 4.0 * uSeed)) * (1.0 + 0.45 * uHaze), close = 1.0 - 0.6 * uTension + 0.5 * HIT;
     vec3 c = uP1 * 0.035 * haze;
     if (uVariant == 0) {        // arches one behind the other
         for (int k = 0; k < 6; k++) {
@@ -1934,10 +1953,18 @@ vec3 scene(vec2 q) {
     vec3 c = mix(uP1 * 0.10, uFloor * 0.015, length(q)) * (0.7 + 0.6 * fbm(2.0 * p + 0.05 * t));
     float v = words(p, fit), e = 0.004, dx = words(p + vec2(e, 0.0), fit) - words(p - vec2(e, 0.0), fit), dy = words(p + vec2(0.0, e), fit) - words(p - vec2(0.0, e), fit);
     float edge = clamp(length(vec2(dx, dy)), 0.0, 1.0), pass = exp(-24.0 * sq(p.x - 1.8 * fract(0.05 * t) + 0.9));
-    if (uVariant == 0) c += uMain * edge * (0.9 + 0.6 * PULSE) + uAcc * v * (0.10 + 0.8 * pass);
+    if (uVariant == 0) {        // draws itself line by line over a phrase, then the light passes over it
+        float drawn = 1.15 * uBeats / (8.0 * float(uBpb)), order = 0.7 * (p.x / (fit * max(uWordArea.x, 0.1)) + 0.5) + 0.3 * noise(7.0 * p);
+        float there = smoothstep(order - 0.01, order + 0.01, drawn), pen = exp(-900.0 * sq(order - drawn)) * step(drawn, 1.1);
+        c += uMain * edge * there * (0.9 + 0.6 * PULSE) + mix(uAcc, vec3(1.0), 0.5) * pen * (1.6 * edge + 0.15 * v);
+        c += mix(uP1, uAcc, 0.5) * v * smoothstep(1.0, 1.6, drawn) * (0.16 + 0.8 * pass);
+    }
     else if (uVariant == 1) {
         vec2 g = p * 90.0, cell = floor(g);
-        float lit = words((cell + 0.5) / 90.0 + 0.10 * HIT * (hash2(cell) - 0.5), fit);
+        // comes together out of particles, and hits blow it apart for a moment
+        float apart = 0.55 * sq(1.0 - clamp(uBeats / (2.0 * float(uBpb)), 0.0, 1.0)) + 0.14 * HIT + 0.02 * PULSE;
+        vec2 way = hash2(cell) - 0.5;
+        float lit = words((cell + 0.5) / 90.0 + apart * (way + 0.4 * vec2(sin(t + 9.0 * way.x), cos(t + 9.0 * way.y))), fit);
         c += mix(uMain, uAcc, hash(cell)) * lit * smoothstep(0.42, 0.20, length(fract(g) - 0.5)) * (0.6 + 0.5 * sin(2.0 * t + 40.0 * hash(cell)) + SHIMMER);
     } else {
         vec3 n = normalize(vec3(-dx, -dy, 0.6));

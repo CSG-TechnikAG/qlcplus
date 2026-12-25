@@ -35,6 +35,7 @@ private slots:
     // these need a graphics card and are skipped without one
     void everyWorldDraws_data();
     void everyWorldDraws();
+    void logoAndCover();
     void everyEffectShows();
     void everyTransitionShows();
     void everyLayoutShows();

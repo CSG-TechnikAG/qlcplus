@@ -57,6 +57,7 @@ public:
     int screensOnline() const;
     /** Why a screen shows nothing, empty = it is on. */
     QString screenIssue(const ScreenSurface &screen) const;
+    Doc *doc() const { return m_doc; }
     /** One line for the user. */
     QString statusText() const;
 
@@ -69,6 +70,11 @@ public:
      *  display and no open screens, and it is not saved. */
     void setPopOut(int id, bool open);
     bool hasPopOut(int id) const { return m_popOuts.contains(id); }
+
+    /** The colour a picture is remembered by. Invalid: it has none. */
+    static QColor mainColour(const QImage &picture);
+    /** Read a logo. Null: no picture that can be used. */
+    static QImage loadLogo(const QString &path);
 
     /** Show a number on every display for a few seconds. */
     void identifyDisplays();
@@ -119,6 +125,8 @@ private:
     QPointer<VCLiveMusic> m_widget;
     MusicMode::VisualDirector m_director;
     MusicMode::VisualSettings m_settings;
+    QImage m_logo;
+    qint64 m_coverKey = 0;                  //!< cover whose colour is in the settings
     /** While the Live Music widget runs the classic engine, which plans no
      *  show: plans one for the same music, without lamps. */
     QScopedPointer<MusicMode::MusicModeEngine> m_own;

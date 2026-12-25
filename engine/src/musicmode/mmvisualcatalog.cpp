@@ -773,9 +773,11 @@ double VisualCatalog::score(int category, int index, const ChoiceContext &c) con
     points += 0.5 * (3 - o.priority);
     // 4. genre
     if (m_genres[c.genre][category].contains(index))
-        points += 8.0;
+        points += 6.0;
     else if (o.genres & (1u << c.genre))
-        points += 4.0;
+        points += 3.0;
+    else if (o.genres == 0 && category == CatScene)
+        points += 3.0;          // made for all of them
     // 5. character
     const double drive = 2.0 * c.arousal - 1.0, heat = clamp01(0.5 * (c.valence + c.warmth)) * 2.0 - 1.0,
             edge = 2.0 * c.aggressiveness - 1.0;
@@ -821,8 +823,8 @@ int VisualCatalog::choose(int category, const ChoiceContext &c, const QVector<in
     double sum = 0.0;
     for (Entry &e : fit)
     {
-        e.points = std::exp((e.points - best) / 1.6);
-        if (e.points < 0.08)
+        e.points = std::exp((e.points - best) / 2.2);
+        if (e.points < 0.05)
             e.points = 0.0;
         sum += e.points;
     }

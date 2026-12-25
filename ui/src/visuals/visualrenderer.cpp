@@ -190,6 +190,12 @@ void VisualRenderer::shutdown()
     m_gl->glDeleteTextures(1, &m_dataTexture);
     m_gl->glDeleteTextures(1, &m_localTexture);
     m_gl->glDeleteTextures(1, &m_wordsTexture);
+    if (m_underTexture != 0)
+    {
+        m_gl->glDeleteTextures(1, &m_underTexture);
+        m_gl->glDeleteFramebuffers(1, &m_underFbo);
+        m_underTexture = m_underFbo = 0;
+    }
     if (m_pastTexture != 0)
     {
         m_gl->glDeleteTextures(1, &m_pastTexture);
@@ -374,10 +380,79 @@ double VisualRenderer::stripes(const StageFrame &f, const RenderView &view)
     return qMin(1.0, area);
 }
 
+/** The world behind the letters of ASCII. */
+static int worldBehind(double seed)
+{
+    static const int worlds[] = { SceneCityFly, SceneMonolith, SceneTunnel, SceneCosmos, SceneSynthwave, SceneFire, SceneHorizon, SceneLiquid,
+                                  SceneGeometry, SceneDiscoBall };
+    return worlds[int(seed * 9973.0) % int(sizeof(worlds) / sizeof(int))];
+}
+
+void VisualRenderer::setLogo(const QImage &logo)
+{
+    if (m_gl == NULL)
+        return;
+    m_wordsAspect = 0.0;
+    if (logo.isNull())
+        return;
+    // the shape counts, not its colours: transparency if there is some, otherwise brightness, dark on white too
+    QImage image = logo.convertToFormat(QImage::Format_ARGB32);
+    if (image.width() > 1024 || image.height() > 1024)
+        image = image.scaled(1024, 1024, Qt::KeepAspectRatio, Qt::SmoothTransformation);
+    const int w = image.width(), h = image.height();
+    bool clear = false;
+    double border = 0.0;
+    for (int x = 0; x < w; x++)
+        for (int y : { 0, h - 1 })
+        {
+            clear = clear || qAlpha(image.pixel(x, y)) < 128;
+            border += qGray(image.pixel(x, y)) / (2.0 * w * 255.0);
+        }
+    QByteArray shape(w * h, 0);
+    for (int y = 0; y < h; y++)
+        for (int x = 0; x < w; x++)
+        {
+            const QRgb c = image.pixel(x, y);
+            shape[y * w + x] = char(clear ? qAlpha(c) : (border > 0.5 ? 255 - qGray(c) : qGray(c)));
+        }
+    m_gl->glBindTexture(GL_TEXTURE_2D, m_wordsTexture);
+    m_gl->glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+    m_gl->glTexImage2D(GL_TEXTURE_2D, 0, GL_R8, w, h, 0, GL_RED, GL_UNSIGNED_BYTE, shape.constData());
+    m_gl->glGenerateMipmap(GL_TEXTURE_2D);
+    m_gl->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
+    m_gl->glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+    m_wordsAspect = double(w) / h;
+}
+
 /** Draw one world into \a fbo. */
 void VisualRenderer::drawWorld(const SceneFrame &w, const StageFrame &f, const QSize &size, unsigned int fbo, unsigned int texture,
                                const RenderView &view)
 {
+    static const QSize kUnder(384, 216);
+    if (w.family == SceneAscii)
+    {
+        if (m_underTexture == 0)
+        {
+            m_gl->glGenTextures(1, &m_underTexture);
+            m_gl->glGenFramebuffers(1, &m_underFbo);
+            m_gl->glBindTexture(GL_TEXTURE_2D, m_underTexture);
+            m_gl->glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA16F, kUnder.width(), kUnder.height(), 0, GL_RGBA, GL_HALF_FLOAT, NULL);
+            m_gl->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
+            m_gl->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+            m_gl->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+            m_gl->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+            m_gl->glBindFramebuffer(GL_FRAMEBUFFER, m_underFbo);
+            m_gl->glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, m_underTexture, 0);
+        }
+        SceneFrame behind = w;
+        behind.family = worldBehind(w.seed);
+        behind.variant = 0;
+        behind.density = 0.8;
+        m_gl->glActiveTexture(GL_TEXTURE0);
+        drawWorld(behind, f, kUnder, m_underFbo, m_underTexture, view);
+        m_gl->glActiveTexture(GL_TEXTURE2);
+        m_gl->glBindTexture(GL_TEXTURE_2D, m_underTexture);
+    }
     QOpenGLShaderProgram *p = isUsable(w.family) ? m_scenes.value(w.family) : (isUsable(SceneVoid) ? m_scenes.value(SceneVoid) : NULL);
     m_gl->glBindFramebuffer(GL_FRAMEBUFFER, fbo);
     m_gl->glViewport(0, 0, size.width(), size.height());
@@ -402,7 +477,10 @@ void VisualRenderer::drawWorld(const SceneFrame &w, const StageFrame &f, const Q
     p->setUniformValue("uFlip", view.flip ? 1.0f : 0.0f);
     p->setUniformValue("uData", 0);
     p->setUniformValue("uWords", 1);
-    four("uWordArea", m_wordsAspect, m_wordsAspect > 0.0 ? 1.0 : 0.0, 0, 0);
+    p->setUniformValue("uUnder", 2);
+    p->setUniformValue("uHaze", float(f.haze));
+    const bool logo = w.family == SceneLogo && m_wordsAspect > 0.0;
+    four("uWordArea", m_wordsAspect, logo ? 1.0 : 0.0, 0, 0);
     p->setUniformValue("uTime", float(std::fmod(f.sceneSec, 3600.0)));
     p->setUniformValue("uWall", float(std::fmod(f.wallSec, 3600.0)));
     p->setUniformValue("uBeat", float(std::fmod(f.beat, 4096.0)));
@@ -550,6 +628,8 @@ bool VisualRenderer::render(const QString &key, const QSize &size, const StageFr
     const int newest = 1 - c->newest;
     m_gl->glBindFramebuffer(GL_FRAMEBUFFER, c->freshFbo[newest]);
     m_gl->glViewport(0, 0, size.width(), size.height());
+    m_gl->glActiveTexture(GL_TEXTURE4);
+    m_gl->glBindTexture(GL_TEXTURE_2D, m_wordsTexture);
     m_gl->glActiveTexture(GL_TEXTURE3);
     m_gl->glBindTexture(GL_TEXTURE_2D_ARRAY, m_pastTexture);
     m_gl->glActiveTexture(GL_TEXTURE2);
@@ -566,6 +646,9 @@ bool VisualRenderer::render(const QString &key, const QSize &size, const StageFr
     p->setUniformValue("uB", 1);
     p->setUniformValue("uTrail", 2);
     p->setUniformValue("uPast", 3);
+    p->setUniformValue("uLogo", 4);
+    p->setUniformValue("uLogoAspect", float(m_wordsAspect));
+    p->setUniformValue("uBack", f.now.back);
     p->setUniformValue("uPastAt", m_pastAt);
     p->setUniformValue("uWeights", QVector4D(float(f.weights[0]), float(f.weights[1]), float(f.weights[2]), float(f.weights[3])));
     p->setUniformValue("uTransition", f.transition);

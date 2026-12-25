@@ -121,6 +121,8 @@ public:
     static VCLiveMusic *showWidget();
 
     /** True when the current preset runs the Music Mode concept engine. */
+    /** Cover of the song with this title, null = unknown. */
+    QImage coverOf(const QString &title) const;
     bool conceptMode() const;
     MusicMode::MusicModeEngine *conceptEngine() const { return m_concept; }
     /** Middle of the DJ booth's front edge in metres (Stage Geometry), +1/-1 = side
