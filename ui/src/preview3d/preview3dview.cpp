@@ -28,6 +28,7 @@
 #include "preview3dview.h"
 #include "trussscene.h"
 #include "fixturescene.h"
+#include "visuals/screenscene.h"
 #include "preview3dbeamutils.h"
 
 namespace
@@ -167,6 +168,8 @@ Preview3DView::Preview3DView(QWidget *parent)
     , m_boothVisible(false)
     , m_boothHover(false)
     , m_boothSign(1.0)
+    , m_screenInteractive(false)
+    , m_selectedScreen(-1)
     , m_occludersDirty(true)
     , m_fpsFrames(0)
     , m_fps(0.0)
@@ -437,7 +440,7 @@ Preview3DSceneFrame Preview3DView::sceneFrame() const
     frame.live = (m_fixtureScene != NULL && m_fixtureScene->isLive());
     frame.fixtureInteractive = m_fixtureInteractive;
     frame.selectedFixture = (m_selectedFixture >= 0) ? quint32(m_selectedFixture) : 0xFFFFFFFFu;
-    frame.props = boothProps();
+    frame.props = boothProps() + screenProps();
     frame.shadows = m_renderSettings.shadows;
     frame.haze = m_renderSettings.haze;
     frame.adaptiveQuality = true;
@@ -2444,7 +2447,7 @@ QList<Preview3DPropSnapshot> Preview3DView::boothProps() const
 
 void Preview3DView::rasterProps(SoftwareRaster &r) const
 {
-    for (const Preview3DPropSnapshot &prop : boothProps())
+    for (const Preview3DPropSnapshot &prop : boothProps() + screenProps())
     {
         const QColor edge = prop.color.darker(135);
         if (prop.cylinder)
@@ -2478,6 +2481,108 @@ bool Preview3DView::pickBooth(const QPoint &screen) const
             return true;
     }
     return false;
+}
+
+/*****************************************************************************
+ * Screens of the visuals
+ *****************************************************************************/
+
+/** Cells of the picture on a screen in the 3D view. */
+static const int kScreenColumns = 16, kScreenRows = 9;
+
+void Preview3DView::setScreenScene(ScreenScene *scene)
+{
+    m_screenScene = scene;
+    if (scene != NULL)
+        connect(scene, &ScreenScene::changed, this, [this]() { update(); });
+    update();
+}
+
+void Preview3DView::setScreenPicture(const QImage &picture)
+{
+    m_screenPicture = picture.isNull() ? QImage()
+            : picture.scaled(kScreenColumns, kScreenRows, Qt::IgnoreAspectRatio, Qt::SmoothTransformation)
+              .convertToFormat(QImage::Format_RGB32);
+    update();
+}
+
+void Preview3DView::setScreenInteractive(bool on)
+{
+    m_screenInteractive = on;
+    update();
+}
+
+void Preview3DView::setSelectedScreen(int id)
+{
+    m_selectedScreen = id;
+    update();
+}
+
+QList<Preview3DPropSnapshot> Preview3DView::screenProps() const
+{
+    QList<Preview3DPropSnapshot> props;
+    if (m_screenScene == NULL)
+        return props;
+    for (const ScreenSurface &s : m_screenScene->screens())
+    {
+        if (s.placed == false)
+            continue;
+        const QQuaternion rot = s.rotation();
+        auto add = [&](double x, double y, double z, double w, double d, double h, const QColor &color)
+        {
+            Preview3DPropSnapshot prop;
+            prop.pos = s.pos + rot.rotatedVector(QVector3D(float(x), float(y), float(z)));
+            prop.rotation = rot;
+            prop.size = QVector3D(float(w), float(d), float(h));
+            prop.color = color;
+            props << prop;
+        };
+        const bool selected = m_screenInteractive && s.id == m_selectedScreen;
+        add(0, -0.03, 0, s.width + 0.06, 0.05, s.height + 0.06, selected ? m_selectColor : QColor(44, 48, 56));
+        if (m_screenPicture.isNull() || s.enabled == false)
+        {
+            add(0, 0.0, 0, s.width, 0.02, s.height, QColor(16, 18, 24));
+            continue;
+        }
+        const double w = s.width / kScreenColumns, h = s.height / kScreenRows;
+        for (int row = 0; row < kScreenRows; row++)
+        {
+            for (int col = 0; col < kScreenColumns; col++)
+            {
+                // the screen looks along +y: seen from the front +x is on the left
+                add((kScreenColumns * 0.5 - col - 0.5) * w, 0.0, (kScreenRows * 0.5 - row - 0.5) * h, w, 0.02, h,
+                    m_screenPicture.pixelColor(col, row));
+            }
+        }
+    }
+    return props;
+}
+
+int Preview3DView::pickScreen(const QPoint &screen) const
+{
+    int best = -1;
+    double nearest = 1e9;
+    if (m_screenScene == NULL)
+        return best;
+    for (const ScreenSurface &s : m_screenScene->screens())
+    {
+        QPolygonF outline;
+        bool visible = s.placed;
+        for (int i = 0; i < 4 && visible; i++)
+        {
+            QPointF at;
+            const QVector3D corner(float((i == 0 || i == 3 ? -0.5 : 0.5) * s.width), 0.0f, float((i < 2 ? -0.5 : 0.5) * s.height));
+            visible = project(s.pos + s.rotation().rotatedVector(corner), at);
+            outline << at;
+        }
+        const double distance = double((s.pos - m_eye).length());
+        if (visible && outline.containsPoint(screen, Qt::OddEvenFill) && distance < nearest)
+        {
+            nearest = distance;
+            best = s.id;
+        }
+    }
+    return best;
 }
 
 void Preview3DView::renderBoothLabel(QPainter &p)
@@ -2935,6 +3040,24 @@ void Preview3DView::mousePressEvent(QMouseEvent *event)
         }
     }
 
+    if (event->button() == Qt::LeftButton && !(event->modifiers() & Qt::ShiftModifier) && m_screenInteractive)
+    {
+        const int id = pickScreen(event->pos());
+        const ScreenSurface *s = id >= 0 ? m_screenScene->screen(id) : NULL;
+        if (s != NULL)
+        {
+            m_selectedScreen = id;
+            emit screenSelected(id);
+            if (screenToGround(event->pos(), s->pos.z(), m_dragLastGround))
+            {
+                m_dragMode = DragScreen;
+                setCursor(Qt::SizeAllCursor);
+            }
+            update();
+            return;
+        }
+    }
+
     if (event->button() == Qt::LeftButton && !(event->modifiers() & Qt::ShiftModifier)
         && pickBooth(event->pos()))
     {
@@ -2991,6 +3114,19 @@ void Preview3DView::mouseMoveEvent(QMouseEvent *event)
         if (t != NULL && screenToGround(event->pos(), t->pos.z(), g))
         {
             m_scene->translate(m_dragTrussId, g - m_dragLastGround);
+            m_dragLastGround = g;
+        }
+        return;
+    }
+
+    if (m_dragMode == DragScreen)
+    {
+        m_lastMouse = event->pos();
+        const ScreenSurface *s = m_screenScene != NULL ? m_screenScene->screen(m_selectedScreen) : NULL;
+        QVector3D g;
+        if (s != NULL && screenToGround(event->pos(), s->pos.z(), g))
+        {
+            m_screenScene->setPosition(m_selectedScreen, s->pos + (g - m_dragLastGround));
             m_dragLastGround = g;
         }
         return;

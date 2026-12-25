@@ -16,6 +16,7 @@
 
 #include <QImage>
 #include <QMatrix4x4>
+#include <QSurfaceFormat>
 #include <QString>
 
 struct Preview3DSceneFrame;
@@ -35,6 +36,8 @@ public:
 
     /** True when an OpenGL context can be created on this system. */
     static bool isSupported();
+    /** OpenGL 3.3 core, the format of everything QLC+ draws with the GPU. */
+    static QSurfaceFormat surfaceFormat();
 
     bool initialize(QString *error = NULL);
     void shutdown();

@@ -23,6 +23,8 @@
 #include <QWidget>
 #include <QVector3D>
 #include <QPointF>
+#include <QPointer>
+#include <QImage>
 #include <QList>
 #include <QColor>
 #include <QString>
@@ -36,6 +38,7 @@
 class QPainter;
 class TrussScene;
 class FixtureScene;
+class ScreenScene;
 
 /**
  * A small software 3D renderer used by the "3D Preview" tab.
@@ -109,6 +112,14 @@ public:
     bool hasBooth() const { return m_boothVisible; }
     QPointF booth() const { return m_booth; }
 
+    /** Screens of the visuals, drawn with the picture they show now. */
+    void setScreenScene(ScreenScene *scene);
+    void setScreenPicture(const QImage &picture);
+    /** Enable/disable picking and dragging of screens. */
+    void setScreenInteractive(bool on);
+    void setSelectedScreen(int id);
+    int selectedScreen() const { return m_selectedScreen; }
+
     /** Project a world point to widget coordinates (false if behind the camera). */
     bool worldToScreen(const QVector3D &world, QPointF &screen) const;
 
@@ -131,6 +142,8 @@ signals:
     void fixtureSelected(int id);
     /** Emitted when the user has put the DJ booth somewhere else. */
     void boothMoved(double x, double y);
+    /** Emitted when the selected screen changes (click in the viewport). */
+    void screenSelected(int id);
 
 protected:
     void paintEvent(QPaintEvent *event) override;
@@ -142,7 +155,7 @@ protected:
     void wheelEvent(QWheelEvent *event) override;
 
 private:
-    enum DragMode { DragNone, DragOrbit, DragPan, DragMove, DragLink, DragBooth };
+    enum DragMode { DragNone, DragOrbit, DragPan, DragMove, DragLink, DragBooth, DragScreen };
 
     void updateCamera();
     QVector3D toCamera(const QVector3D &world) const;
@@ -228,6 +241,10 @@ private:
     /** Height of the ground the booth stands on: stage or floor of the room. */
     double boothGround(const QPointF &front) const;
     bool pickBooth(const QPoint &screen) const;
+    /** Frame and picture of every screen as simple bodies. */
+    QList<Preview3DPropSnapshot> screenProps() const;
+    /** Id of the nearest screen under the mouse, -1 = none. */
+    int pickScreen(const QPoint &screen) const;
     void rasterProps(SoftwareRaster &r) const;
     void renderBoothLabel(QPainter &p);
     void renderTrussGizmos(QPainter &p);
@@ -277,6 +294,12 @@ private:
     QPointF m_boothGrab;        //!< from the mouse to the booth while dragging
     double m_boothSign;
     QString m_boothLabel;
+
+    // screens of the visuals
+    QPointer<ScreenScene> m_screenScene;
+    QImage m_screenPicture;     //!< reduced to one pixel per cell
+    bool m_screenInteractive;
+    int m_selectedScreen;
 
     // palette
     QColor m_bgTop, m_bgBottom;

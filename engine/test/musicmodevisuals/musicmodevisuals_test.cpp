@@ -25,6 +25,7 @@
 #include "mmstream.h"
 #include "mmvisual.h"
 #include "mmvisualdirector.h"
+#include "mmvisualsafety.h"
 #include "mmzip.h"
 
 #include "musicmodevisuals_test.h"
@@ -426,6 +427,251 @@ void MusicModeVisuals_Test::streamRoundTrip()
     file.close();
     QVERIFY(loaded.load(path, &error) == false);
     QVERIFY(error.contains("back in time"));
+}
+
+/*****************************************************************************
+ * Safety (20)
+ *****************************************************************************/
+
+static LightGrid grid(double level, double area = 1.0, double red = 0.0)
+{
+    LightGrid g;
+    for (int i = 0; i < 576; i++)
+    {
+        const bool lit = i < 576 * area;
+        g.luma << float(lit ? level : 0.0);
+        g.red << float(lit ? red : 0.0);
+    }
+    return g;
+}
+
+/** Fast rises of at least 10 % on a quarter of the picture, counted the way a flash test does. */
+static int countFlashes(const QList<LightGrid> &shown, double frameMs)
+{
+    int flashes = 0, last = -1000;
+    const int window = int(300.0 / frameMs);
+    for (int f = 1; f < shown.size(); f++)
+    {
+        int cells = 0;
+        for (int i = 0; i < shown.at(f).luma.size(); i++)
+        {
+            float low = 1.0f;
+            for (int p = qMax(0, f - window); p < f; p++)
+                low = qMin(low, shown.at(p).luma.at(i));
+            cells += shown.at(f).luma.at(i) - low >= 0.1f ? 1 : 0;
+        }
+        if (cells >= shown.at(f).luma.size() / 4 && f - last > window)
+        {
+            flashes++;
+            last = f;
+        }
+    }
+    return flashes;
+}
+
+void MusicModeVisuals_Test::limiterKeepsTheAverage()
+{
+    VisualLimiter limiter;
+    const VisualSettings settings;
+    double ms = 0.0;
+    LimiterResult r;
+    // a white picture in a calm part
+    for (int i = 0; i < 300; i++, ms += 16.7)
+    {
+        r = limiter.update(grid(1.0), ms, 0.08, 0.12, false, false, settings);
+        QVERIFY(r.apl <= 0.08 + 1e-4);
+    }
+    QVERIFY(r.apl > 0.07);
+    // the limit drops while the picture is bright: at once, not later
+    limiter.reset();
+    for (int i = 0; i < 300; i++, ms += 16.7)
+        r = limiter.update(grid(0.5), ms, 0.5, 0.7, false, false, settings);
+    QVERIFY(r.apl > 0.45);
+    r = limiter.update(grid(0.5), ms + 16.7, 0.03, 0.05, false, false, settings);
+    QVERIFY2(r.apl <= 0.03 + 1e-4, qPrintable(QString::number(r.apl)));
+    // a picture nobody could measure is not shown
+    QCOMPARE(limiter.update(LightGrid(), ms, 0.5, 0.7, false, false, settings).finalGain, 0.0);
+}
+
+void MusicModeVisuals_Test::limiterStopsFlashes_data()
+{
+    QTest::addColumn<double>("area");
+    QTest::addColumn<double>("red");
+    QTest::addColumn<double>("hz");
+    QTest::addColumn<bool>("allowed");      // small areas may sparkle
+    QTest::newRow("whole picture") << 1.0 << 0.0 << 4.0 << false;
+    QTest::newRow("a third, fast") << 0.34 << 0.0 << 10.0 << false;
+    QTest::newRow("single jumps") << 1.0 << 0.0 << 0.4 << false;
+    QTest::newRow("small sparkles") << 0.2 << 0.0 << 8.0 << true;
+    QTest::newRow("red") << 0.5 << 0.4 << 4.0 << false;
+}
+
+void MusicModeVisuals_Test::limiterStopsFlashes()
+{
+    QFETCH(double, area);
+    QFETCH(double, red);
+    QFETCH(double, hz);
+    QFETCH(bool, allowed);
+    const VisualSettings settings;
+    for (double frameMs : { 1000.0 / 60.0, 1000.0 / 144.0 })
+    {
+        VisualLimiter limiter;
+        QList<LightGrid> shown;
+        double most = 0.0, mostRed = 0.0;
+        for (double ms = 0.0; ms < 6000.0; ms += frameMs)
+        {
+            const bool on = std::fmod(ms / 1000.0 * hz, 1.0) < 0.5;
+            const LightGrid g = grid(on ? 0.5 : 0.0, area, on ? red : 0.0);
+            const LimiterResult r = limiter.update(g, ms, 0.6, 0.7, false, false, settings);
+            shown << limiter.shown();
+            most = qMax(most, double(limiter.shown().luma.first()));
+            mostRed = qMax(mostRed, double(limiter.shown().red.first()));
+            QVERIFY(r.blend >= 0.0 && r.blend <= 1.0);
+        }
+        const int flashes = countFlashes(shown, frameMs);
+        if (allowed)
+            QVERIFY(most > 0.49);
+        else
+            QVERIFY2(flashes == 0, qPrintable(QString("%1 flashes").arg(flashes)));
+        QVERIFY(most > 0.05);       // still a picture, not a black hole
+        if (red > 0.0)
+            QVERIFY(mostRed < 0.3);
+    }
+}
+
+void MusicModeVisuals_Test::limiterLetsGrantedHitsThrough()
+{
+    VisualLimiter limiter;
+    const VisualSettings settings;
+    double ms = 0.0;
+    for (int i = 0; i < 60; i++, ms += 16.7)
+        limiter.update(grid(0.0), ms, 0.35, 0.55, false, false, settings);
+    LimiterResult r = limiter.update(grid(0.5), ms, 0.35, 0.55, true, true, settings);
+    QVERIFY2(r.apl > 0.49, qPrintable(QString::number(r.apl)));
+    // dark again, and a second jump without a place in the list
+    for (int i = 0; i < 6; i++)
+        limiter.update(grid(0.0), ms += 16.7, 0.35, 0.55, false, true, settings);
+    r = limiter.update(grid(0.5), ms += 16.7, 0.35, 0.55, false, true, settings);
+    QVERIFY(r.slowed);
+    QVERIFY2(r.apl < 0.11, qPrintable(QString::number(r.apl)));
+}
+
+void MusicModeVisuals_Test::patternsGetWeaker()
+{
+    const VisualSettings s;
+    QVERIFY(guardPattern(PatternInfo(0.2, 1.0, true), s).active() == false);
+    QVERIFY(guardPattern(PatternInfo(0.4, 1.0, false), s).active() == false);
+    // a little too much: less contrast is enough
+    PatternGuard g = guardPattern(PatternInfo(0.4, 1.0, true), s);
+    QVERIFY(g.contrast < 0.7 && g.contrast >= 0.5);
+    QCOMPARE(g.irregular, 0.0);
+    QCOMPARE(g.area, 1.0);
+    // a full screen of moving stripes needs all three
+    g = guardPattern(PatternInfo(1.0, 1.0, true), s);
+    QCOMPARE(g.contrast, 0.5);
+    QCOMPARE(g.irregular, 1.0);
+    QVERIFY(g.area < 1.0);
+    for (double area = 0.0; area <= 1.0; area += 0.05)
+    {
+        for (double contrast = 0.0; contrast <= 1.0; contrast += 0.1)
+        {
+            for (bool moving : { false, true })
+            {
+                g = guardPattern(PatternInfo(area, contrast, moving), s);
+                const double load = area * g.area * contrast * g.contrast * (1.0 - 0.4 * g.irregular);
+                QVERIFY(load <= (moving ? 0.25 : 0.40) + 1e-6);
+            }
+        }
+    }
+}
+
+void MusicModeVisuals_Test::cameraIsComfortable_data()
+{
+    QTest::addColumn<bool>("strict");
+    QTest::newRow("home and event") << true;
+    QTest::newRow("club and stage") << false;
+}
+
+void MusicModeVisuals_Test::cameraIsComfortable()
+{
+    QFETCH(bool, strict);
+    const VisualSettings s;
+    ComfortCamera camera;
+    const double dt = 1.0 / 60.0, beatSec = 60.0 / 128.0, barSec = 4.0 * beatSec;
+    double lastRoll = 0.0, lastSpeed = 0.0, turnSince = 0.0, tiltSince = 0.0, shakeStart = -100.0, longestTurn = 0.0, longestTilt = 0.0;
+    int direction = 0, shakes = 0;
+    bool shaking = false;
+    CameraWish wish;
+    for (int i = 0; i < 60 * 120; i++)
+    {
+        const double t = i * dt;
+        // the worst director: spins, tilts and shakes all the time
+        wish.yawRate = 300.0;
+        wish.roll = 80.0;
+        wish.speed = int(t) % 4 < 2 ? 4.0 : 0.0;
+        wish.shake = 1.0;
+        camera.step(dt, wish, t / beatSec, beatSec, 4, strict, s);
+        QVERIFY(qAbs(camera.yawRate()) <= (strict ? 20.0 : 40.0) + 1e-6);
+        QVERIFY(qAbs(camera.roll() - lastRoll) <= (strict ? 5.0 : 10.0) * dt + 1e-6);
+        QVERIFY(qAbs(camera.roll()) <= 15.0 + 1e-6);
+        QVERIFY(qAbs(camera.shake()) <= (strict ? 0.01 : 0.02) + 1e-9);
+        // a new speed takes a beat, or half of one
+        QVERIFY(qAbs(camera.speed() - lastSpeed) <= 1.6 * 4.0 * dt / (beatSec * (strict ? 1.0 : 0.5)));
+        const int now = camera.yawRate() > 0.5 ? 1 : (camera.yawRate() < -0.5 ? -1 : 0);
+        if (now != direction)
+        {
+            direction = now;
+            turnSince = t;
+        }
+        longestTurn = qMax(longestTurn, direction != 0 ? (t - turnSince) / barSec : 0.0);
+        if (qAbs(camera.roll()) < 0.02)
+            tiltSince = t;
+        longestTilt = qMax(longestTilt, (t - tiltSince) / barSec);
+        const bool shake = camera.shake() != 0.0;
+        if (shake && t - shakeStart > 1.0)
+        {
+            QVERIFY(shakes == 0 || t - shakeStart > 4.0 * barSec - 0.1);
+            shakeStart = t;
+            shakes++;
+        }
+        if (shake)
+            QVERIFY(t - shakeStart <= 0.5 * beatSec + dt);
+        shaking = shaking || shake;
+        lastRoll = camera.roll();
+        lastSpeed = camera.speed();
+    }
+    QVERIFY2(longestTurn <= (strict ? 4.0 : 8.0) + 0.05, qPrintable(QString::number(longestTurn)));
+    QVERIFY(longestTurn > 2.0);
+    QVERIFY2(longestTilt <= 2.1, qPrintable(QString::number(longestTilt)));
+    QVERIFY(shaking && camera.travel() > 10.0);
+}
+
+void MusicModeVisuals_Test::qualitySteps()
+{
+    const VisualSettings s;
+    QualityControl q;
+    double bars = 0.0;
+    auto run = [&](double seconds, double ms, bool phrases = true)
+    {
+        for (int i = 0; i < seconds * 60; i++)
+        {
+            const double before = bars;
+            bars += 1.0 / 60.0 / 1.875;
+            q.update(ms, 16.7, bars, phrases && int(bars / 8) != int(before / 8), s);
+        }
+        return q.level();
+    };
+    QCOMPARE(run(30, 6.0), int(QualityControl::High));
+    // little headroom: wait for the phrase
+    QCOMPARE(run(3, 14.5, false), int(QualityControl::High));
+    QCOMPARE(run(16, 14.5), int(QualityControl::Medium));
+    // pictures would get lost: now
+    q.reset();
+    QCOMPARE(run(1, 20.0, false), int(QualityControl::Low));
+    // up again only after eight good bars, one level at a time
+    QCOMPARE(run(10, 5.0), int(QualityControl::Low));
+    QVERIFY(run(30, 5.0) > int(QualityControl::Low));
+    QCOMPARE(run(60, 5.0), int(QualityControl::High));
 }
 
 /*****************************************************************************

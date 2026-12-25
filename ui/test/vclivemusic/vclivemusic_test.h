@@ -57,6 +57,8 @@ private slots:
     void djBooth();
     void focusAssistant();
     void strobeSegmentsIn3D();
+    void screensFollowTheWidget();
+    void screensIn3D();
     void realProject();
 
 private:

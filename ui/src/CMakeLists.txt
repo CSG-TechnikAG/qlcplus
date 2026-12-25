@@ -150,6 +150,13 @@ add_library(${module_name}
     preview3d/trusspanel.cpp preview3d/trusspanel.h
     preview3d/fixturescene.cpp preview3d/fixturescene.h
     preview3d/fixturepanel.cpp preview3d/fixturepanel.h
+    visuals/screenscene.cpp visuals/screenscene.h
+    visuals/visualstage.cpp visuals/visualstage.h
+    visuals/visualrenderer.cpp visuals/visualrenderer.h
+    visuals/visualwindow.cpp visuals/visualwindow.h
+    visuals/visualthread.cpp visuals/visualthread.h
+    visuals/visualmanager.cpp visuals/visualmanager.h
+    visuals/screenpanel.cpp visuals/screenpanel.h
     speeddial.cpp speeddial.h
     speeddialwidget.cpp speeddialwidget.h
     universeitemwidget.cpp universeitemwidget.h
@@ -212,6 +219,7 @@ target_include_directories(${module_name} PUBLIC
     showmanager
     stagegeometry
     preview3d
+    visuals
     virtualconsole
 )
 

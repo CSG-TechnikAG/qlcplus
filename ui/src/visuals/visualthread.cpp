@@ -1,0 +1,413 @@
+/*
+  Q Light Controller Plus
+  visualthread.cpp
+
+  Licensed under the Apache License, Version 2.0
+*/
+
+#include "visualthread.h"
+
+#include <QCoreApplication>
+#include <QElapsedTimer>
+#include <QHash>
+#include <QMap>
+#include <QOffscreenSurface>
+#include <QOpenGLContext>
+#include <QOpenGLFunctions>
+#include <QSet>
+
+#include <chrono>
+#include <cmath>
+
+#include "preview3d/preview3dopenglrenderer.h"
+#include "visualrenderer.h"
+#include "visualwindow.h"
+
+#if defined(Q_OS_WIN)
+#include <windows.h>
+#endif
+
+using namespace MusicMode;
+
+/** No plan for this long: the show has stopped thinking. */
+static const double kPlanTimeoutMs = 1000.0;
+
+VisualThread::VisualThread(QObject *parent)
+    : QThread(parent)
+    , m_context(NULL)
+    , m_surface(NULL)
+    , m_quit(false)
+    , m_beatMs(-1.0)
+    , m_stallMs(0)
+{
+    qRegisterMetaType<RenderStats>();
+}
+
+VisualThread::~VisualThread()
+{
+    end();
+}
+
+double VisualThread::nowMs()
+{
+    return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+
+bool VisualThread::begin(QString *error)
+{
+    if (isRunning())
+        return true;
+    const QSurfaceFormat format = Preview3DOpenGLRenderer::surfaceFormat();
+    m_context = new QOpenGLContext();
+    m_context->setFormat(format);
+    if (m_context->create() == false)
+    {
+        if (error != NULL)
+            *error = tr("This computer has no OpenGL 3.3");
+        delete m_context;
+        m_context = NULL;
+        return false;
+    }
+    m_surface = new QOffscreenSurface();
+    m_surface->setFormat(m_context->format());
+    m_surface->create();
+    m_context->moveToThread(this);
+    m_quit = false;
+    m_beatMs = -1.0;
+    start(QThread::HighPriority);
+    return true;
+}
+
+bool VisualThread::end()
+{
+    if (isRunning())
+    {
+        m_mutex.lock();
+        m_quit = true;
+        m_wake.wakeAll();
+        m_mutex.unlock();
+        if (wait(3000) == false)
+            return false;       // hangs in the driver: leave it alone, its memory as well
+    }
+    delete m_surface;
+    m_surface = NULL;
+    m_context = NULL;           // deleted by the thread
+    return true;
+}
+
+void VisualThread::post(const VisualPlan &plan, qint64 clockMs)
+{
+    QMutexLocker lock(&m_mutex);
+    if (m_input.plans.size() > 60)
+        m_input.plans.removeFirst();
+    m_input.plans << plan;
+    m_input.offsetMs = double(clockMs) - nowMs();
+    m_input.hasClock = true;
+}
+
+void VisualThread::configure(const RenderConfig &config)
+{
+    QSharedPointer<RenderConfig> copy(new RenderConfig(config));
+    QMutexLocker lock(&m_mutex);
+    m_input.config = copy;
+    m_wake.wakeAll();
+}
+
+double VisualThread::silentMs() const
+{
+    const double last = m_beatMs.load();
+    return last < 0.0 ? -1.0 : nowMs() - last;
+}
+
+void VisualThread::run()
+{
+    QString error = tr("The OpenGL context can not be used");
+    {
+        VisualRenderer renderer;
+        if (m_context->makeCurrent(m_surface) && renderer.initialize(&error))
+        {
+            loop(renderer);
+            if (m_context->makeCurrent(m_surface))
+                renderer.shutdown();
+        }
+        else
+        {
+            emit failed(error);
+        }
+    }
+    m_context->doneCurrent();
+    delete m_context;
+}
+
+/** Wait for the picture change of the display, or do not. Qt only knows one
+ *  setting per window from its creation on; the pace has to move with the windows. */
+static void setSwapInterval(QOpenGLContext *context, int interval)
+{
+#if defined(Q_OS_WIN)
+    typedef int (__stdcall *SwapInterval)(int);
+    static const SwapInterval set = reinterpret_cast<SwapInterval>(context->getProcAddress("wglSwapIntervalEXT"));
+    if (set != NULL)
+        set(interval);
+#else
+    Q_UNUSED(context)
+    Q_UNUSED(interval)
+#endif
+}
+
+/** A normal pause on Windows may take 15 ms, longer than a picture. */
+static void exactWait(double ms)
+{
+    if (ms <= 0.0)
+        return;
+#if defined(Q_OS_WIN)
+    static const HANDLE timer = CreateWaitableTimerExW(NULL, NULL, 0x2 /* CREATE_WAITABLE_TIMER_HIGH_RESOLUTION */,
+                                                       TIMER_ALL_ACCESS);
+    LARGE_INTEGER due;
+    due.QuadPart = -LONGLONG(ms * 10000.0);
+    if (timer != NULL && SetWaitableTimer(timer, &due, 0, NULL, NULL, FALSE))
+    {
+        WaitForSingleObject(timer, DWORD(ms) + 50);
+        return;
+    }
+#endif
+    QThread::usleep(ulong(ms * 1000.0));
+}
+
+void VisualThread::loop(VisualRenderer &renderer)
+{
+    RenderConfig config;
+    QMap<int, VisualStage> stages;          // by latency in ms
+    VisualPlan last;
+    bool hasPlan = false, timedOut = false;
+    double offset = 0.0, planAt = nowMs();
+    QualityControl quality;
+    RenderStats stats;
+    double statsAt = nowMs(), previewAt = -1e9, lastSwap = -1.0;
+    int frames = 0;
+    QHash<VisualWindow *, int> swaps;
+    bool phrase = false;
+    bool freeRunning = false;               // the driver does not wait for the display
+    int early = 0;                          // pictures in a row that came too fast for it
+    double nextAt = 0.0;
+    double phraseBeat = 0.0;
+
+    while (m_quit == false)
+    {
+        // --- what is new ---
+        Input input;
+        m_mutex.lock();
+        std::swap(input, m_input);
+        const bool idle = config.surfaces.isEmpty() && config.preview.isEmpty() && input.config.isNull();
+        if (idle && m_quit == false)
+            m_wake.wait(&m_mutex, 100);
+        m_mutex.unlock();
+
+        if (input.hasClock)
+            offset = input.offsetMs;
+        if (input.config.isNull() == false)
+        {
+            if (input.config->quality != config.quality)
+                quality.reset(input.config->quality);
+            config = *input.config;
+            swaps.clear();
+            freeRunning = false;
+            early = 0;
+            emit configured(config.serial);
+        }
+        const double start = nowMs();
+        for (const VisualPlan &plan : input.plans)
+        {
+            for (VisualStage &stage : stages)
+                stage.take(plan);
+            const double beatsPerPhrase = 8.0 * plan.beatsPerBar;
+            phrase = phrase || std::floor(plan.beat / beatsPerPhrase) != std::floor(phraseBeat / beatsPerPhrase);
+            phraseBeat = plan.beat;
+            last = plan;
+            hasPlan = true;
+            timedOut = false;
+            planAt = start;
+        }
+        if (idle)
+        {
+            m_beatMs = nowMs();
+            continue;
+        }
+        if (hasPlan && start - planAt > kPlanTimeoutMs)
+        {
+            // nobody decides any more: dark first, then the emergency picture
+            const bool dark = timedOut && start - planAt > kPlanTimeoutMs + 500.0;
+            if (timedOut == false || (dark && last.output != OutPunt))
+            {
+                last.output = dark ? OutPunt : OutBlack;
+                last.fadeSec = dark ? 0.5 : 0.4;
+                last.nowMs = qint64(start + offset);
+                last.running = false;
+                last.jumped = false;
+                last.accents.clear();
+                for (VisualStage &stage : stages)
+                    stage.take(last);
+                timedOut = true;
+            }
+        }
+
+        // --- windows ---
+        QList<VisualWindow *> windows;
+        for (const RenderSurface &s : config.surfaces)
+            if (s.window != NULL && s.window->ready() && windows.contains(s.window) == false)
+                windows << s.window;
+        VisualWindow *pace = NULL;
+        for (VisualWindow *w : windows)
+            if (pace == NULL || w->refreshRate() > pace->refreshRate())
+                pace = w;
+        const double refresh = pace != NULL ? pace->refreshRate() : (windows.isEmpty() ? config.previewFps : 60.0);
+        const double budget = 1000.0 / qMax(1.0, refresh);
+
+        const int stall = m_stallMs.exchange(0);
+        if (stall > 0)
+            msleep(ulong(stall));
+
+        // --- pictures: one for all surfaces that look the same ---
+        const double scale = quality.level() == QualityControl::High ? 1.0 : (quality.level() == QualityControl::Medium ? 0.75 : 0.5);
+        QSet<QString> used;
+        QSet<int> latencies;
+        QHash<int, QString> keyOf;
+        m_context->makeCurrent(pace != NULL ? static_cast<QSurface *>(pace) : m_surface);
+        auto draw = [&](double latency, const QSize &size)
+        {
+            const int ms = int(std::lround(latency));
+            latencies << ms;
+            const QString key = QStringLiteral("%1/%2x%3").arg(ms).arg(size.width()).arg(size.height());
+            if (used.contains(key))
+                return key;
+            if (stages.contains(ms) == false)
+            {
+                stages.insert(ms, VisualStage());
+                if (hasPlan)
+                    stages[ms].take(last);
+            }
+            used << key;
+            const QSize pixels = (QSizeF(size) * scale).toSize().expandedTo(QSize(16, 9));
+            const double at = start + offset + budget + latency;
+            const StageFrame frame = stages[ms].frame(at);
+            if (renderer.render(key, pixels, frame, at, config.settings))
+            {
+                const LimiterResult r = renderer.limits(key);
+                stats.apl = r.apl;
+                stats.slowed += r.slowed ? 1 : 0;
+            }
+            return key;
+        };
+        for (int i = 0; i < config.surfaces.size(); i++)
+        {
+            const RenderSurface &s = config.surfaces.at(i);
+            if (windows.contains(s.window) == false)
+                continue;
+            const QSize window = s.window->pixels();
+            keyOf.insert(i, draw(s.latencyMs, QSizeF(window.width() * s.region.width(), window.height() * s.region.height())
+                                 .toSize().expandedTo(QSize(16, 9))));
+        }
+        const bool wantsPreview = config.preview.isEmpty() == false && start - previewAt >= 1000.0 / config.previewFps - 1.0;
+        if (wantsPreview)
+        {
+            previewAt = start;
+            const QString key = keyOf.isEmpty() ? draw(0.0, config.preview) : keyOf.constBegin().value();
+            const QImage image = renderer.grab(key, config.preview);
+            if (image.isNull() == false)
+                emit preview(image);
+        }
+        if (windows.isEmpty() == false || wantsPreview)
+            renderer.keepOnly(used);
+        for (QMap<int, VisualStage>::iterator it = stages.begin(); it != stages.end();)
+            it = latencies.contains(it.key()) || windows.isEmpty() ? std::next(it) : stages.erase(it);
+
+        // --- to the displays: the one that sets the pace comes last ---
+        if (pace != NULL)
+        {
+            windows.removeAll(pace);
+            windows << pace;
+        }
+        double work = nowMs() - start;
+        for (VisualWindow *w : windows)
+        {
+            if (m_context->makeCurrent(w) == false)
+                continue;
+            const double t0 = nowMs();
+            const QSize size = w->pixels();
+            renderer.clearWindow(size);
+            for (int i = 0; i < config.surfaces.size(); i++)
+            {
+                const RenderSurface &s = config.surfaces.at(i);
+                if (s.window != w || keyOf.contains(i) == false)
+                    continue;
+                const QRect area(int(s.region.x() * size.width()), int(s.region.y() * size.height()),
+                                 int(std::lround(s.region.width() * size.width())),
+                                 int(std::lround(s.region.height() * size.height())));
+                renderer.present(keyOf.value(i), size, area, s.corners, s.faces, s.maxOutput);
+            }
+            work += nowMs() - t0;
+            setSwapInterval(m_context, w == pace ? 1 : 0);
+            m_context->swapBuffers(w);
+            // many drivers wait for the display in the next call, not in this one
+            if (w == pace)
+                m_context->functions()->glFinish();
+            swaps[w]++;
+        }
+
+        double done = nowMs();
+        if (windows.isEmpty())
+        {
+            const double rest = budget - (done - start);
+            if (rest > 1.0)
+                msleep(ulong(qMin(rest, 100.0)));
+        }
+        else
+        {
+            // a driver may be told to never wait for the display. One quick
+            // picture proves nothing, it only fills the queue.
+            early = lastSwap >= 0.0 && done - lastSwap < 0.5 * budget ? early + 1 : (freeRunning ? early : 0);
+            if (freeRunning == false && early >= 12)
+            {
+                freeRunning = true;
+                nextAt = done;
+            }
+            if (freeRunning)
+            {
+                nextAt = qMax(nextAt + budget, done - budget);
+                exactWait(nextAt - done);
+                done = nowMs();
+            }
+            if (lastSwap >= 0.0 && done - lastSwap > 1.6 * budget)
+                stats.late++;
+            lastSwap = done;
+            const double bars = last.beat / qMax(1, last.beatsPerBar);
+            quality.update(work, budget, bars, phrase || last.running == false, config.settings);
+            phrase = false;
+        }
+        m_beatMs = nowMs();
+
+        frames++;
+        stats.frameMs += (work - stats.frameMs) * 0.1;
+        if (done - statsAt >= 1000.0)
+        {
+            const double seconds = (done - statsAt) / 1000.0;
+            stats.fps = frames / seconds;
+            stats.target = refresh;
+            stats.quality = quality.level();
+            stats.headroom = quality.headroom();
+            stats.windows = windows.size();
+            stats.windowFps.clear();
+            QList<VisualWindow *> listed;
+            for (const RenderSurface &s : config.surfaces)
+            {
+                if (s.window == NULL || listed.contains(s.window))
+                    continue;
+                listed << s.window;
+                stats.windowFps << swaps.value(s.window) / seconds;
+            }
+            swaps.clear();
+            frames = 0;
+            statsAt = done;
+            emit statsChanged(stats);
+        }
+    }
+}

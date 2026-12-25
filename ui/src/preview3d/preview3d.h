@@ -26,6 +26,7 @@ class Preview3DView;
 class TrussPanel;
 class TrussScene;
 class FixturePanel;
+class ScreenPanel;
 class FixtureScene;
 class QLabel;
 class QToolBar;
@@ -69,6 +70,10 @@ public:
     bool loadXML(QXmlStreamReader &root);
     bool saveXML(QXmlStreamWriter *doc) const;
 
+protected:
+    void showEvent(QShowEvent *event) override;
+    void hideEvent(QHideEvent *event) override;
+
 private slots:
     void slotGeometryChanged();
     void slotFit();
@@ -77,6 +82,7 @@ private slots:
     void slotBeamPreviewToggled(bool on);
     void slotTrussToggled(bool on);
     void slotFixtureToggled(bool on);
+    void slotScreensToggled(bool on);
     void slotBoothMoved(double x, double y);
     void slotTrussSceneChanged();
     void slotFixtureSceneChanged();
@@ -86,6 +92,8 @@ private slots:
 
 private:
     void refresh();
+    /** The pictures for the screens in the view cost time: only while it is visible. */
+    void updateScreenPictures();
     void applyRenderSettings(const Preview3DRenderSettings &settings);
     void rebuildRenderBackend();
     void updateRenderStatus();
@@ -99,6 +107,7 @@ private:
     TrussScene *m_trussScene;
     FixturePanel *m_fixturePanel;
     FixtureScene *m_fixtureScene;
+    ScreenPanel *m_screenPanel;
     QSplitter *m_splitter;
     QLabel *m_infoLabel;
     QLabel *m_renderStatusLabel;
@@ -110,6 +119,7 @@ private:
     QAction *m_trussAction;
     QAction *m_fixtureAction;
     QAction *m_boothAction;
+    QAction *m_screenAction;
     QAction *m_settingsAction;
     QComboBox *m_rendererCombo;
     Preview3DRenderSettings m_renderSettings;

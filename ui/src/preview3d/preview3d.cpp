@@ -35,6 +35,8 @@
 #include "trussscene.h"
 #include "fixturepanel.h"
 #include "fixturescene.h"
+#include "visuals/screenpanel.h"
+#include "visuals/visualmanager.h"
 #include "stagegeometry.h"
 #include "doc.h"
 
@@ -49,10 +51,12 @@ Preview3D::Preview3D(QWidget *parent, Doc *doc)
     , m_trussScene(NULL)
     , m_fixturePanel(NULL)
     , m_fixtureScene(NULL)
+    , m_screenPanel(NULL)
     , m_splitter(NULL)
     , m_infoLabel(NULL)
     , m_renderStatusLabel(NULL)
     , m_toolbar(NULL)
+    , m_screenAction(NULL)
     , m_settingsAction(NULL)
     , m_rendererCombo(NULL)
     , m_renderBackend(NULL)
@@ -126,6 +130,15 @@ Preview3D::Preview3D(QWidget *parent, Doc *doc)
     m_boothAction->setToolTip(tr("Show or hide the DJ booth of the current Live Music preset. Drag it to where it stands today."));
     connect(m_boothAction, &QAction::toggled, this, &Preview3D::refreshBooth);
 
+    if (VisualManager::instance() != NULL)
+    {
+        m_screenAction = m_toolbar->addAction(AppIcons::icon("monitor", 24), tr("Screens"));
+        m_screenAction->setObjectName("preview3dScreenAction");
+        m_screenAction->setCheckable(true);
+        m_screenAction->setToolTip(tr("Set up the screens that show the visuals of the Live Music widget"));
+        connect(m_screenAction, &QAction::toggled, this, &Preview3D::slotScreensToggled);
+    }
+
     m_rendererCombo = new QComboBox(m_toolbar);
     m_rendererCombo->setObjectName("preview3dRendererCombo");
     m_rendererCombo->addItem(tr("Renderer: Auto"), int(Preview3DRenderer::Auto));
@@ -171,6 +184,18 @@ Preview3D::Preview3D(QWidget *parent, Doc *doc)
     m_fixturePanel = new FixturePanel(m_fixtureScene, m_splitter);
     m_fixturePanel->setVisible(false);
     m_splitter->addWidget(m_fixturePanel);
+
+    if (VisualManager *visuals = VisualManager::instance())
+    {
+        m_screenPanel = new ScreenPanel(visuals, m_splitter);
+        m_screenPanel->setVisible(false);
+        m_splitter->addWidget(m_screenPanel);
+        m_view->setScreenScene(visuals->scene());
+        connect(m_screenPanel, &ScreenPanel::selectionChanged, m_view, &Preview3DView::setSelectedScreen);
+        connect(m_view, &Preview3DView::screenSelected, m_screenPanel, &ScreenPanel::setSelectedId);
+        connect(visuals, &VisualManager::previewChanged, m_view, &Preview3DView::setScreenPicture);
+        connect(visuals->scene(), &ScreenScene::changed, this, &Preview3D::updateScreenPictures);
+    }
 
     m_splitter->setStretchFactor(0, 1);
     m_splitter->setStretchFactor(1, 0);
@@ -615,9 +640,11 @@ void Preview3D::slotTrussToggled(bool on)
     if (!on && m_trussPanel != NULL)
         m_trussPanel->setSelectedId(-1);
 
-    // Truss and fixture modes are mutually exclusive.
+    // Truss, fixture and screen modes are mutually exclusive.
     if (on && m_fixtureAction != NULL && m_fixtureAction->isChecked())
         m_fixtureAction->setChecked(false);
+    if (on && m_screenAction != NULL)
+        m_screenAction->setChecked(false);
 }
 
 void Preview3D::slotFixtureToggled(bool on)
@@ -635,6 +662,43 @@ void Preview3D::slotFixtureToggled(bool on)
 
     if (on && m_trussAction != NULL && m_trussAction->isChecked())
         m_trussAction->setChecked(false);
+    if (on && m_screenAction != NULL)
+        m_screenAction->setChecked(false);
+}
+
+void Preview3D::slotScreensToggled(bool on)
+{
+    if (on)
+    {
+        m_trussAction->setChecked(false);
+        m_fixtureAction->setChecked(false);
+    }
+    m_screenPanel->setVisible(on);
+    m_view->setScreenInteractive(on);
+    m_view->setSelectedScreen(on ? m_screenPanel->selectedId() : -1);
+}
+
+void Preview3D::updateScreenPictures()
+{
+    VisualManager *visuals = VisualManager::instance();
+    if (visuals == NULL)
+        return;
+    const bool wanted = isVisible() && visuals->scene()->isEnabled();
+    visuals->setPreviewWanted(this, wanted);
+    if (wanted == false)
+        m_view->setScreenPicture(QImage());
+}
+
+void Preview3D::showEvent(QShowEvent *event)
+{
+    QWidget::showEvent(event);
+    updateScreenPictures();
+}
+
+void Preview3D::hideEvent(QHideEvent *event)
+{
+    QWidget::hideEvent(event);
+    updateScreenPictures();
 }
 
 void Preview3D::refreshBooth()

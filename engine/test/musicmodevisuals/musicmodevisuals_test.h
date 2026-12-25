@@ -38,6 +38,15 @@ private slots:
     void settingsByName();
     void streamRoundTrip();
 
+    void limiterKeepsTheAverage();
+    void limiterStopsFlashes_data();
+    void limiterStopsFlashes();
+    void limiterLetsGrantedHitsThrough();
+    void patternsGetWeaker();
+    void cameraIsComfortable_data();
+    void cameraIsComfortable();
+    void qualitySteps();
+
     void lightsStayTheSame();
     void dropWithAnalysis();
     void dropWithoutAnalysis();

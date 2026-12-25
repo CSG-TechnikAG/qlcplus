@@ -66,6 +66,8 @@
 #include "musicfocusdialog.h"
 #include "preview3d/preview3d.h"
 #include "preview3d/preview3dview.h"
+#include "visuals/visualmanager.h"
+#include "visuals/screenpanel.h"
 #include "mastertimer.h"
 #include "musicdataserver.h"
 #include "mmzip.h"
@@ -2067,6 +2069,143 @@ void VCLiveMusic_Test::strobeSegmentsIn3D()
 }
 
 /** Pictures of a real project: LIVEMUSIC_PROJECT = the .qxw (only read), LIVEMUSIC_PICTURES = folder. */
+/** From the widget to the Visual Director: live switch, blackout, classic engine. */
+void VCLiveMusic_Test::screensFollowTheWidget()
+{
+    addFixture("Par", QLCFixtureDef::ColorChanger, 4);
+    addFixture("Par", QLCFixtureDef::ColorChanger, 4);
+    VisualManager visuals(m_doc);
+    QWidget parent;
+    QScopedPointer<VCLiveMusic> live(new VCLiveMusic(&parent, m_doc));
+    QVERIFY(live->ensureDefaultPreset());
+    live->currentPreset()->m_concept.localAudio = false;
+    live->m_renderTimer->stop();        // the test beats the time itself
+
+    MusicDataServer *hub = MusicDataServer::instance();
+    hub->registry().registerSource("visuals", "Visuals", "player", 200, hub->nowMs());
+    QElapsedTimer song;
+    song.start();
+    auto run = [&](int ms)
+    {
+        QElapsedTimer t;
+        t.start();
+        do
+        {
+            MusicMode::DeckState d;
+            d.deck = 1;
+            d.trackId = "visuals-song";
+            d.playing = d.onAir = d.isMaster = d.gridValid = true;
+            d.positionSec = 60.0 + song.elapsed() / 1000.0;
+            d.bpm = d.originalBpm = 128.0;
+            d.localMs = hub->nowMs();
+            hub->registry().setDeckState("visuals", d, d.localMs);
+            live->slotTick();
+            QTest::qWait(15);
+        } while (t.elapsed() < ms);
+    };
+
+    // nobody asked for screens: the widget has no extra work
+    run(100);
+    QCOMPARE(visuals.plan().serial, 0u);
+
+    visuals.scene()->add(ScreenSurface());
+    QTest::qWait(150);
+    m_doc->setMode(Doc::Operate);
+    live->m_renderTimer->stop();
+    run(200);
+    QCOMPARE(int(visuals.plan().output), int(MusicMode::OutBlack));     // the live switch is off
+    live->setLiveEnabled(true);
+    live->m_renderTimer->stop();
+    run(300);
+    QVERIFY(visuals.plan().serial > 0);
+    QVERIFY(visuals.plan().output == MusicMode::OutShow || visuals.plan().output == MusicMode::OutIdle);
+    QCOMPARE(visuals.plan().palette.id, live->conceptEngine()->plan().palette.id);
+
+    // V19: in the same frame as the lamps
+    live->conceptControl("blackout", true);
+    live->slotTick();
+    QVERIFY(live->conceptEngine()->plan().blackout);
+    QCOMPARE(int(visuals.plan().output), int(MusicMode::OutBlack));
+    QCOMPARE(visuals.plan().fadeSec, 0.0);
+    live->conceptControl("blackout", false);
+    run(100);
+    QVERIFY(visuals.plan().output != MusicMode::OutBlack);
+
+    // V18: live switch off: dark within a second
+    live->setLiveEnabled(false);
+    live->slotTick();
+    QCOMPARE(int(visuals.plan().output), int(MusicMode::OutBlack));
+    QVERIFY(visuals.plan().fadeSec > 0.0 && visuals.plan().fadeSec <= 1.0);
+    live->setLiveEnabled(true);
+    live->m_renderTimer->stop();
+    run(100);
+
+    // the classic engine plans no show: idle card, and the user learns why
+    live->currentPreset()->m_concept.engine = LiveMusicConceptSettings::EngineClassic;
+    live->applyConceptPreset();
+    QTRY_COMPARE_WITH_TIMEOUT(int(visuals.plan().output), int(MusicMode::OutIdle), 1000);
+
+    // the widget is deleted while everything runs
+    live.reset();
+    QTest::qWait(250);
+    QCOMPARE(int(visuals.plan().output), int(MusicMode::OutIdle));
+    hub->registry().removeSource("visuals");
+    m_doc->setMode(Doc::Design);
+}
+
+void VCLiveMusic_Test::screensIn3D()
+{
+    StageGeometry geometry(NULL, m_doc);
+    geometry.setStageSize(4.0, 4.0);
+    VisualManager visuals(m_doc);
+    Preview3D preview(NULL, m_doc);
+    preview.resize(1100, 700);
+    Preview3DView *view = preview.m_view;
+    preview.show();
+    QVERIFY(view->sceneFrame().props.isEmpty());
+
+    preview.m_screenAction->setChecked(true);
+    QVERIFY(preview.m_screenPanel->isVisible());
+    ScreenSurface s;
+    s.pos = QVector3D(2.0f, 1.0f, 1.5f);
+    s.yaw = 180.0;                      // looks to the audience at -y
+    const int id = visuals.scene()->add(s);
+    QCOMPARE(view->sceneFrame().props.size(), 2);       // frame and dark face
+    QCOMPARE(preview.m_screenPanel->selectedId(), id);
+
+    // it shows the running picture, the way the audience sees it
+    QImage picture(320, 180, QImage::Format_RGB32);
+    picture.fill(Qt::blue);
+    for (int y = 0; y < 180; y++)
+        for (int x = 0; x < 160; x++)
+            picture.setPixelColor(x, y, Qt::red);
+    view->setScreenPicture(picture);
+    const QList<Preview3DPropSnapshot> props = view->sceneFrame().props;
+    QCOMPARE(props.size(), 1 + 16 * 9);
+    for (const Preview3DPropSnapshot &p : props.mid(1))
+        QCOMPARE(p.color.red() > p.color.blue(), p.pos.x() < 2.0f);     // seen from -y, left is at small x
+    QVERIFY(view->grab().isNull() == false);
+
+    // drag it
+    view->fitToRoom();
+    view->grab();
+    QPointF from;
+    QVERIFY(view->worldToScreen(s.pos, from));
+    QTest::mousePress(view, Qt::LeftButton, Qt::NoModifier, from.toPoint());
+    QCOMPARE(int(view->m_dragMode), int(Preview3DView::DragScreen));
+    for (int i = 1; i <= 10; i++)
+        QTest::mouseMove(view, from.toPoint() + QPoint(5 * i, 0));
+    QTest::mouseRelease(view, Qt::LeftButton, Qt::NoModifier, from.toPoint() + QPoint(50, 0));
+    const QVector3D now = visuals.scene()->screen(id)->pos;
+    QVERIFY((now - s.pos).length() > 0.2f);
+    QVERIFY(qAbs(now.z() - 1.5f) < 0.001f);     // the height stays
+
+    // one panel at a time
+    preview.m_trussAction->setChecked(true);
+    QVERIFY(preview.m_screenPanel->isVisible() == false);
+    QVERIFY(view->m_screenInteractive == false);
+}
+
 void VCLiveMusic_Test::realProject()
 {
     const QString project = qEnvironmentVariable("LIVEMUSIC_PROJECT"), pictures = qEnvironmentVariable("LIVEMUSIC_PICTURES");
@@ -2076,6 +2215,7 @@ void VCLiveMusic_Test::realProject()
     if (qEnvironmentVariableIsSet("MUSICMODE_FIXTURES"))
         QVERIFY(m_doc->fixtureDefCache()->load(QDir(qEnvironmentVariable("MUSICMODE_FIXTURES"))));
     StageGeometry geometry(NULL, m_doc);
+    VisualManager visuals(m_doc);
     Preview3D preview(NULL, m_doc);
     preview.setAttribute(Qt::WA_DontShowOnScreen);
     preview.resize(1500, 900);
@@ -2176,6 +2316,22 @@ void VCLiveMusic_Test::realProject()
     shoot("dj_moment_back", 3.1416, 0.25, 8.0, QVector3D(2.0f, 1.0f, 1.4f));
     live->grab().save(pictures + "/widget_operate.png");
     live->conceptControl("dj_moment", false);
+    // a screen behind the stage shows the visuals; it has no display, so no window opens
+    ScreenSurface wall;
+    wall.pos = QVector3D(2.0f, 4.2f, 1.9f);
+    wall.yaw = 180.0;
+    wall.width = 4.2;
+    wall.height = 2.36;
+    visuals.scene()->add(wall);
+    visuals.scene()->setEnabled(true);
+    run(73.0, 3.9);
+    shoot("screen_before_drop", 0.0, 0.12, 8.5, QVector3D(2.0f, 1.0f, 1.4f));
+    run(76.9, 0.35);
+    shoot("screen_drop", 0.0, 0.12, 8.5, QVector3D(2.0f, 1.0f, 1.4f));
+    run(82.0, 2.0);
+    shoot("screen_drive", 0.0, 0.12, 8.5, QVector3D(2.0f, 1.0f, 1.4f));
+    qDebug() << visuals.statusText() << visuals.plan().label;
+    visuals.scene()->clear();
     run(220.0, 1.0);
     for (int i = 0; i < 3; i++)
     {

@@ -419,18 +419,24 @@ Preview3DOpenGLRenderer::~Preview3DOpenGLRenderer()
     shutdown();
 }
 
-bool Preview3DOpenGLRenderer::isSupported()
+QSurfaceFormat Preview3DOpenGLRenderer::surfaceFormat()
 {
-#if PREVIEW3D_GL_ENABLED
-    if (QCoreApplication::instance() == NULL)
-        return false;
-
     QSurfaceFormat format;
     format.setRenderableType(QSurfaceFormat::OpenGL);
     format.setVersion(3, 3);
     format.setProfile(QSurfaceFormat::CoreProfile);
     format.setDepthBufferSize(24);
     format.setStencilBufferSize(8);
+    return format;
+}
+
+bool Preview3DOpenGLRenderer::isSupported()
+{
+#if PREVIEW3D_GL_ENABLED
+    if (QCoreApplication::instance() == NULL)
+        return false;
+
+    const QSurfaceFormat format = surfaceFormat();
 
     QOpenGLContext context;
     context.setFormat(format);
@@ -458,12 +464,7 @@ bool Preview3DOpenGLRenderer::initialize(QString *error)
     }
 
 #if PREVIEW3D_GL_ENABLED
-    QSurfaceFormat format;
-    format.setRenderableType(QSurfaceFormat::OpenGL);
-    format.setVersion(3, 3);
-    format.setProfile(QSurfaceFormat::CoreProfile);
-    format.setDepthBufferSize(24);
-    format.setStencilBufferSize(8);
+    const QSurfaceFormat format = surfaceFormat();
 
     m_surface = new QOffscreenSurface();
     m_surface->setFormat(format);
