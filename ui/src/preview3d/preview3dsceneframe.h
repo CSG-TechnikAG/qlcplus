@@ -113,6 +113,54 @@ inline QList<Preview3DPropSnapshot> strobeSegments(const FixtureInstance &fi, co
     return out;
 }
 
+/** The light of one segment of a strobe panel, or of its white bar. */
+struct StrobePanelBeam
+{
+    QVector3D origin;
+    double beamDeg = 22.0;
+    double halfWidth = 0.05;
+    double halfHeight = 0.05;
+    QColor color;
+    int alpha = 0;
+};
+
+/** Narrow beams of the lit segments and the wide one of the white bar, as the
+ *  light solver gives them to VR. Empty for a strobe without segments. */
+inline QList<StrobePanelBeam> strobePanelBeams(const FixtureInstance &fi, const QQuaternion &rot, const QColor &gel)
+{
+    QList<StrobePanelBeam> out;
+    const QList<Preview3DPropSnapshot> segments = strobeSegments(fi, rot);
+    const int cells = fi.ledCols * fi.ledRows;
+    for (int i = 0; i < segments.size(); ++i)
+    {
+        const bool bar = i >= cells;
+        double level = fi.live ? 0.0 : (bar ? 0.0 : 1.0);
+        QColor color = gel;
+        if (fi.live && bar)
+        {
+            level = fi.whiteBarIntensity;
+            color = fi.whiteBarColor;
+        }
+        else if (fi.live && i < fi.liveHeads.size() && i < fi.liveHeadIntensity.size())
+        {
+            level = fi.liveHeadIntensity.at(i);
+            color = fi.liveHeads.at(i);
+        }
+        StrobePanelBeam beam;
+        beam.alpha = qBound(0, int(55.0 * level), 70);
+        if (beam.alpha <= 0)
+            continue;
+        beam.origin = segments.at(i).pos + rot.rotatedVector(QVector3D(0.0, 0.007, 0.0));
+        beam.beamDeg = bar ? qBound(24.0, fi.beamDeg, 90.0)
+                           : qBound(6.0, fi.hasWhiteBar ? qMin(fi.beamDeg, 22.0) : fi.beamDeg, 45.0);
+        beam.halfWidth = segments.at(i).size.x() * 0.5;
+        beam.halfHeight = segments.at(i).size.z() * 0.5;
+        beam.color = color;
+        out << beam;
+    }
+    return out;
+}
+
 struct Preview3DBeamSnapshot
 {
     QVector3D origin;

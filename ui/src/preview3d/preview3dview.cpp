@@ -839,6 +839,13 @@ Preview3DSceneFrame Preview3DView::sceneFrame() const
             }
             case FixtureModel::Strobe:
             {
+                if (fi.ledCols * fi.ledRows > 1)
+                {
+                    for (const StrobePanelBeam &beam : strobePanelBeams(fi, rot, gel))
+                        addRectBeam(beam.origin, rot, beam.beamDeg, beam.halfWidth, beam.halfHeight,
+                                    beam.color, beam.alpha);
+                    break;
+                }
                 const QVector3D origin = fi.pos + rot.rotatedVector(QVector3D(0.0, fi.size.y() * 0.5 + 0.01, 0.0));
                 addRectBeam(origin, rot, qBound(24.0, fi.beamDeg, 90.0),
                             fi.size.x() * 0.42, fi.size.z() * 0.3, gel,
@@ -2564,6 +2571,16 @@ void Preview3DView::rasterFixtures(SoftwareRaster &r) const
             const double sy = fi.size.y();
             const double sz = fi.size.z();
             const QVector3D dir = rot.rotatedVector(QVector3D(0.0, 1.0, 0.0));
+            if (fi.ledCols * fi.ledRows > 1)
+            {
+                for (const StrobePanelBeam &beam : strobePanelBeams(fi, rot, gel))
+                {
+                    const double length = beamLength(beam.origin, dir);
+                    rasterRectBeam(r, beam.origin, rot, beam.halfWidth, beam.halfHeight, length,
+                                   qTan(qDegreesToRadians(beam.beamDeg * 0.5)) * length, beam.color, beam.alpha);
+                }
+                break;
+            }
             const QVector3D origin = fi.pos + rot.rotatedVector(QVector3D(0.0, sy * 0.5 + 0.01, 0.0));
             const double blen = beamLength(origin, dir);
             const double spread = qTan(qDegreesToRadians(qBound(24.0, fi.beamDeg, 90.0) * 0.5)) * blen;

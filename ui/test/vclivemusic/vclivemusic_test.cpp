@@ -2065,6 +2065,12 @@ void VCLiveMusic_Test::strobeSegmentsIn3D()
     QVERIFY(segments.at(12).color.green() > 120 && segments.at(12).color.green() < 220);
     QVERIFY(qAbs(segments.at(12).pos.z() - fi->pos.z()) < 0.001);           // the bar is in between
 
+    // one narrow beam for the lit segment, a wide one for the bar
+    const QList<StrobePanelBeam> beams = strobePanelBeams(*fi, QQuaternion(), Qt::white);
+    QCOMPARE(beams.size(), 2);
+    QCOMPARE(beams.at(0).color, QColor(255, 0, 0));
+    QVERIFY(beams.at(0).beamDeg <= 22.0 && beams.at(1).beamDeg > 45.0);
+
     values[3] = 0;                                                          // dimmer of all segments
     f->setChannelValues(values);
     scene.updateLive();
