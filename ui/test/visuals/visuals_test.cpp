@@ -561,6 +561,34 @@ void Visuals_Test::bigPicturesAreFast()
  * Windows and thread
  *****************************************************************************/
 
+/** The way back to QLC+ when the visuals cover the only display. */
+void Visuals_Test::doubleClickCloses()
+{
+    if (Preview3DOpenGLRenderer::isSupported() == false)
+        QSKIP("OpenGL 3.3 core is not available on this host");
+    if (qEnvironmentVariableIsSet("VISUALS_WINDOWS") == false)
+        QSKIP("set VISUALS_WINDOWS to fill the display for a moment");
+    Doc doc(this);
+    VisualManager manager(&doc);
+    ScreenSurface s;
+    s.display = DisplayIdentity::connected().value(0);
+    manager.scene()->add(s);
+    manager.scene()->setEnabled(true);
+    doc.setMode(Doc::Operate);
+    auto window = []() -> VisualWindow *
+    {
+        for (QWindow *w : QGuiApplication::allWindows())
+            if (qobject_cast<VisualWindow *>(w) != NULL)
+                return qobject_cast<VisualWindow *>(w);
+        return NULL;
+    };
+    QTRY_VERIFY_WITH_TIMEOUT(window() != NULL && window()->ready(), 3000);
+    QTest::mouseDClick(window(), Qt::LeftButton, Qt::NoModifier, QPoint(50, 50));
+    QTRY_VERIFY_WITH_TIMEOUT(window() == NULL, 3000);
+    QCOMPARE(manager.scene()->isEnabled(), false);
+    doc.setMode(Doc::Design);
+}
+
 void Visuals_Test::windowsKeepTheirPace()
 {
     if (Preview3DOpenGLRenderer::isSupported() == false)

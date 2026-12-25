@@ -8,6 +8,7 @@
 #include "visualwindow.h"
 
 #include <QExposeEvent>
+#include <QMouseEvent>
 #include <QPainter>
 #include <QScreen>
 #include <QVariantAnimation>
@@ -61,6 +62,12 @@ void VisualWindow::exposeEvent(QExposeEvent *event)
     m_exposed = isExposed();
 }
 
+void VisualWindow::mouseDoubleClickEvent(QMouseEvent *event)
+{
+    event->accept();
+    emit closeWanted();
+}
+
 void VisualWindow::resizeEvent(QResizeEvent *event)
 {
     Q_UNUSED(event)
@@ -108,6 +115,12 @@ void VisualCover::uncover()
     m_animation->stop();
     m_progress = 0.0;
     hide();
+}
+
+void VisualCover::mouseDoubleClickEvent(QMouseEvent *event)
+{
+    event->accept();
+    emit closeWanted();
 }
 
 void VisualCover::paintEvent(QPaintEvent *event)

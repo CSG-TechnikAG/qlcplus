@@ -189,6 +189,17 @@ QJsonObject VisualManager::stateJson() const
 
 static const int kGuestFadeMs = 600;
 
+void VisualManager::closeOnDoubleClick(QObject *window)
+{
+    // later: the window goes away and must not do so in its own event
+    connect(window, SIGNAL(closeWanted()), this, SLOT(slotCloseVisuals()), Qt::QueuedConnection);
+}
+
+void VisualManager::slotCloseVisuals()
+{
+    control(QStringLiteral("visuals"), false);
+}
+
 int VisualManager::takenState(QScreen *screen) const
 {
     int state = 0;
@@ -264,6 +275,7 @@ void VisualManager::watch()
         if (silent && cover == NULL)
         {
             cover = new VisualCover();
+            closeOnDoubleClick(cover);
             m_covers.insert(it.key(), cover);
         }
         if (silent)
@@ -347,6 +359,7 @@ void VisualManager::arrange()
             continue;
         }
         VisualWindow *window = new VisualWindow(DisplayIdentity::of(screen, int(screens.indexOf(screen))));
+        closeOnDoubleClick(window);
         window->openOn(screen);
         connect(screen, &QScreen::geometryChanged, window, [window](const QRect &geometry) { window->setGeometry(geometry); });
         m_windows.insert(screen, window);

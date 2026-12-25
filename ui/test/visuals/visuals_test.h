@@ -36,6 +36,7 @@ private slots:
     void keystoneAndMask();
     void bigPicturesAreFast();
     void windowsKeepTheirPace();
+    void doubleClickCloses();
     void stalledShowGetsDark();
 
 private:

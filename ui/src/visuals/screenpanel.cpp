@@ -40,7 +40,7 @@ ScreenPanel::ScreenPanel(VisualManager *manager, QWidget *parent)
 
     m_enabled = new QCheckBox(tr("Show the visuals on these screens"), this);
     m_enabled->setObjectName("screensEnabled");
-    m_enabled->setToolTip(tr("In Operate mode every screen opens a window that fills its display"));
+    m_enabled->setToolTip(tr("In Operate mode every screen opens a window that fills its display. A double click on the visuals closes them"));
     layout->addWidget(m_enabled);
     m_status = new QLabel(this);
     m_status->setObjectName("screensStatus");

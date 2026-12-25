@@ -39,7 +39,12 @@ public:
     QSize pixels() const { return QSize(m_width.load(), m_height.load()); }
     double refreshRate() const { return m_refresh.load(); }
 
+signals:
+    /** Double click: the way out when it covers the only display. */
+    void closeWanted();
+
 protected:
+    void mouseDoubleClickEvent(QMouseEvent *event) override;
     void exposeEvent(QExposeEvent *event) override;
     void resizeEvent(QResizeEvent *event) override;
 
@@ -65,7 +70,11 @@ public:
     /** 0 = clear, 1 = black, 2 = the gradient. */
     double progress() const { return m_progress; }
 
+signals:
+    void closeWanted();
+
 protected:
+    void mouseDoubleClickEvent(QMouseEvent *event) override;
     void paintEvent(QPaintEvent *event) override;
 
 private:

@@ -78,6 +78,7 @@ public slots:
 
 private slots:
     void slotSettings();
+    void slotCloseVisuals();
     void slotEngineFrame(const MusicMode::VisualSnapshot &snapshot);
     void slotSceneChanged(bool edited);
     void slotScreenRemoved(QScreen *screen);
@@ -115,6 +116,9 @@ private:
     QList<Guest> m_guests;                  //!< videos that fill a display
     /** 0 = ours, 1 = fading out for a video, 2 = the video has it. */
     int takenState(QScreen *screen) const;
+    /** A double click on the visuals closes them all: otherwise there is no
+     *  way back to QLC+ when they cover the only display. */
+    void closeOnDoubleClick(QObject *window);
     QString m_error;
     mutable int m_supported;                //!< -1 = not tested yet
     QString m_lastStatus;
