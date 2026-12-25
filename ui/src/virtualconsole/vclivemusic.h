@@ -48,6 +48,7 @@ namespace MusicMode
 class MusicModeEngine;
 struct RigFixture;
 struct VisualSnapshot;
+struct VisualSettings;
 }
 
 /** @addtogroup ui_vc_widgets
@@ -137,12 +138,17 @@ public:
     /** A moving head with gobos and a focus channel. */
     static bool canFocusGobos(const MusicMode::RigFixture &rf);
 
-    /** Operator control for the concept engine (blackout, strobe, ...). */
+    /** What the current preset wants from the screens. */
+    MusicMode::VisualSettings visualSettings() const;
+
+    /** Operator control for the concept engine and the screens (blackout, strobe, ...). */
     void conceptControl(const QString &action, const QJsonValue &value);
 
 signals:
     /** After every frame of the lights: what the screens need to know. */
     void engineFrame(const MusicMode::VisualSnapshot &snapshot);
+    /** Another preset, or new settings for the same one. */
+    void visualSettingsChanged();
 
 private:
     void rebuildPresetWidgets();
@@ -237,6 +243,10 @@ private:
     void fitControlBank(bool grow, bool force = false);
     void arrangeControlBank(int columns);
     void updateControlBank();
+    /** Buttons, state and small picture of the screens: only there when the
+     *  workspace has screens. */
+    void buildVisualBar();
+    void updateVisualBar();
 
     static int s_widgetCount;
     static QList<VCLiveMusic *> s_widgets;
@@ -303,6 +313,9 @@ private:
         QLabel *value;
         QToolButton *autoButton;
     };
+    QWidget *m_visualBar;
+    QLabel *m_visualPreview;
+    QLabel *m_visualStatus;
     QWidget *m_controlBank;
     QToolButton *m_allAutoButton;
     int m_controlColumns;

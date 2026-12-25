@@ -14,6 +14,9 @@ than its wording suggests.
 | 2026-12-25 | Limiter (20) | Every picture is measured before it is shown. A jump in brightness of 10 % on a quarter of the picture without a place in the flash list becomes a fade. |
 | 2026-12-25 | Fail-safe (20.5) | No plan for 1 s: dark within 0.4 s, then the emergency picture. No picture for 0.25 s: a cover drawn without the graphics card goes over the display. |
 | 2026-12-25 | Choosing a display (25.4) | A new screen has no display, and the switch for all screens is off: a window never opens on the display of the operator by itself. A display that is gone is never replaced by another one. |
+| 2026-12-25 | Moving heads and projection (6.4, 25.5) | The lights stay as they are: moving heads do not avoid projection screens. |
+| 2026-12-25 | Switches (25.3) | "SCREENS" and the control `visuals` open and close the windows. For a dark screen there is "SCREENS BO" (`screens_blackout`), its windows stay open. The buttons only exist when the workspace has screens. |
+| 2026-12-25 | Text and input controls (25.3) | `show_title`, `lyrics`, `text`, `logo_sting`, `countdown` come with milestone 5, `input_profile` with milestone 6, `fx_amount` and the coupling bias with milestone 4: a control that does nothing would only confuse. |
 
 ## State
 
@@ -21,18 +24,15 @@ than its wording suggests.
 |---|---|
 | 1 Engine groundwork | done |
 | 2 Outputs | done: screens in the 3D preview and in the workspace, windows, render thread, idle card, emergency picture, limiter. While a song plays, every world is still drawn as the same calm dark space. |
-| 3 Widget sync | open. Also open from 25.4: a Video function on the display of a screen (V23) |
+| 3 Widget sync | done: buttons, state and small picture in the widget, pages "Visuals" and "Screens", settings per preset, controls and state in the API, variations with the pattern slider, way for Video functions |
 | 4 to 7 | open |
 
 Pattern guard and camera comfort (`mmvisualsafety`) are finished and tested, but
 nothing uses them before the first worlds of milestone 4.
 
-To be decided: 6.4 and 25.5 want moving heads to keep clear of projection
-screens. That changes the light output as soon as a projection screen exists.
-
 Not tested on real hardware, only one display was there: several displays,
 unplugging one (V21), projectors, LED walls and their real delay, 30 minutes
-without a lost picture (V5, V22).
+without a lost picture (V5, V22), a real video on a display of the visuals (V23).
 
 ## Tests
 

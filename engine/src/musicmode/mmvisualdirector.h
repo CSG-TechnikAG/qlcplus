@@ -33,6 +33,18 @@ public:
     void setSettings(const VisualSettings &settings);
     const VisualSettings &settings() const { return m_settings; }
 
+    /** What the operator does to the screens alone (19.1), through the widget
+     *  or the API. False: not a control of the screens. */
+    bool applyControl(const QString &action, const QJsonValue &value);
+    bool blackout() const { return m_blackout; }
+    bool cameraHold() const { return m_cameraHold; }
+    bool safeMode() const { return m_safeMode || m_settings.safeMode; }
+    bool followsBlackout() const { return m_follow < 0 ? m_settings.followLightBlackout : m_follow > 0; }
+    double master() const { return m_master < 0.0 ? m_settings.master : m_master; }
+    int sceneLock() const { return m_sceneLock; }       //!< SceneFamily, -1 = none
+    /** A new preset takes back what the operator had changed in its settings. */
+    void dropAdjustments();
+
     const VisualPlan &update(const VisualSnapshot &snapshot, FlashLedger &ledger);
     const VisualPlan &plan() const { return m_plan; }
 
@@ -46,6 +58,9 @@ private:
     SceneCard world(const VisualSnapshot &v, int group, int section, const QString &pattern);
     void dress(const VisualSnapshot &v, int look, SceneCard &card) const;
     void updateScene(const VisualSnapshot &v);
+    /** Another variant of the same world every few bars (12.2). */
+    void vary(const VisualSnapshot &v);
+    double variationBars(const VisualSnapshot &v) const;
     void updateNext(const VisualSnapshot &v);
     void updateLight(const VisualSnapshot &v);
     void updateAccents(const VisualSnapshot &v, FlashLedger &ledger);
@@ -74,6 +89,16 @@ private:
     double m_announcedBeat;                 //!< a hit that is already on its way to the screens
     bool m_announcedFlash;                  //!< it has a place in the list of flashes
     double m_lastHitBeat;
+    int m_lastVariationBar;
+    int m_forcedVariations;
+    bool m_newWorld;                        //!< the worlds to choose from have changed
+
+    // operator
+    bool m_blackout, m_cameraHold, m_safeMode;
+    int m_follow;                           //!< -1 = as in the settings
+    double m_master;                        //!< -1 = as in the settings
+    int m_sceneLock;
+
     double m_room;                          //!< light in the room, follows the lamps slowly
 };
 

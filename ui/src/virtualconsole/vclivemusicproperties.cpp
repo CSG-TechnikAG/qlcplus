@@ -42,6 +42,9 @@
 #include "doc.h"
 #include "vclivemusic.h"
 #include "musicmodeengine.h"
+#include "mmvisual.h"
+#include "visuals/screenpanel.h"
+#include "visuals/visualmanager.h"
 #include "musicdataserver.h"
 #include "musicplaylistplayer.h"
 #include "musicplaylistdialog.h"
@@ -599,6 +602,89 @@ void VCLiveMusicProperties::buildInputPage()
     layout->addStretch(1);
 }
 
+/** What a world looks like, in the words of the user. */
+static QString familyText(int family)
+{
+    static const char *texts[MusicMode::SceneFamilyCount] = {
+        QT_TRANSLATE_NOOP("VCLiveMusicProperties", "Dark space"), QT_TRANSLATE_NOOP("VCLiveMusicProperties", "Tunnel"),
+        QT_TRANSLATE_NOOP("VCLiveMusicProperties", "Lines and solids"), QT_TRANSLATE_NOOP("VCLiveMusicProperties", "Grids"),
+        QT_TRANSLATE_NOOP("VCLiveMusicProperties", "Particles"), QT_TRANSLATE_NOOP("VCLiveMusicProperties", "Ink and smoke"),
+        QT_TRANSLATE_NOOP("VCLiveMusicProperties", "Nebula and stars"), QT_TRANSLATE_NOOP("VCLiveMusicProperties", "Kaleidoscope"),
+        QT_TRANSLATE_NOOP("VCLiveMusicProperties", "Fractals"), QT_TRANSLATE_NOOP("VCLiveMusicProperties", "Liquid chrome"),
+        QT_TRANSLATE_NOOP("VCLiveMusicProperties", "Aurora and waves"), QT_TRANSLATE_NOOP("VCLiveMusicProperties", "Glitches"),
+        QT_TRANSLATE_NOOP("VCLiveMusicProperties", "Level bars"), QT_TRANSLATE_NOOP("VCLiveMusicProperties", "Mirror of the lights"),
+        QT_TRANSLATE_NOOP("VCLiveMusicProperties", "Big words") };
+    return QCoreApplication::translate("VCLiveMusicProperties", texts[family]);
+}
+
+void VCLiveMusicProperties::buildVisualsPage()
+{
+    QWidget *page = addPage(tr("Visuals"));
+    QVBoxLayout *layout = static_cast<QVBoxLayout *>(page->layout());
+    m_presetWidgets << page;
+    m_visualsNote = new QLabel(tr("The visuals follow the show of the Music Mode engine. The Classic engine has none."), page);
+    m_visualsNote->setWordWrap(true);
+    layout->addWidget(m_visualsNote);
+
+    m_visualsPage = new QWidget(page);
+    QVBoxLayout *inner = new QVBoxLayout(m_visualsPage);
+    inner->setContentsMargins(0, 0, 0, 0);
+    QGroupBox *worlds = new QGroupBox(tr("Worlds this preset may show"), m_visualsPage);
+    QGridLayout *grid = new QGridLayout(worlds);
+    for (int f = 0; f < MusicMode::SceneFamilyCount; f++)
+    {
+        QCheckBox *check = new QCheckBox(familyText(f), worlds);
+        check->setObjectName("family" + MusicMode::sceneFamilyName(f));
+        grid->addWidget(check, f / 3 + 1, f % 3);
+        m_familyChecks << check;
+    }
+    QLabel *hint = new QLabel(tr("The show picks what suits the song. For now all of them are drawn as the same dark space."), worlds);
+    hint->setWordWrap(true);
+    grid->addWidget(hint, 0, 0, 1, 3);
+    inner->addWidget(worlds);
+
+    QGroupBox *light = new QGroupBox(tr("Brightness and safety"), m_visualsPage);
+    QFormLayout *form = new QFormLayout(light);
+    form->addRow(tr("Brightness"), sliderRow(light, m_visualMasterSlider, m_visualMasterLabel));
+    m_visualMasterSlider->setObjectName("visualMaster");
+    connect(m_visualMasterSlider, &QSlider::valueChanged, this, [this](int v) { m_visualMasterLabel->setText(tr("%1 %").arg(v)); });
+    m_visualSafeCheck = new QCheckBox(tr("Safe screens: no flashes, calm camera, darker"), light);
+    m_visualSafeCheck->setToolTip(tr("Without this, screens only flash together with the lamps, within the same flash limit"));
+    form->addRow(QString(), m_visualSafeCheck);
+    m_visualFollowCheck = new QCheckBox(tr("The BO button darkens the screens as well"), light);
+    form->addRow(QString(), m_visualFollowCheck);
+    inner->addWidget(light);
+
+    QGroupBox *calm = new QGroupBox(tr("When nothing plays"), m_visualsPage);
+    QVBoxLayout *calmLayout = new QVBoxLayout(calm);
+    m_visualStoppedCheck = new QCheckBox(tr("Music stopped: show the calm idle picture instead of black"), calm);
+    m_visualIdleCheck = new QCheckBox(tr("No planned show: show the calm idle picture instead of black"), calm);
+    calmLayout->addWidget(m_visualStoppedCheck);
+    calmLayout->addWidget(m_visualIdleCheck);
+    inner->addWidget(calm);
+    m_visualPreviewCheck = new QCheckBox(tr("Show a small picture of the screens in the widget"), m_visualsPage);
+    m_visualPreviewCheck->setObjectName("visualPreviewCheck");
+    inner->addWidget(m_visualPreviewCheck);
+    layout->addWidget(m_visualsPage);
+    layout->addStretch(1);
+}
+
+void VCLiveMusicProperties::buildScreensPage()
+{
+    VisualManager *visuals = VisualManager::instance();
+    if (visuals == NULL)
+        return;
+    // the panel scrolls by itself
+    QWidget *page = new QWidget(m_tabs);
+    QVBoxLayout *layout = new QVBoxLayout(page);
+    QLabel *hint = new QLabel(tr("The screens belong to the room, not to a preset. Changes here count at once. "
+                                 "In the 3D Preview you can also drag them into place."), page);
+    hint->setWordWrap(true);
+    layout->addWidget(hint);
+    layout->addWidget(new ScreenPanel(visuals, page), 1);
+    m_tabs->addTab(page, tr("Screens"));
+}
+
 void VCLiveMusicProperties::buildUi()
 {
     QVBoxLayout *mainLayout = new QVBoxLayout(this);
@@ -613,6 +699,8 @@ void VCLiveMusicProperties::buildUi()
     buildEffectsPage();
     buildFixturePage();
     buildRoomPage();
+    buildVisualsPage();
+    buildScreensPage();
     buildMusicPage();
     buildInputPage();
     splitter->addWidget(m_tabs);
@@ -1441,6 +1529,15 @@ void VCLiveMusicProperties::loadConcept(const VCLiveMusicPreset *preset)
     m_energyBiasSpin->setValue(cs.energyBias);
     m_varietyCheck->setChecked(cs.variety);
     m_showControlsCheck->setChecked(cs.showControls);
+    for (int f = 0; f < m_familyChecks.size(); f++)
+        m_familyChecks.at(f)->setChecked(cs.visuals.families & MusicMode::sceneBit(f));
+    m_visualMasterSlider->setValue(qRound(100.0 * cs.visuals.master));
+    m_visualMasterLabel->setText(tr("%1 %").arg(m_visualMasterSlider->value()));
+    m_visualSafeCheck->setChecked(cs.visuals.safeMode);
+    m_visualFollowCheck->setChecked(cs.visuals.followBlackout);
+    m_visualStoppedCheck->setChecked(cs.visuals.stoppedCard);
+    m_visualIdleCheck->setChecked(cs.visuals.idleCard);
+    m_visualPreviewCheck->setChecked(cs.visuals.preview);
     m_localAudioCheck->setChecked(cs.localAudio);
     m_atmosphereCheck->setChecked(cs.atmosphere);
     m_fogCheck->setChecked(cs.fogEnabled);
@@ -1468,6 +1565,15 @@ void VCLiveMusicProperties::saveConcept(VCLiveMusicPreset *preset)
     cs.energyBias = m_energyBiasSpin->value();
     cs.variety = m_varietyCheck->isChecked();
     cs.showControls = m_showControlsCheck->isChecked();
+    for (int f = 0; f < m_familyChecks.size(); f++)
+        cs.visuals.families = m_familyChecks.at(f)->isChecked() ? cs.visuals.families | MusicMode::sceneBit(f)
+                                                                : cs.visuals.families & ~MusicMode::sceneBit(f);
+    cs.visuals.master = m_visualMasterSlider->value() / 100.0;
+    cs.visuals.safeMode = m_visualSafeCheck->isChecked();
+    cs.visuals.followBlackout = m_visualFollowCheck->isChecked();
+    cs.visuals.stoppedCard = m_visualStoppedCheck->isChecked();
+    cs.visuals.idleCard = m_visualIdleCheck->isChecked();
+    cs.visuals.preview = m_visualPreviewCheck->isChecked();
     cs.localAudio = m_localAudioCheck->isChecked();
     cs.atmosphere = m_atmosphereCheck->isChecked();
     cs.fogEnabled = m_fogCheck->isChecked();
@@ -1490,6 +1596,8 @@ void VCLiveMusicProperties::slotConceptChanged()
     m_classicBox->setVisible(conceptOn == false);
     m_roomPage->setVisible(conceptOn);
     m_roomNote->setVisible(conceptOn == false);
+    m_visualsPage->setVisible(conceptOn);
+    m_visualsNote->setVisible(conceptOn == false);
     showRow(m_movementCombo, conceptOn == false);
     showRow(m_maxFogSpin, conceptOn == false);
     showRow(m_atmosphereCheck, conceptOn);

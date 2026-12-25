@@ -58,6 +58,9 @@
 #include "stagegeometry/stagegeometry.h"
 #include "doc.h"
 #include "musicmodeengine.h"
+#include "mmvisual.h"
+#include "videoprovider.h"
+#include "video.h"
 #include "preview3d/fixturescene.h"
 #include "musicplaylistplayer.h"
 #include "musicplaylistdialog.h"
@@ -705,6 +708,15 @@ void VCLiveMusic_Test::conceptPresetXml()
     preset.m_concept.riserFlashLimit = false;
     preset.m_concept.roles.insert(5, MusicMode::RoleWarm);
     preset.m_concept.classes.insert(5, MusicMode::ClassTungsten);
+    QByteArray plain;
+    QXmlStreamWriter plainWriter(&plain);
+    QVERIFY(preset.saveXML(&plainWriter));
+    QVERIFY(plain.contains("<Visuals") == false);       // nothing changed, nothing to store
+    preset.m_concept.visuals.master = 0.6;
+    preset.m_concept.visuals.safeMode = true;
+    preset.m_concept.visuals.followBlackout = false;
+    preset.m_concept.visuals.preview = true;
+    preset.m_concept.visuals.families &= ~MusicMode::sceneBit(MusicMode::SceneGlitch);
 
     QByteArray data;
     QXmlStreamWriter writer(&data);
@@ -732,6 +744,8 @@ void VCLiveMusic_Test::conceptPresetXml()
     QCOMPARE(cs.audienceSign, -1.0);
     QCOMPARE(cs.roles.value(5, -99), int(MusicMode::RoleWarm));
     QCOMPARE(cs.classes.value(5, -99), int(MusicMode::ClassTungsten));
+    QVERIFY(cs.visuals == preset.m_concept.visuals);
+    QCOMPARE(cs.visuals.families, 0xffffffffu & ~MusicMode::sceneBit(MusicMode::SceneGlitch));
 
     // the widget follows the preset engine mode
     QWidget parent;
@@ -1368,6 +1382,8 @@ void VCLiveMusic_Test::propertiesLayout()
 {
     for (int i = 0; i < 6; i++)
         addFixture("LED PAR", QLCFixtureDef::ColorChanger, 6);
+    VisualManager visuals(m_doc);
+    visuals.scene()->add(ScreenSurface());
     QWidget parent;
     VCLiveMusic live(&parent, m_doc);
     live.applyCurrentPreset();
@@ -2204,6 +2220,189 @@ void VCLiveMusic_Test::screensIn3D()
     preview.m_trussAction->setChecked(true);
     QVERIFY(preview.m_screenPanel->isVisible() == false);
     QVERIFY(view->m_screenInteractive == false);
+}
+
+/** Buttons and state of the screens in the widget: only there with screens. */
+void VCLiveMusic_Test::visualBar()
+{
+    addFixture("Par", QLCFixtureDef::ColorChanger, 4);
+    VisualManager visuals(m_doc);
+    QWidget parent;
+    parent.resize(700, 700);
+    VCLiveMusic live(&parent, m_doc);
+    live.resize(QSize(400, 200));
+    QVERIFY(live.ensureDefaultPreset());
+    live.m_renderTimer->stop();
+    parent.show();
+    live.show();
+    QToolButton *screens = live.m_operatorButtons.value("visuals"), *dark = live.m_operatorButtons.value("screens_blackout");
+    QVERIFY(live.m_visualBar->isHidden() && screens->isHidden() && dark->isHidden());
+
+    ScreenSurface wall;
+    wall.name = "Wand";
+    const int id = visuals.scene()->add(wall);
+    QVERIFY(live.m_visualBar->isHidden() == false && screens->isHidden() == false && dark->isHidden() == false);
+    QCOMPARE(live.m_visualStatus->toolTip(), QString("Visuals are off"));
+    QVERIFY(live.m_visualPreview->isHidden());
+    QCoreApplication::processEvents();
+    // the new row must not push anything out of the widget
+    QVERIFY2(live.m_presetContainer->geometry().bottom() < live.height(), qPrintable(QString("%1 of %2")
+             .arg(live.m_presetContainer->geometry().bottom()).arg(live.height())));
+
+    live.enableWidgetUI(true);          // the bar works in Operate mode
+    screens->click();
+    QVERIFY(visuals.scene()->isEnabled());
+    dark->click();
+    QVERIFY(visuals.director().blackout());
+    QCOMPARE(live.conceptEngine()->director().blackout(), false);       // the lamps go on
+    // and the other way round: changed elsewhere, shown here
+    visuals.control("screens_blackout", false);
+    visuals.control("visuals", false);
+    QVERIFY(screens->isChecked() == false && dark->isChecked() == false);
+
+    // small picture
+    live.currentPreset()->m_concept.visuals.preview = true;
+    visuals.control("visuals", true);
+    QVERIFY(live.m_visualPreview->isVisible());
+    QCoreApplication::processEvents();
+    if (qEnvironmentVariableIsSet("LIVEMUSIC_PICTURES"))
+        live.grab().save(qEnvironmentVariable("LIVEMUSIC_PICTURES") + "/widget_screens.png");
+    QVERIFY(live.m_presetContainer->geometry().bottom() < live.height());
+
+    // the preset decides about the screens, the next preset decides anew
+    live.currentPreset()->m_concept.visuals.master = 0.5;
+    live.applyConceptPreset();
+    QTest::qWait(150);
+    live.slotTick();                    // nothing plays: it counts from the next frame on
+    QCOMPARE(visuals.director().settings().master, 0.5);
+    visuals.control("visual_master", 0.2);
+    QCOMPARE(visuals.director().master(), 0.2);
+    live.applyConceptPreset();
+    QCOMPARE(visuals.director().master(), 0.5);
+
+    visuals.scene()->remove(id);
+    QVERIFY(live.m_visualBar->isHidden() && screens->isHidden());
+}
+
+void VCLiveMusic_Test::visualPages()
+{
+    addFixture("Par", QLCFixtureDef::ColorChanger, 4);
+    VisualManager visuals(m_doc);
+    QWidget parent;
+    VCLiveMusic live(&parent, m_doc);
+    QVERIFY(live.ensureDefaultPreset());
+    {
+        VCLiveMusicProperties dialog(&live, m_doc);
+        QStringList tabs;
+        for (int i = 0; i < dialog.m_tabs->count(); i++)
+            tabs << dialog.m_tabs->tabText(i);
+        QVERIFY(tabs.contains("Visuals") && tabs.contains("Screens"));
+        for (QCheckBox *c : dialog.m_familyChecks)
+            QVERIFY(c->isChecked());
+        dialog.findChild<QCheckBox *>("familyGLITCH")->setChecked(false);
+        dialog.findChild<QSlider *>("visualMaster")->setValue(70);
+        dialog.m_visualFollowCheck->setChecked(false);
+        dialog.accept();
+    }
+    const LiveMusicVisualSettings &vs = live.currentPreset()->m_concept.visuals;
+    QCOMPARE(vs.master, 0.7);
+    QCOMPARE(vs.followBlackout, false);
+    QCOMPARE(vs.families, 0xffffffffu & ~MusicMode::sceneBit(MusicMode::SceneGlitch));
+    const MusicMode::VisualSettings s = live.visualSettings();
+    QVERIFY((s.families & MusicMode::sceneBit(MusicMode::SceneGlitch)) == 0);
+    QCOMPARE(s.master, 0.7);
+    // opened and closed again: nothing changes
+    const LiveMusicVisualSettings before = vs;
+    {
+        VCLiveMusicProperties dialog(&live, m_doc);
+        dialog.accept();
+    }
+    QVERIFY(live.currentPreset()->m_concept.visuals == before);
+}
+
+void VCLiveMusic_Test::screenControlsInTheApi()
+{
+    addFixture("Par", QLCFixtureDef::ColorChanger, 4);
+    VisualManager visuals(m_doc);
+    ScreenSurface wall;
+    const int id = visuals.scene()->add(wall);
+    QWidget parent;
+    VCLiveMusic live(&parent, m_doc);
+    QVERIFY(live.ensureDefaultPreset());
+    live.m_renderTimer->stop();
+    QTest::qWait(150);
+    MusicDataServer *hub = MusicDataServer::instance();
+    auto send = [&](const QString &action, const QJsonValue &value)
+    {
+        // the way of a WebSocket client
+        hub->registry().ingest(QJsonObject{ { "type", "control" }, { "action", action }, { "value", value } }, "remote", hub->nowMs());
+        live.slotTick();
+        return hub->showState().value("visuals").toObject();
+    };
+    QJsonObject v = send("visuals", true);
+    QCOMPARE(v.value("enabled").toBool(), true);
+    QCOMPARE(v.value("surfaces").toArray().size(), 1);
+    QCOMPARE(v.value("surfaces").toArray().first().toObject().value("issue").toString(), QString("no display chosen"));
+    QCOMPARE(v.value("surfacesOnline").toInt(), 0);
+    QCOMPARE(send("screens_blackout", true).value("screensBlackout").toBool(), true);
+    QCOMPARE(send("follow_light_blackout", false).value("followLightBlackout").toBool(true), false);
+    QCOMPARE(send("scene_lock", "TUNNEL").value("sceneLock").toString(), QString("TUNNEL"));
+    QCOMPARE(send("visual_master", 0.3).value("visualMaster").toDouble(), 0.3);
+    QCOMPARE(send("camera_hold", true).value("cameraHold").toBool(), true);
+    v = send("auto", true);
+    QCOMPARE(v.value("sceneLock").toString(), QString("NONE"));
+    QCOMPARE(v.value("cameraHold").toBool(true), false);
+    v = send("surface", QJsonObject{ { "id", id }, { "enabled", false } });
+    QCOMPARE(v.value("surfaces").toArray().first().toObject().value("enabled").toBool(true), false);
+    QVERIFY(visuals.scene()->screen(id)->enabled == false);
+    send("surface", QJsonObject{ { "id", 99 }, { "enabled", true } });      // no such screen: nothing happens
+    // without screens the state looks like before
+    visuals.scene()->clear();
+    live.slotTick();
+    QVERIFY(hub->showState().contains("visuals") == false);
+    QVERIFY(hub->showState().contains("look"));
+    hub->registry().removeSource("remote");
+}
+
+/** V23: a video that fills a display of ours. */
+void VCLiveMusic_Test::videoTakesTheDisplay()
+{
+    VisualManager visuals(m_doc);
+    ScreenSurface wall;
+    wall.display.index = 0;
+    const int id = visuals.scene()->add(wall);
+    auto issue = [&]() { return visuals.screenIssue(*visuals.scene()->screen(id)); };
+    const QString before = issue();
+    QVERIFY(before.contains("video") == false);
+    QScreen *screen = QGuiApplication::screens().first();
+    {
+        QObject video;
+        visuals.setDisplayTaken(&video, screen, true);
+        QCOMPARE(visuals.takenState(screen), 1);        // time to fade
+        QTRY_COMPARE_WITH_TIMEOUT(visuals.takenState(screen), 2, 1500);
+        if (visuals.isSupported())
+            QVERIFY(issue().contains("video"));
+        visuals.setDisplayTaken(&video, screen, false);
+        QCOMPARE(visuals.takenState(screen), 0);
+        QCOMPARE(issue(), before);
+        visuals.setDisplayTaken(&video, screen, true);
+    }
+    QCOMPARE(visuals.takenState(screen), 0);            // the function was deleted while it played
+
+    // the real function tells about it
+    VideoProvider provider(m_doc, NULL);
+    QSignalSpy taken(&provider, SIGNAL(displayTaken(QObject*,QScreen*,bool)));
+    Video *video = new Video(m_doc);
+    video->setFullscreen(true);
+    m_doc->addFunction(video);
+    if (qEnvironmentVariable("QT_QPA_PLATFORM") != "offscreen")
+        return;                                         // would open a window on the display of the user
+    QMetaObject::invokeMethod(video, "requestPlayback");
+    QCOMPARE(taken.count(), 1);
+    QCOMPARE(taken.first().at(2).toBool(), true);
+    QMetaObject::invokeMethod(video, "requestStop");
+    QVERIFY(taken.count() >= 2);
+    QCOMPARE(taken.last().at(2).toBool(), false);
 }
 
 void VCLiveMusic_Test::realProject()

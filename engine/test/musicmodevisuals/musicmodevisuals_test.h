@@ -55,6 +55,8 @@ private slots:
     void brightnessLimits();
     void settingsWaitForThePhrase();
     void partsKeepTheirWorld();
+    void operatorControls();
+    void variationsFollowTheSlider();
     void sameStreamSamePlan();
     void referenceSongs_data();
     void referenceSongs();

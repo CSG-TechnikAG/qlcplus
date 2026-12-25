@@ -118,8 +118,64 @@ int VisualDirector::worldOfLook(int look)
  *****************************************************************************/
 
 VisualDirector::VisualDirector()
+    : m_blackout(false), m_cameraHold(false), m_safeMode(false), m_follow(-1), m_master(-1.0), m_sceneLock(-1)
 {
     reset();
+}
+
+/** Like the controls of the lights: a bare trigger means "on". */
+static bool switchedOn(const QJsonValue &v)
+{
+    if (v.isBool())
+        return v.toBool();
+    if (v.isDouble())
+        return v.toDouble() != 0.0;
+    if (v.isString())
+        return QStringList{ "true", "on", "1", "yes" }.contains(v.toString().trimmed().toLower());
+    return v.isNull() || v.isUndefined();
+}
+
+bool VisualDirector::applyControl(const QString &name, const QJsonValue &value)
+{
+    const QString action = name.trimmed().toLower();
+    if (action == "screens_blackout")
+        m_blackout = switchedOn(value);
+    else if (action == "follow_light_blackout")
+        m_follow = switchedOn(value) ? 1 : 0;
+    else if (action == "visual_safe_mode")
+        m_safeMode = switchedOn(value);
+    else if (action == "camera_hold")
+        m_cameraHold = switchedOn(value);
+    else if (action == "visual_master")
+        m_master = value.isDouble() ? clamp01(value.toDouble()) : m_master;
+    else if (action == "scene_lock")
+    {
+        const int family = sceneFamilyFromName(value.toString());
+        if (family < 0 && value.toString().isEmpty() == false && value.toString().toUpper() != "NONE")
+            return true;        // a world nobody knows changes nothing
+        m_newWorld = m_newWorld || family != m_sceneLock;
+        m_sceneLock = family;
+    }
+    else if (action == "next_variation")
+        m_forcedVariations++;
+    else if (action == "auto")
+    {
+        if (switchedOn(value))
+        {
+            m_newWorld = m_newWorld || m_sceneLock >= 0;
+            m_sceneLock = -1;
+            m_cameraHold = false;
+        }
+    }
+    else
+        return false;
+    return true;
+}
+
+void VisualDirector::dropAdjustments()
+{
+    m_follow = -1;
+    m_master = -1.0;
 }
 
 void VisualDirector::reset()
@@ -142,6 +198,9 @@ void VisualDirector::reset()
     m_announcedBeat = -1e9;
     m_announcedFlash = false;
     m_lastHitBeat = -1e9;
+    m_lastVariationBar = 0;
+    m_forcedVariations = 0;
+    m_newWorld = false;
     m_room = 0.0;
 }
 
@@ -195,13 +254,13 @@ int VisualDirector::steadyLook(const VisualSnapshot &v)
 /** What the audience surfaces show at all (15, 22, 25.3). */
 int VisualDirector::chooseOutput(const VisualSnapshot &v) const
 {
-    if (v.output == false || v.plan.focusTest.on || v.plan.headTest)
+    if (v.output == false || v.plan.focusTest.on || v.plan.headTest || m_blackout)
         return OutBlack;
     if (v.show == false)
         return m_settings.idleWithoutShow ? OutIdle : OutBlack;
     if (v.plan.houseLights)
         return OutIdle;
-    if (v.plan.blackout && m_settings.followLightBlackout)
+    if (v.plan.blackout && followsBlackout())
         return OutBlack;
     if (v.plan.punt)
         return OutPunt;
@@ -391,6 +450,8 @@ void VisualDirector::dress(const VisualSnapshot &v, int look, SceneCard &c) cons
         beatDepth = 0.25;
         break;
     }
+    if (m_cameraHold || v.freeze)
+        c.camera = CamStatic;
     // calm bands keep a calm camera (9)
     if (p.energyBand == 0)
         c.camera = c.camera == CamStatic ? CamStatic : CamDrift;
@@ -417,7 +478,7 @@ void VisualDirector::updateScene(const VisualSnapshot &v)
     const bool cut = p.jumped;
     if (interrupts(look) == false || m_group < 0)
     {
-        const bool part = group != m_group || s.sectionChanged || cut
+        const bool part = group != m_group || s.sectionChanged || cut || m_newWorld
                 || (ownFamily(look) != ownFamily(m_look) && interrupts(m_look) == false);
         if (part)
         {
@@ -429,7 +490,11 @@ void VisualDirector::updateScene(const VisualSnapshot &v)
                 card.family = own;
                 card.seed = hashMix(m_seed, quint32(1000 + look));
             }
+            if (m_sceneLock >= 0)
+                card.family = m_sceneLock;
             const bool first = m_group < 0;
+            m_newWorld = false;
+            m_lastVariationBar = s.barIndex;
             p.sceneChanged = first || card.sameWorld(before) == false;
             p.scene.family = card.family;
             p.scene.variant = card.variant;
@@ -460,9 +525,51 @@ void VisualDirector::updateScene(const VisualSnapshot &v)
             }
             m_group = group;
         }
+        else
+        {
+            vary(v);
+        }
         m_look = look;
     }
     dress(v, m_look >= 0 ? m_look : look, p.scene);
+}
+
+double VisualDirector::variationBars(const VisualSnapshot &v) const
+{
+    double bars = 16.0;
+    switch (m_group)
+    {
+    case WorldIdle:
+    case WorldBuild: return 0.0;        // a build changes all the time as it is
+    case WorldPeak: bars = v.state.section == SecDrop ? 8.0 : 16.0; break;
+    default: break;
+    }
+    // the slider of the lamps counts for the screens as well
+    bars *= std::pow(2.0, 2.0 * (0.5 - v.controls[CtlPatternVariance]));
+    bars *= blendedGenreProfile(v.genre, v.genreConfidence, v.state.metal).cadence;
+    if (v.plan.escalation >= 2)
+        bars *= 0.7;
+    return qBound(4.0, bars, 64.0);
+}
+
+void VisualDirector::vary(const VisualSnapshot &v)
+{
+    const MusicalState &s = v.state;
+    VisualPlan &p = m_plan;
+    if (s.isDownbeat == false || p.running == false)
+        return;
+    const double bars = variationBars(v);
+    const bool ending = s.planned && s.barsToBoundary >= 0.0 && s.barsToBoundary < 2.0;
+    const bool due = bars > 0.0 && ending == false && s.barIndex - m_lastVariationBar >= int(std::lround(bars));
+    if (due == false && m_forcedVariations == 0)
+        return;
+    m_forcedVariations = qMax(0, m_forcedVariations - 1);
+    m_lastVariationBar = s.barIndex;
+    p.scene.variant = (p.scene.variant + 1) % kVariants;
+    p.scene.seed = hashMix(p.scene.seed, quint32(p.scene.variant + 1));
+    p.sceneChanged = true;
+    p.transition = TransitionMorph;
+    p.transitionBeats = qMax(1, s.beatsPerBar);
 }
 
 /** The world of the next part, so that it is ready in time. */
@@ -479,6 +586,8 @@ void VisualDirector::updateNext(const VisualSnapshot &v)
     p.nextInBeats = s.barsToBoundary * qMax(1, s.beatsPerBar);
     const PatternSpan *span = s.analysis.patternAt(PatOverall, s.positionSec + p.nextInBeats * s.beatSec + 0.1);
     p.next = world(v, group, s.nextSection, span != NULL ? span->id : QString());
+    if (m_sceneLock >= 0)
+        p.next.family = m_sceneLock;
     dress(v, look, p.next);
     p.hasNext = true;
 }
@@ -533,7 +642,7 @@ void VisualDirector::updateLight(const VisualSnapshot &v)
     if (l.djMoment == DjCrown || l.djMoment == DjButton)
         factor *= 0.7;
 
-    p.level = m_settings.master * clamp01(l.grandMaster);
+    p.level = master() * clamp01(l.grandMaster);
     // a breath before the chorus
     if (l.look == LookPreChorus && s.planned && s.beatsToNextHit >= 0.0 && s.beatsToNextHit < 0.5)
         p.level *= 0.7;
@@ -555,7 +664,7 @@ void VisualDirector::updateAccents(const VisualSnapshot &v, FlashLedger &ledger)
     VisualPlan &p = m_plan;
     p.accents.clear();
     const bool visible = v.output && v.show && v.plan.houseLights == false && v.plan.focusTest.on == false
-            && (v.plan.blackout == false || m_settings.followLightBlackout == false);
+            && (v.plan.blackout == false || followsBlackout() == false) && m_blackout == false;
     if (visible == false || p.running == false)
         return;
 
@@ -647,6 +756,11 @@ const VisualPlan &VisualDirector::update(const VisualSnapshot &v, FlashLedger &l
     VisualPlan &p = m_plan;
     if (m_hasPending && (s.playing == false || s.isPhraseStart || v.show == false || m_group < 0))
     {
+        if (m_settings.families != m_pending.families)
+        {
+            m_worlds.clear();
+            m_newWorld = true;
+        }
         m_settings = m_pending;
         m_hasPending = false;
     }
@@ -660,7 +774,7 @@ const VisualPlan &VisualDirector::update(const VisualSnapshot &v, FlashLedger &l
     p.beatsPerBar = qMax(1, s.beatsPerBar);
     p.running = s.playing && v.plan.beatCoupled;
     p.sceneChanged = false;
-    p.safeMode = v.plan.safeMode || m_settings.safeMode;
+    p.safeMode = v.plan.safeMode || safeMode();
 
     const bool newTrack = v.show && s.trackId.isEmpty() == false && s.trackId != m_trackId;
     p.jumped = m_clock.sync(s.beat, s.bpm, p.running, s.trackChanged || newTrack, s.nowMs, m_settings.clockCorrectionMs);
@@ -672,7 +786,7 @@ const VisualPlan &VisualDirector::update(const VisualSnapshot &v, FlashLedger &l
     if (output != m_output)
     {
         const double barSec = p.beatsPerBar * qBound(0.2, s.beatSec, 2.0);
-        const bool atOnce = output == OutBlack && v.output && (v.plan.blackout || v.plan.look == LookPredropSuck
+        const bool atOnce = output == OutBlack && v.output && (m_blackout || v.plan.blackout || v.plan.look == LookPredropSuck
                                                                || v.plan.look == LookCutBlack);
         const bool back = output == OutShow && m_output == OutBlack && isPeakSection(s.section);
         p.fadeSec = atOnce || back || m_output < 0 ? 0.0 : (output == OutBlack ? 0.8 : barSec);

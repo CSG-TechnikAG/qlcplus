@@ -49,7 +49,7 @@ static const char *kSceneFragment = R"(#version 330 core
 in vec2 vUv;
 out vec4 fragColor;
 uniform vec4 uWeights;      // black, idle, show, punt
-uniform float uAspect, uScene, uWall, uHit, uShock, uPulse, uDensity, uTension, uUnder, uWarm, uSeed;
+uniform float uAspect, uScene, uWall, uHit, uShock, uPulse, uDensity, uTension, uUnder, uWarm, uSeed, uSeedBefore, uSeedMix;
 uniform vec3 uP1, uP3, uAcc, uFloor, uMain;
 
 float hash(vec2 p) {
@@ -86,6 +86,18 @@ float dust(vec2 p, float t, float scale, float share) {
     float r = length(f - at);
     return (1.0 - smoothstep(0.0, 0.09, r)) * (0.55 + 0.45 * sin(0.7 * t + 40.0 * h));
 }
+/** The dark space of the running show. */
+vec3 space(vec2 p, float r, float seed, float vignette) {
+    float t = uScene + 0.08 * uWall;    // slows down with the music, but never stands still
+    float v = veil((1.6 + 0.5 * uTension) * p + seed, 0.8 * t);
+    float body = pow(v, mix(4.0, 2.0, uDensity));
+    vec3 c = uFloor * 0.04 + mix(uP1, uMain, smoothstep(0.3, 0.75, v)) * body * (0.35 + 0.9 * uDensity) * vignette;
+    c += uMain * 0.6 * uPulse * body * exp(-5.0 * r * r);
+    float grains = dust(p + seed, 1.5 * t, 13.0, 0.10 + 0.25 * uDensity) + 0.6 * dust(p + seed + 3.0, 2.2 * t, 23.0, 0.08 + 0.2 * uDensity);
+    c += mix(uMain, uAcc, 0.4) * grains * (0.5 + uDensity);
+    // a hit opens the middle and sends a wave out
+    return c + mix(uMain, uAcc, 0.35) * uHit * (0.25 + 1.1 * exp(-3.5 * r * r)) * (0.5 + 0.8 * v);
+}
 void main() {
     vec2 p = vec2((vUv.x - 0.5) * uAspect, vUv.y - 0.5);
     float seed = 19.0 * uSeed;
@@ -98,15 +110,8 @@ void main() {
         idle += uP1 * 0.5 * dust(p, 0.5 * uWall, 14.0, 0.10);
     }
     if (uWeights.z > 0.0) {
-        float t = uScene + 0.08 * uWall;    // slows down with the music, but never stands still
-        float v = veil((1.6 + 0.5 * uTension) * p + seed, 0.8 * t);
-        float body = pow(v, mix(4.0, 2.0, uDensity));
-        show = uFloor * 0.04 + mix(uP1, uMain, smoothstep(0.3, 0.75, v)) * body * (0.35 + 0.9 * uDensity) * vignette;
-        show += uMain * 0.6 * uPulse * body * exp(-5.0 * r * r);
-        float grains = dust(p, 1.5 * t, 13.0, 0.10 + 0.25 * uDensity) + 0.6 * dust(p + 3.0, 2.2 * t, 23.0, 0.08 + 0.2 * uDensity);
-        show += mix(uMain, uAcc, 0.4) * grains * (0.5 + uDensity);
-        // a hit opens the middle and sends a wave out
-        show += mix(uMain, uAcc, 0.35) * uHit * (0.25 + 1.1 * exp(-3.5 * r * r)) * (0.5 + 0.8 * v);
+        show = space(p, r, seed, vignette);
+        if (uSeedMix < 1.0) show = mix(space(p, r, 19.0 * uSeedBefore, vignette), show, uSeedMix);
         if (uShock >= 0.0) {
             float d = (r - 1.2 * uShock) / 0.10;
             show += uAcc * 0.7 * exp(-d * d) * (1.0 - uShock);
@@ -394,6 +399,8 @@ bool VisualRenderer::render(const QString &key, const QSize &size, const StageFr
     m_scene->setUniformValue("uUnder", float(f.underwater));
     m_scene->setUniformValue("uWarm", float(f.warm));
     m_scene->setUniformValue("uSeed", float(f.seed));
+    m_scene->setUniformValue("uSeedBefore", float(f.seedBefore));
+    m_scene->setUniformValue("uSeedMix", float(f.seedMix));
     m_scene->setUniformValue("uP1", f.p1);
     m_scene->setUniformValue("uP3", f.p3);
     m_scene->setUniformValue("uAcc", f.acc);

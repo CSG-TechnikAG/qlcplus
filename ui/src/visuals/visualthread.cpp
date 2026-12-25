@@ -185,6 +185,7 @@ void VisualThread::loop(VisualRenderer &renderer)
     double statsAt = nowMs(), previewAt = -1e9, lastSwap = -1.0;
     int frames = 0;
     QHash<VisualWindow *, int> swaps;
+    QHash<int, double> gains;               // surfaces come and go softly
     bool phrase = false;
     bool freeRunning = false;               // the driver does not wait for the display
     int early = 0;                          // pictures in a row that came too fast for it
@@ -210,6 +211,10 @@ void VisualThread::loop(VisualRenderer &renderer)
                 quality.reset(input.config->quality);
             config = *input.config;
             swaps.clear();
+            QHash<int, double> kept;
+            for (const RenderSurface &s : config.surfaces)
+                kept.insert(s.id, gains.value(s.id, 0.0));
+            gains = kept;
             freeRunning = false;
             early = 0;
             emit configured(config.serial);
@@ -342,7 +347,10 @@ void VisualThread::loop(VisualRenderer &renderer)
                 const QRect area(int(s.region.x() * size.width()), int(s.region.y() * size.height()),
                                  int(std::lround(s.region.width() * size.width())),
                                  int(std::lround(s.region.height() * size.height())));
-                renderer.present(keyOf.value(i), size, area, s.corners, s.faces, s.maxOutput);
+                double &gain = gains[s.id];
+                const double step = budget / 500.0;
+                gain = qBound(0.0, gain + (s.visible ? step : -step), 1.0);
+                renderer.present(keyOf.value(i), size, area, s.corners, s.faces, s.maxOutput * gain);
             }
             work += nowMs() - t0;
             setSwapInterval(m_context, w == pace ? 1 : 0);

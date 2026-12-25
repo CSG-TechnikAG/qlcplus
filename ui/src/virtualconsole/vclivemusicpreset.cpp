@@ -12,6 +12,7 @@
 #include <algorithm>
 
 #include "vclivemusicpreset.h"
+#include "mmvisual.h"
 #include "qlcfixturedef.h"
 #include "qlcfixturemode.h"
 #include "fixture.h"
@@ -351,7 +352,32 @@ bool VCLiveMusicPreset::loadXML(QXmlStreamReader &root)
                 cs.eyeHigh = c.value("EyeHigh").toString().toDouble();
             while (root.readNextStartElement())
             {
-                if (root.name() == KXMLQLCVCLiveMusicConceptRole)
+                if (root.name() == QLatin1String("Visuals"))
+                {
+                    const QXmlStreamAttributes a = root.attributes();
+                    LiveMusicVisualSettings &vs = cs.visuals;
+                    auto on = [&a](const char *name, bool def)
+                    {
+                        return a.hasAttribute(QLatin1String(name)) ? a.value(QLatin1String(name)) == KXMLQLCTrue : def;
+                    };
+                    bool ok = false;
+                    const double master = a.value("Master").toDouble(&ok);
+                    if (ok)
+                        vs.master = qBound(0.0, master, 1.0);
+                    vs.safeMode = on("SafeMode", vs.safeMode);
+                    vs.followBlackout = on("FollowBlackout", vs.followBlackout);
+                    vs.stoppedCard = on("StoppedCard", vs.stoppedCard);
+                    vs.idleCard = on("IdleCard", vs.idleCard);
+                    vs.preview = on("Preview", vs.preview);
+                    // the unwanted ones: worlds of a later version are allowed
+                    for (const QString &name : a.value("Without").toString().split(' ', Qt::SkipEmptyParts))
+                    {
+                        const int family = MusicMode::sceneFamilyFromName(name);
+                        if (family >= 0)
+                            vs.families &= ~MusicMode::sceneBit(family);
+                    }
+                }
+                else if (root.name() == KXMLQLCVCLiveMusicConceptRole)
                 {
                     const QXmlStreamAttributes r = root.attributes();
                     const quint32 id = r.value("Fixture").toString().toUInt();
@@ -508,6 +534,24 @@ bool VCLiveMusicPreset::saveXML(QXmlStreamWriter *doc) const
             doc->writeAttribute("Role", MusicMode::roleName(cs.roles.value(id)));
         if (cs.classes.contains(id))
             doc->writeAttribute("Class", MusicMode::fixtureClassName(cs.classes.value(id)));
+        doc->writeEndElement();
+    }
+    if ((cs.visuals == LiveMusicVisualSettings()) == false)
+    {
+        const LiveMusicVisualSettings &vs = cs.visuals;
+        doc->writeStartElement("Visuals");
+        doc->writeAttribute("Master", QString::number(vs.master, 'f', 2));
+        doc->writeAttribute("SafeMode", vs.safeMode ? KXMLQLCTrue : KXMLQLCFalse);
+        doc->writeAttribute("FollowBlackout", vs.followBlackout ? KXMLQLCTrue : KXMLQLCFalse);
+        doc->writeAttribute("StoppedCard", vs.stoppedCard ? KXMLQLCTrue : KXMLQLCFalse);
+        doc->writeAttribute("IdleCard", vs.idleCard ? KXMLQLCTrue : KXMLQLCFalse);
+        doc->writeAttribute("Preview", vs.preview ? KXMLQLCTrue : KXMLQLCFalse);
+        QStringList without;
+        for (int f = 0; f < MusicMode::SceneFamilyCount; f++)
+            if ((vs.families & MusicMode::sceneBit(f)) == 0)
+                without << MusicMode::sceneFamilyName(f);
+        if (without.isEmpty() == false)
+            doc->writeAttribute("Without", without.join(' '));
         doc->writeEndElement();
     }
     doc->writeEndElement();

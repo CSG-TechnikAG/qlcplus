@@ -41,6 +41,7 @@ public:
 
     ScreenScene *scene() const { return m_scene; }
     const MusicMode::VisualPlan &plan() const { return m_director.plan(); }
+    const MusicMode::VisualDirector &director() const { return m_director; }
     const RenderStats &stats() const { return m_stats; }
 
     /** OpenGL 3.3 is there. Without it there are no visuals; the lights go on. */
@@ -51,6 +52,11 @@ public:
     QString screenIssue(const ScreenSurface &screen) const;
     /** One line for the user. */
     QString statusText() const;
+
+    /** A control from the widget or the Music Data API. False: not one of the screens. */
+    bool control(const QString &action, const QJsonValue &value);
+    /** `visuals` of the show state in the Music Data API. */
+    QJsonObject stateJson() const;
 
     /** Show a number on every display for a few seconds. */
     void identifyDisplays();
@@ -65,7 +71,13 @@ signals:
     void statusChanged();
     void previewChanged(const QImage &image);
 
+public slots:
+    /** \a who (a Video function) fills this display: the visuals fade out there
+     *  and come back when it is done. */
+    void setDisplayTaken(QObject *who, QScreen *screen, bool taken);
+
 private slots:
+    void slotSettings();
     void slotEngineFrame(const MusicMode::VisualSnapshot &snapshot);
     void slotSceneChanged(bool edited);
     void slotScreenRemoved(QScreen *screen);
@@ -99,6 +111,10 @@ private:
     QHash<int, QScreen *> m_screenOf;       //!< id of a surface -> display that feeds it
     QMap<quint32, QList<VisualWindow *> > m_retired;    //!< deleted as soon as the thread has let go
     QList<QObject *> m_previewers;
+    struct Guest { QObject *who; QScreen *screen; qint64 sinceMs; };
+    QList<Guest> m_guests;                  //!< videos that fill a display
+    /** 0 = ours, 1 = fading out for a video, 2 = the video has it. */
+    int takenState(QScreen *screen) const;
     QString m_error;
     mutable int m_supported;                //!< -1 = not tested yet
     QString m_lastStatus;

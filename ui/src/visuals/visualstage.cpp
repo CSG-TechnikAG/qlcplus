@@ -17,7 +17,7 @@ static const int kSlots[5] = { SlotP1, SlotP2, SlotP3, SlotAcc, SlotFloor };
 
 VisualStage::VisualStage()
     : m_hasPlan(false), m_target(OutBlack), m_from{ 1, 0, 0, 0 }, m_now{ 1, 0, 0, 0 }, m_fadeStart(0), m_fadeMs(0)
-    , m_openUntil(-1), m_colourMs(0), m_colourLength(0), m_ms(-1), m_sceneSec(0), m_timeScale(1), m_density(0.2)
+    , m_openUntil(-1), m_seed(0), m_seedBefore(0), m_seedStart(0), m_seedMs(0), m_hasSeed(false), m_colourMs(0), m_colourLength(0), m_ms(-1), m_sceneSec(0), m_timeScale(1), m_density(0.2)
     , m_mainMix(0)
 {
 }
@@ -37,6 +37,18 @@ QVector3D VisualStage::linear(const LightColor &colour)
 static bool sameColour(const LightColor &a, const LightColor &b)
 {
     return qAbs(hueDelta(a.hue, b.hue)) < 0.5 && qAbs(a.sat - b.sat) < 0.01 && a.uv == b.uv && a.cct == b.cct;
+}
+
+void VisualStage::turnInto(quint32 seed, double ms, double lengthMs)
+{
+    if (m_hasSeed && seed == m_seed)
+        return;
+    m_seedBefore = m_hasSeed ? m_seed : seed;
+    m_seed = seed;
+    m_seedStart = ms;
+    // nobody sees a change in the dark
+    m_seedMs = m_now[OutShow] > 0.0 ? lengthMs : 0.0;
+    m_hasSeed = true;
 }
 
 void VisualStage::take(const VisualPlan &plan)
@@ -65,6 +77,9 @@ void VisualStage::take(const VisualPlan &plan)
         m_colourMs = double(plan.nowMs);
         m_colourLength = plan.sceneChanged && plan.transition == TransitionCut ? 1.0 : 60000.0 / qMax(40.0, plan.bpm);
     }
+
+    turnInto(plan.scene.seed, double(plan.nowMs), plan.sceneChanged && plan.transition != TransitionCut
+             ? plan.transitionBeats * 60000.0 / qMax(40.0, plan.bpm) : 0.0);
 
     if (plan.output == OutShow)
         m_openUntil = -1.0;
@@ -103,6 +118,8 @@ StageFrame VisualStage::frame(double ms)
             m_accents.removeAt(i);
             continue;
         }
+        if (a.opens && since < 500.0 && m_plan.hasNext && m_plan.nowMs < a.ms + 100)
+            turnInto(m_plan.next.seed, double(a.ms), 0.0);
         if (a.opens && since < 500.0 && m_target != OutShow && m_openUntil < 0.0 && m_plan.output == OutBlack)
         {
             m_target = OutShow;
@@ -159,7 +176,9 @@ StageFrame VisualStage::frame(double ms)
     f.tension = m_plan.tension;
     f.underwater = m_plan.underwater;
     f.level = m_plan.level;
-    f.seed = hashUnit(m_plan.scene.seed);
+    f.seed = hashUnit(m_seed);
+    f.seedBefore = hashUnit(m_seedBefore);
+    f.seedMix = m_seedMs <= 0.0 ? 1.0 : smooth01((ms - m_seedStart) / m_seedMs);
     f.aplCap = m_plan.aplCap;
     f.aplPeak = m_plan.aplPeak;
     return f;

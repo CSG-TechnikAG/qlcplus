@@ -443,6 +443,7 @@ void App::init()
     this->setStyleSheet(AppUtil::getStyleSheet("MAIN"));
 
     m_videoProvider = new VideoProvider(m_doc, this);
+    connect(m_videoProvider, &VideoProvider::displayTaken, m_visuals, &VisualManager::setDisplayTaken);
 }
 
 void App::setActiveWindow(const QString& name)

@@ -8,6 +8,8 @@
 #include "visualmanager.h"
 
 #include <QGuiApplication>
+#include <QJsonArray>
+#include <QJsonObject>
 #include <QLabel>
 #include <QScreen>
 #include <QTimer>
@@ -96,10 +98,120 @@ void VisualManager::followWidget()
     if (widget == m_widget)
         return;
     if (m_widget != NULL)
-        disconnect(m_widget, &VCLiveMusic::engineFrame, this, &VisualManager::slotEngineFrame);
+        disconnect(m_widget, NULL, this, NULL);
     m_widget = widget;
     if (widget != NULL)
+    {
         connect(widget, &VCLiveMusic::engineFrame, this, &VisualManager::slotEngineFrame);
+        connect(widget, &VCLiveMusic::visualSettingsChanged, this, &VisualManager::slotSettings);
+    }
+    slotSettings();
+}
+
+/** The preset decides; what the operator had set for the old one is over. */
+void VisualManager::slotSettings()
+{
+    const int latency = m_settings.screenLatencyMs;
+    m_settings = m_widget != NULL ? m_widget->visualSettings() : VisualSettings();
+    m_settings.screenLatencyMs = latency;
+    m_director.dropAdjustments();
+    m_director.setSettings(m_settings);
+}
+
+bool VisualManager::control(const QString &name, const QJsonValue &value)
+{
+    const QString action = name.trimmed().toLower();
+    bool known = true;
+    if (action == "visuals")
+    {
+        // the same words as for all other switches
+        const QString text = value.toString().trimmed().toLower();
+        m_scene->setEnabled(value.toBool() || value.toDouble() != 0.0 || value.isNull() || text == "true" || text == "on" || text == "1");
+    }
+    else if (action == "surface")
+    {
+        const QJsonObject o = value.toObject();
+        const ScreenSurface *s = m_scene->screen(o.value("id").toInt(-1));
+        if (s != NULL && s->enabled != o.value("enabled").toBool(true))
+        {
+            ScreenSurface changed = *s;
+            changed.enabled = o.value("enabled").toBool(true);
+            m_scene->replace(changed);
+        }
+    }
+    else
+        known = m_director.applyControl(action, value);
+    if (known)
+        emit statusChanged();
+    return known;
+}
+
+QJsonObject VisualManager::stateJson() const
+{
+    const VisualPlan &p = m_director.plan();
+    QJsonObject o;
+    o.insert("enabled", m_scene->isEnabled());
+    o.insert("supported", isSupported());
+    o.insert("output", visualOutputName(p.output));
+    o.insert("scene", sceneFamilyName(p.scene.family));
+    o.insert("variant", p.scene.variant);
+    o.insert("coupling", couplingModeName(p.coupling));
+    o.insert("camera", cameraModeName(p.scene.camera));
+    o.insert("inputProfile", QStringLiteral("FULL"));
+    o.insert("surfacesOnline", screensOnline());
+    QJsonArray surfaces;
+    for (const ScreenSurface &s : m_scene->screens())
+    {
+        const QString issue = screenIssue(s);
+        surfaces << QJsonObject{ { "id", s.id }, { "name", s.name }, { "type", ScreenSurface::typeId(s.type) },
+                                 { "role", ScreenSurface::roleId(s.role) }, { "enabled", s.enabled },
+                                 { "online", issue.isEmpty() }, { "issue", issue } };
+    }
+    o.insert("surfaces", surfaces);
+    if (m_windows.isEmpty() == false)
+    {
+        static const char *names[] = { "LOW", "MEDIUM", "HIGH" };
+        o.insert("fps", std::round(m_stats.fps * 10.0) / 10.0);
+        o.insert("quality", QLatin1String(names[qBound(0, m_stats.quality, 2)]));
+    }
+    o.insert("screensBlackout", m_director.blackout());
+    o.insert("followLightBlackout", m_director.followsBlackout());
+    o.insert("visualMaster", m_director.master());
+    o.insert("visualSafeMode", m_director.safeMode());
+    o.insert("cameraHold", m_director.cameraHold());
+    o.insert("sceneLock", m_director.sceneLock() < 0 ? QStringLiteral("NONE") : sceneFamilyName(m_director.sceneLock()));
+    return o;
+}
+
+/*****************************************************************************
+ * Videos on our displays (25.4)
+ *****************************************************************************/
+
+static const int kGuestFadeMs = 600;
+
+int VisualManager::takenState(QScreen *screen) const
+{
+    int state = 0;
+    for (const Guest &g : m_guests)
+        if (g.screen == screen)
+            state = qMax(state, MusicDataServer::instance()->nowMs() - g.sinceMs >= kGuestFadeMs ? 2 : 1);
+    return state;
+}
+
+void VisualManager::setDisplayTaken(QObject *who, QScreen *screen, bool taken)
+{
+    const int before = m_guests.size();
+    for (int i = m_guests.size() - 1; i >= 0; i--)
+        if (m_guests.at(i).who == who)
+            m_guests.removeAt(i);
+    if (taken && screen != NULL)
+    {
+        m_guests << Guest{ who, screen, MusicDataServer::instance()->nowMs() };
+        connect(who, &QObject::destroyed, this, [this, who]() { setDisplayTaken(who, NULL, false); });
+        QTimer::singleShot(kGuestFadeMs + 20, this, &VisualManager::arrange);
+    }
+    if (taken || before != m_guests.size())
+        arrange();
 }
 
 void VisualManager::slotEngineFrame(const VisualSnapshot &snapshot)
@@ -210,7 +322,7 @@ void VisualManager::arrange()
             continue;
         m_screenOf.insert(s.id, screens.at(index));
         latency = qMax(latency, s.latencyMs);
-        if (on && needed.contains(screens.at(index)) == false)
+        if (on && takenState(screens.at(index)) < 2 && needed.contains(screens.at(index)) == false)
             needed << screens.at(index);
     }
     const bool preview = m_previewers.isEmpty() == false && m_scene->isEnabled() && m_scene->screens().isEmpty() == false;
@@ -261,6 +373,7 @@ void VisualManager::arrange()
             r.corners = s.isWarped() ? s.corners : QPolygonF();
             r.faces = s.faces;
             r.latencyMs = s.latencyMs;
+            r.visible = takenState(m_screenOf.value(s.id)) == 0;
             r.maxOutput = s.outputLimit(visualVenue(m_venue).maxOutput);
             config.surfaces << r;
         }
@@ -288,7 +401,8 @@ void VisualManager::setPreviewWanted(QObject *who, bool wanted)
 void VisualManager::clearContents()
 {
     m_scene->clear();
-    m_director.reset();
+    m_director = VisualDirector();
+    slotSettings();
 }
 
 /*****************************************************************************
@@ -313,6 +427,8 @@ QString VisualManager::screenIssue(const ScreenSurface &s) const
         return tr("%1 is not connected").arg(s.display.label());
     if (isSupported() == false)
         return tr("no OpenGL 3.3");
+    if (takenState(m_screenOf.value(s.id)) > 0)
+        return tr("a video plays on this display");
     if (m_windows.contains(m_screenOf.value(s.id)) == false)
         return m_scene->isEnabled() ? tr("waits for Operate mode") : tr("visuals are off");
     return QString();
@@ -337,6 +453,15 @@ QString VisualManager::statusText() const
         const char *names[] = { QT_TR_NOOP("low"), QT_TR_NOOP("medium"), QT_TR_NOOP("high") };
         text += tr("  \u00b7  %1 of %2 pictures per second  \u00b7  quality %3").arg(m_stats.fps, 0, 'f', 0)
                 .arg(m_stats.target, 0, 'f', 0).arg(tr(names[qBound(0, m_stats.quality, 2)]));
+    }
+    for (const ScreenSurface &s : m_scene->screens())
+    {
+        // the first screen that needs somebody
+        const QString issue = s.enabled ? screenIssue(s) : QString();
+        if (issue.isEmpty())
+            continue;
+        text += QStringLiteral("  \u00b7  %1: %2").arg(s.name, issue);
+        break;
     }
     if (m_widget != NULL && m_widget->showIssue() == VCLiveMusic::ClassicEngine)
         text += tr("  \u00b7  the preset uses the classic engine: idle card only");

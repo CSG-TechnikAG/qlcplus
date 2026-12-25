@@ -960,14 +960,110 @@ void MusicModeVisuals_Test::partsKeepTheirWorld()
         if (*part == 0 || f.v.plan.look == LookTechnoTunnel || f.v.plan.look == LookStrobeStorm)
             return;
         if (worlds.contains(part))
-            QVERIFY2(worlds.value(part).sameWorld(f.p.scene), part);    // stays for the whole part
-        worlds.insert(part, f.p.scene);
+            QCOMPARE(worlds.value(part).family, f.p.scene.family);      // stays for the whole part
+        else
+            worlds.insert(part, f.p.scene);
     });
     QCOMPARE(worlds.size(), 5);
     QVERIFY(worlds.value("drop1").sameWorld(worlds.value("drop2")));
     QVERIFY(worlds.value("build1").sameWorld(worlds.value("build2")));
     QVERIFY(worlds.value("break").family != worlds.value("drop1").family);
-    QVERIFY(cuts >= 5 && cuts <= 12);
+    QVERIFY2(cuts >= 5 && cuts <= 24, qPrintable(QString::number(cuts)));
+}
+
+/** Controls for the screens alone (19.1). */
+void MusicModeVisuals_Test::operatorControls()
+{
+    MusicModeEngine engine;
+    setupRig(engine);
+    VisualDirector director;
+    int step = 0;
+    bool black = false, locked = false, held = false;
+    const double from = kDrop2 + 4.0;
+    play(m_doc, engine, &director, songStream(madeUpTrack(), songAnalysis(), kBpm, from, from + 24.0), from, true, [&](const Frame &f)
+    {
+        const double t = f.pos - from;
+        auto at = [&](int n, double when, const char *action, const QJsonValue &value)
+        {
+            if (step == n && t > when)
+            {
+                QVERIFY(director.applyControl(action, value));
+                step++;
+            }
+        };
+        // checked before the next change: the picture has had its frame
+        if (step == 1)
+        {
+            QCOMPARE(f.p.output, int(OutBlack));
+            QCOMPARE(f.v.plan.blackout, false);         // the lamps go on
+            black = true;
+        }
+        if (step == 2 && f.v.plan.look != LookCutBlack)
+            QCOMPARE(f.p.output, int(OutShow));
+        if (step == 3 && t > 6.2)
+        {
+            QCOMPARE(f.p.scene.family, int(SceneFractal));
+            if (f.p.hasNext)
+                QCOMPARE(f.p.next.family, int(SceneFractal));
+            locked = true;
+        }
+        if (step == 5)
+            QCOMPARE(f.p.scene.family, int(SceneFractal));      // an unknown world changes nothing
+        if (step == 6 && t > 12.1)
+        {
+            QCOMPARE(f.p.scene.camera, int(CamStatic));
+            held = true;
+        }
+        if (step == 7 && t > 14.2)
+        {
+            QVERIFY(f.p.scene.family != int(SceneFractal));
+            QVERIFY(f.p.scene.camera != int(CamStatic));
+        }
+        if (step == 8)
+            QVERIFY(qAbs(f.p.level - 0.25) < 1e-6);
+        if (step == 9)
+        {
+            QVERIFY(f.p.safeMode && f.v.plan.safeMode == false);
+            QVERIFY(qAbs(f.p.aplPeak - f.p.aplCap) < 1e-9);
+        }
+        at(0, 2.0, "screens_blackout", true);
+        at(1, 4.0, "screens_blackout", false);
+        at(2, 6.0, "scene_lock", "FRACTAL");
+        at(3, 8.0, "next_variation", "big");
+        at(4, 10.0, "scene_lock", "NO_SUCH_WORLD");
+        at(5, 12.0, "camera_hold", true);
+        at(6, 14.0, "auto", true);
+        at(7, 16.0, "visual_master", 0.25);
+        at(8, 18.0, "visual_safe_mode", true);
+    });
+    QCOMPARE(step, 9);
+    QVERIFY(black && locked && held);
+    QVERIFY(director.applyControl("grand_master", 1.0) == false);
+    director.dropAdjustments();
+    QCOMPARE(director.master(), 1.0);
+}
+
+void MusicModeVisuals_Test::variationsFollowTheSlider()
+{
+    int variations[2] = { 0, 0 };
+    for (int wild : { 0, 1 })
+    {
+        m_doc->clearContents();
+        MusicModeEngine engine;
+        setupRig(engine);
+        engine.control("pattern_variance", double(wild));
+        VisualDirector director;
+        play(m_doc, engine, &director, songStream(madeUpTrack(), songAnalysis(), kBpm, kDrop2 + 1.0, kOutro - 1.0), kDrop2 + 1.0, true,
+             [&](const Frame &f)
+        {
+            if (f.p.sceneChanged && f.p.transition == TransitionMorph)
+            {
+                variations[wild]++;
+                QVERIFY(f.v.state.isDownbeat);
+            }
+        });
+    }
+    QVERIFY2(variations[1] >= 3 && variations[1] > variations[0], qPrintable(QString("%1 %2").arg(variations[0]).arg(variations[1])));
 }
 
 /** V17: the same recording gives the same decisions, also after saving it. */

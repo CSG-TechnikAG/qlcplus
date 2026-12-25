@@ -361,10 +361,21 @@ Annotations override analysis (concept Section 18.4). Cue names `DROP`,
 | `genre_override` | genre family or `AUTO` |
 | `venue_profile` | `HOME`, `EVENT`, `CLUB`, `STAGE` |
 | `palette_lock` | palette id or `NONE` |
+| `visuals` | `true` / `false`: open or close the windows on all screens (for a dark screen use `screens_blackout`) |
+| `screens_blackout`, `follow_light_blackout`, `visual_safe_mode`, `camera_hold` | `true` / `false` (latch), screens only |
+| `visual_master` | 0..1: brightness of all screens, until the preset changes |
+| `scene_lock` | `VOID`, `TUNNEL`, `GEOMETRY`, `LATTICE`, `PARTICLES`, `FLUID`, `COSMOS`, `KALEIDO`, `FRACTAL`, `LIQUID`, `ORGANIC`, `GLITCH`, `SPECTRUM`, `RIG_ECHO`, `TYPO_SCENE`, or `NONE` to release |
+| `surface` | `{ "id": 2, "enabled": false }`: switch one screen on or off (ids: `visuals.surfaces` of the show state) |
 
 `speed` always stays in time with the song: below 0.34 half time (a change
 every 2 beats), up to 0.67 normal (every beat), above that double time (every
 half beat).
+
+The screens follow the controls of the lights as well: `blackout` (unless
+`follow_light_blackout` is off), `house_lights`, `hold_look`,
+`movement_freeze`, `safe_mode`, `dj_spot`, `strobe`, `blinder`,
+`grand_master`, `next_variation`, the live sliders and the moments. `auto`
+`true` also releases `scene_lock` and `camera_hold`.
 
 Example: SongRequest sends `moment SPEECH` while an announcement is running.
 
@@ -385,6 +396,26 @@ messages; its decks fade out of the mix.
 | `error` | `{ "id": "<your id, if the message had one>", "error": "<human readable reason, e.g. unknown message type: foo>" }` |
 | `analysis.request` | `{ "trackId": "…", "deck": 1, "wants": ["beatGrid", "phrases", "energy", "events"] }` – sent when a loaded track has no analysis and the source announced `analysis.onDemand` |
 | `show.state` | sent ~5 Hz to clients that subscribed with `{ "type": "subscribe", "events": ["show.state"] }`: `{ "tier": 2, "section": "DROP", "energyBand": 5, "look": "DROP_DRIVE", "palette": { "id": "UV_NIGHT", "colors": ["#3a00ff", …] }, "lightingMaster": 1, "bpm": 126.5, "pattern": "A", "style": "CLUB", "power": 0.82, "controls": { "energy": { "value": 0.8, "auto": 0.8, "max": 1, "manual": false }, … } }` – lets DJ software display what the lights do. Only sent while a Live Music widget runs the Music Mode engine (otherwise `GET /api/music/v1/state` returns an empty `show`) |
+
+`show.state` and `GET /api/music/v1/state` (`show`) carry an optional `visuals`
+object while the workspace has screens and a planned show runs:
+
+```json
+"visuals": {
+  "enabled": true, "supported": true, "output": "SHOW",
+  "scene": "PARTICLES", "variant": 1, "coupling": "COMPLEMENT", "camera": "DOLLY",
+  "inputProfile": "FULL", "surfacesOnline": 1,
+  "surfaces": [ { "id": 1, "name": "LED wall", "type": "LED_WALL", "role": "MAIN",
+                  "enabled": true, "online": true, "issue": "" } ],
+  "fps": 60, "quality": "HIGH",
+  "screensBlackout": false, "followLightBlackout": true, "visualMaster": 1,
+  "visualSafeMode": false, "cameraHold": false, "sceneLock": "NONE"
+}
+```
+
+`output`: `BLACK`, `IDLE`, `SHOW`, `PUNT` (emergency picture). `issue` tells in
+words why a screen is not online. `fps` and `quality` (`LOW`, `MEDIUM`, `HIGH`)
+are only there while windows are open.
 
 ---
 

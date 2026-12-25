@@ -40,6 +40,7 @@ struct RenderSurface
     QList<QPolygonF> faces;
     double latencyMs = 0.0;
     double maxOutput = 1.0;
+    bool visible = true;                    //!< false: fade out, somebody else needs the display
 };
 
 struct RenderConfig

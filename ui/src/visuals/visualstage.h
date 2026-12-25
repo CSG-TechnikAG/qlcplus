@@ -27,7 +27,8 @@ struct StageFrame
     double hit = 0.0;                       //!< 0..1, decays
     double shock = -1.0;                    //!< 0..1: way of the wave of a hit, -1 = none
     double warm = 0.0, density = 0.2, tension = 0.0, underwater = 0.0, level = 1.0;
-    double seed = 0.0;
+    double seed = 0.0, seedBefore = 0.0;    //!< two worlds while one turns into the other
+    double seedMix = 1.0;
     QVector3D p1, p2, p3, acc, floor;
     QVector3D main;                         //!< colour of the main subject now
     double aplCap = 0.03, aplPeak = 0.05;
@@ -58,6 +59,11 @@ private:
     double m_from[4], m_now[4];
     double m_fadeStart, m_fadeMs;
     double m_openUntil;         //!< a planned hit has opened the picture before its plan arrived
+
+    void turnInto(quint32 seed, double ms, double lengthMs);
+    quint32 m_seed, m_seedBefore;
+    double m_seedStart, m_seedMs;
+    bool m_hasSeed;
 
     MusicMode::LightColor m_colours[5], m_colourFrom[5], m_colourTo[5];
     double m_colourMs, m_colourLength;
