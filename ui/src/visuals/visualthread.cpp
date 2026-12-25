@@ -25,6 +25,8 @@
 
 #if defined(Q_OS_WIN)
 #include <windows.h>
+#elif defined(Q_OS_LINUX) && QT_VERSION >= QT_VERSION_CHECK(6, 3, 0)
+#include <QtGui/qopenglcontext_platform.h>
 #endif
 
 using namespace MusicMode;
@@ -100,7 +102,9 @@ bool VisualThread::end()
         m_quit = true;
         m_wake.wakeAll();
         m_mutex.unlock();
-        if (wait(3000) == false)
+        // a software driver may need many seconds for the first shaders. The program must not
+        // end before: it would take the driver away from below the thread
+        if (wait(m_beatMs.load() < 0.0 ? 30000 : 3000) == false)
             return false;       // hangs in the driver: leave it alone, its memory as well
     }
     delete m_surface;
@@ -138,13 +142,13 @@ void VisualThread::run()
     QString error = tr("The OpenGL context can not be used");
     {
         VisualRenderer renderer;
-        if (m_context->makeCurrent(m_surface) && renderer.initialize(&error))
+        if (m_context->makeCurrent(m_surface) && renderer.initialize(&error, &m_quit))
         {
             loop(renderer);
             if (m_context->makeCurrent(m_surface))
                 renderer.shutdown();
         }
-        else
+        else if (m_quit == false)
         {
             emit failed(error);
         }
@@ -162,6 +166,32 @@ static void setSwapInterval(QOpenGLContext *context, int interval)
     static const SwapInterval set = reinterpret_cast<SwapInterval>(context->getProcAddress("wglSwapIntervalEXT"));
     if (set != NULL)
         set(interval);
+#elif defined(Q_OS_LINUX) && QT_VERSION >= QT_VERSION_CHECK(6, 3, 0)
+#if QT_CONFIG(xcb_glx_plugin)
+    if (context->nativeInterface<QNativeInterface::QGLXContext>() != NULL)
+    {
+        typedef void *(*CurrentDisplay)();
+        typedef unsigned long (*CurrentDrawable)();
+        typedef void (*SwapInterval)(void *, unsigned long, int);
+        static const CurrentDisplay display = reinterpret_cast<CurrentDisplay>(context->getProcAddress("glXGetCurrentDisplay"));
+        static const CurrentDrawable drawable = reinterpret_cast<CurrentDrawable>(context->getProcAddress("glXGetCurrentDrawable"));
+        static const SwapInterval set = reinterpret_cast<SwapInterval>(context->getProcAddress("glXSwapIntervalEXT"));
+        if (display != NULL && drawable != NULL && set != NULL && display() != NULL && drawable() != 0)
+            set(display(), drawable(), interval);
+        return;
+    }
+#endif
+#if QT_CONFIG(egl)
+    if (const QNativeInterface::QEGLContext *egl = context->nativeInterface<QNativeInterface::QEGLContext>())
+    {
+        typedef unsigned int (*SwapInterval)(void *, int);
+        static const SwapInterval set = reinterpret_cast<SwapInterval>(context->getProcAddress("eglSwapInterval"));
+        if (set != NULL && egl->display() != NULL)
+            set(egl->display(), interval);
+    }
+#endif
+    Q_UNUSED(context)
+    Q_UNUSED(interval)
 #else
     Q_UNUSED(context)
     Q_UNUSED(interval)

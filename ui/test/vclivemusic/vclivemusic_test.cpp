@@ -1407,8 +1407,9 @@ void VCLiveMusic_Test::propertiesLayout()
             }
         }
         QVERIFY2(clipped.isEmpty(), qPrintable(clipped.join("\n")));
-        // it must fit on a small laptop
-        QVERIFY2(dialog.minimumSizeHint().height() <= 620 && dialog.height() <= 680 && dialog.width() <= 980,
+        // it must fit on a small laptop (the platform "minimal" has no real fonts)
+        if (QGuiApplication::platformName() != QLatin1String("minimal"))
+            QVERIFY2(dialog.minimumSizeHint().height() <= 620 && dialog.height() <= 680 && dialog.width() <= 980,
                  qPrintable(QString("%1x%2, at least %3").arg(dialog.width()).arg(dialog.height())
                             .arg(dialog.minimumSizeHint().height())));
     }
@@ -1877,6 +1878,10 @@ void VCLiveMusic_Test::showListDrag()
 
 void VCLiveMusic_Test::djBooth()
 {
+#if QT_VERSION < QT_VERSION_CHECK(6, 0, 0)
+    if (QGuiApplication::platformName() == QLatin1String("minimal"))
+        QSKIP("the tests of Qt 5 move the real mouse, this platform has none");
+#endif
     StageGeometry geometry(NULL, m_doc);
     geometry.setStageSize(4.0, 4.0);
     Preview3D preview(NULL, m_doc);
@@ -2179,6 +2184,10 @@ void VCLiveMusic_Test::screensFollowTheWidget()
 
 void VCLiveMusic_Test::screensIn3D()
 {
+#if QT_VERSION < QT_VERSION_CHECK(6, 0, 0)
+    if (QGuiApplication::platformName() == QLatin1String("minimal"))
+        QSKIP("the tests of Qt 5 move the real mouse, this platform has none");
+#endif
     StageGeometry geometry(NULL, m_doc);
     geometry.setStageSize(4.0, 4.0);
     VisualManager visuals(m_doc);

@@ -270,7 +270,7 @@ bool validateCborValue(const QCborValue &value, int depth, int &items, QString *
         return value.toString().size() <= 4 * 1024 * 1024
                 ? true : fail(error, QStringLiteral("CBOR string exceeds limit"));
     if (value.isByteArray())
-        return value.toByteArray().size() <= kMaxMessageBytes
+        return qint64(value.toByteArray().size()) <= qint64(kMaxMessageBytes)
                 ? true : fail(error, QStringLiteral("CBOR byte string exceeds limit"));
     if (value.isDouble() && !qIsFinite(value.toDouble()))
         return fail(error, QStringLiteral("CBOR number is not finite"));
@@ -513,7 +513,7 @@ QByteArray encodeVariantMap(const QVariantMap &map)
 
 bool decodeVariantMap(const QByteArray &data, QVariantMap &map, QString *error)
 {
-    if (data.size() > kMaxMessageBytes)
+    if (qint64(data.size()) > qint64(kMaxMessageBytes))
         return fail(error, QStringLiteral("payload exceeds maximum size"));
     return decodeMap(data, map, error);
 }
@@ -522,7 +522,7 @@ bool validateCborPayload(const QByteArray &data, QString *error)
 {
     if (data.isEmpty())
         return fail(error, QStringLiteral("empty CBOR payload"));
-    if (data.size() > kMaxMessageBytes)
+    if (qint64(data.size()) > qint64(kMaxMessageBytes))
         return fail(error, QStringLiteral("CBOR payload exceeds maximum size"));
     QCborParserError parserError{};
     const QCborValue value = QCborValue::fromCbor(data, &parserError);

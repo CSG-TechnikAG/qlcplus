@@ -122,7 +122,7 @@ void TrussScene::placeOnFloor(int id, double floorZ)
         if (t == NULL)
             continue;
         for (const TrussSegment &s : t->segments())
-            minZ = qMin(minZ, qMin(s.a.z(), s.b.z()));
+            minZ = qMin<double>(minZ, qMin(s.a.z(), s.b.z()));
     }
 
     if (minZ > 1e17 || qAbs(minZ - floorZ) < 1e-6)

@@ -13,6 +13,12 @@
 #include "protocol/vrprotocol.h"
 #include "protocol/snapshotcodec.h"
 
+#if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
+static const QDataStream::Version kTestStreamVersion = QDataStream::Qt_6_0;
+#else
+static const QDataStream::Version kTestStreamVersion = QDataStream::Qt_5_15;
+#endif
+
 using namespace preview3d;
 using namespace preview3d::vr;
 
@@ -134,7 +140,7 @@ void Preview3DProtocol_Test::frameRejectsMalformedEnvelopes()
     // Version mismatch
     bad = bytes;
     QDataStream s(&bad, QIODevice::ReadWrite);
-    s.setVersion(QDataStream::Qt_6_0);
+    s.setVersion(kTestStreamVersion);
     s.skipRawData(4);
     s << quint16(99);
     QVERIFY(!decodeFrame(bad, out, &error));
@@ -143,7 +149,7 @@ void Preview3DProtocol_Test::frameRejectsMalformedEnvelopes()
     // Unknown message type
     bad = bytes;
     QDataStream s2(&bad, QIODevice::ReadWrite);
-    s2.setVersion(QDataStream::Qt_6_0);
+    s2.setVersion(kTestStreamVersion);
     s2.skipRawData(6);
     s2 << quint16(65000);
     QVERIFY(!decodeFrame(bad, out, &error));
@@ -152,7 +158,7 @@ void Preview3DProtocol_Test::frameRejectsMalformedEnvelopes()
     // Oversized payload declaration
     bad = bytes;
     QDataStream s3(&bad, QIODevice::ReadWrite);
-    s3.setVersion(QDataStream::Qt_6_0);
+    s3.setVersion(kTestStreamVersion);
     s3.skipRawData(16);
     s3 << quint32(kMaxMessageBytes + 1);
     QVERIFY(!decodeFrame(bad, out, &error));
@@ -227,7 +233,7 @@ void Preview3DProtocol_Test::messagePayloadRoundTrips()
         in.mode = 1;
         in.settings = QVariantMap{{"ambient", 0.35}, {"mode", "Design"}};
         in.cacheDir = "/tmp/cache";
-        in.assetHashes = { "sha256:a", "sha256:b" };
+        in.assetHashes = QStringList{ "sha256:a", "sha256:b" };
         in.animationEpochNs = 123456789;
         in.mainIdentity = "qlcplus-pid-1";
         Welcome out;
@@ -250,14 +256,14 @@ void Preview3DProtocol_Test::messagePayloadRoundTrips()
         in.runtimeName = "WiVRn";
         in.runtimeVersion = "1.2.3";
         in.apiVersion = "1.1.0";
-        in.extensions = { "XR_KHR_vulkan_enable2", "XR_EXT_local_floor" };
+        in.extensions = QStringList{ "XR_KHR_vulkan_enable2", "XR_EXT_local_floor" };
         in.passthroughAlphaBlend = true;
         in.passthroughFbLayer = false;
         in.passthroughReason = "blendMode";
         in.tier = "RT-HW";
         in.gpu = "RTX 4090";
         in.hostPid = 1234;
-        in.warnings = { "floor fallback" };
+        in.warnings = QStringList{ "floor fallback" };
         Hello out;
         QVERIFY2(decodeHello(encodeHello(in), out, &error), qPrintable(error));
         QCOMPARE(out.token, in.token);
@@ -276,8 +282,8 @@ void Preview3DProtocol_Test::messagePayloadRoundTrips()
         in.frameMs = 11.2;
         in.gpuMs = 5.4;
         in.tracking = "valid";
-        in.warnings = { "controller lost" };
-        in.errors = { };
+        in.warnings = QStringList{ "controller lost" };
+        in.errors = QStringList{};
         StateMessage out;
         QVERIFY2(decodeState(encodeState(in), out, &error), qPrintable(error));
         QCOMPARE(out.state, in.state);
@@ -534,7 +540,10 @@ void Preview3DProtocol_Test::decoderFuzzMutations()
         switch (i % 4)
         {
         case 0:
-            mutant[rng.bounded(mutant.size())] ^= char(1 << rng.bounded(8));
+            {
+                const int at = rng.bounded(int(mutant.size()));
+                mutant[at] = char(mutant.at(at) ^ char(1 << rng.bounded(8)));
+            }
             break;
         case 1:
             mutant.truncate(rng.bounded(mutant.size()));

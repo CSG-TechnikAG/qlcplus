@@ -444,7 +444,7 @@ QVector3D Preview3DView::toCamera(const QVector3D &world) const
 QPointF Preview3DView::projectCamera(const QVector3D &cam) const
 {
     const double f = (height() * 0.5) / qTan(m_fovY * 0.5);
-    const double z = qMax(cam.z(), 1e-6);
+    const double z = qMax<double>(cam.z(), 1e-6);
     return QPointF(width() * 0.5 + cam.x() * f / z,
                    height() * 0.5 - cam.y() * f / z);
 }
@@ -736,7 +736,7 @@ Preview3DSceneFrame Preview3DView::sceneFrame() const
             case FixtureModel::Lamp:
             {
                 const double radius = qMax(0.05, 0.5 * qMax(fi.size.x(), fi.size.z()));
-                const double len = qMax(fi.size.y(), radius * 1.3);
+                const double len = qMax<double>(fi.size.y(), radius * 1.3);
                 const QVector3D front = fi.pos + rot.rotatedVector(QVector3D(0.0, len * 0.5 + 0.022, 0.0));
                 addFixtureBeam(front, rot, fi.beamDeg, gel, alpha);
                 break;
@@ -745,7 +745,7 @@ Preview3DSceneFrame Preview3DView::sceneFrame() const
             {
                 const double sx = fi.size.x();
                 const double sz = fi.size.z();
-                const double len = qMax(fi.size.y(), sz);
+                const double len = qMax<double>(fi.size.y(), sz);
                 const int cols = qMax(1, fi.ledCols);
                 const int rows = qMax(1, fi.ledRows);
                 const double dx = sx / cols;
@@ -892,7 +892,7 @@ Preview3DSceneFrame Preview3DView::sceneFrame() const
             default:
             {
                 const double radius = qMax(0.05, 0.5 * qMax(fi.size.x(), fi.size.z()));
-                const double len = qMax(fi.size.y(), radius * 1.1);
+                const double len = qMax<double>(fi.size.y(), radius * 1.1);
                 const QVector3D front = fi.pos + rot.rotatedVector(QVector3D(0.0, len * 0.5 + 0.02, 0.0));
                 addFixtureBeam(front, rot, fi.beamDeg, gel, alpha);
                 break;
@@ -2093,7 +2093,7 @@ void Preview3DView::rasterFixtures(SoftwareRaster &r) const
         case FixtureModel::Lamp:
         {
             const double radius = qMax(0.05, 0.5 * qMax(fi.size.x(), fi.size.z()));
-            const double len = qMax(fi.size.y(), radius * 1.3);
+            const double len = qMax<double>(fi.size.y(), radius * 1.3);
 
             // Yoke: base plate + two side arms.
             rasterBox(r, fi.pos + rot.rotatedVector(QVector3D(0.0, -len * 0.1, -(radius + 0.022))),
@@ -2361,7 +2361,7 @@ void Preview3DView::rasterFixtures(SoftwareRaster &r) const
         default: // Par
         {
             const double radius = qMax(0.05, 0.5 * qMax(fi.size.x(), fi.size.z()));
-            const double len = qMax(fi.size.y(), radius * 1.1);
+            const double len = qMax<double>(fi.size.y(), radius * 1.1);
 
             // Yoke: base plate + two side arms (drawn before the can).
             rasterBox(r, fi.pos + rot.rotatedVector(QVector3D(0.0, -len * 0.12, -(radius + 0.022))),
@@ -2445,7 +2445,7 @@ void Preview3DView::rasterFixtures(SoftwareRaster &r) const
         case FixtureModel::Lamp:
         {
             const double radius = qMax(0.05, 0.5 * qMax(fi.size.x(), fi.size.z()));
-            const double len = qMax(fi.size.y(), radius * 1.3);
+            const double len = qMax<double>(fi.size.y(), radius * 1.3);
             const QVector3D front = fi.pos + rot.rotatedVector(QVector3D(0.0, len * 0.5 + 0.022, 0.0));
             fixtureBeam(front, rot, fi.beamDeg, gel,
                         qBound(0, int(80.0 * inten), 90));
@@ -2455,7 +2455,7 @@ void Preview3DView::rasterFixtures(SoftwareRaster &r) const
         {
             const double sx = fi.size.x();
             const double sz = fi.size.z();
-            const double len = qMax(fi.size.y(), sz);
+            const double len = qMax<double>(fi.size.y(), sz);
             const int cols = qMax(1, fi.ledCols);
             const int rows = qMax(1, fi.ledRows);
             const double dx = sx / cols;
@@ -2632,7 +2632,7 @@ void Preview3DView::rasterFixtures(SoftwareRaster &r) const
         default: // Par
         {
             const double radius = qMax(0.05, 0.5 * qMax(fi.size.x(), fi.size.z()));
-            const double len = qMax(fi.size.y(), radius * 1.1);
+            const double len = qMax<double>(fi.size.y(), radius * 1.1);
             const QVector3D front = fi.pos + rot.rotatedVector(QVector3D(0.0, len * 0.5 + 0.02, 0.0));
             fixtureBeam(front, rot, fi.beamDeg, gel,
                         qBound(0, int(80.0 * inten), 90));

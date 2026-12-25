@@ -224,7 +224,7 @@ bool ScreenSurface::saveXML(QXmlStreamWriter *doc) const
     doc->writeAttribute("Manufacturer", display.manufacturer);
     doc->writeAttribute("Model", display.model);
     doc->writeAttribute("Serial", display.serial);
-    doc->writeAttribute("Region", polygonText(QPolygonF({ region.topLeft(), region.bottomRight() })));
+    doc->writeAttribute("Region", polygonText(QPolygonF(QVector<QPointF>{ region.topLeft(), region.bottomRight() })));
     if (isWarped())
         doc->writeAttribute("Corners", polygonText(corners));
     doc->writeEndElement();

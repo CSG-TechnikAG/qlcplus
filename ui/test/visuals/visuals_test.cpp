@@ -19,12 +19,14 @@
 #include <QLineEdit>
 #include <QComboBox>
 #include <QPainter>
+#include <QScreen>
 #include <QSettings>
 #include <QTemporaryDir>
 #include <QPushButton>
 #include <QSlider>
 #include <QTabWidget>
 #include <QToolButton>
+#include <QTransform>
 #include <QSignalSpy>
 #include <QXmlStreamReader>
 #include <QXmlStreamWriter>
@@ -368,7 +370,7 @@ void Visuals_Test::wheelChoosesNothing()
         for (int delta : { -120, 120, -120 })
         {
             const QPointF middle = w->rect().center();
-            QWheelEvent wheel(middle, w->mapToGlobal(middle), QPoint(), QPoint(0, delta), Qt::NoButton, Qt::NoModifier, Qt::NoScrollPhase, false);
+            QWheelEvent wheel(middle, w->mapToGlobal(middle.toPoint()), QPoint(), QPoint(0, delta), Qt::NoButton, Qt::NoModifier, Qt::NoScrollPhase, false);
             QApplication::sendEvent(w, &wheel);
             QCOMPARE(display->currentIndex(), 0);
         }
@@ -470,7 +472,8 @@ void Visuals_Test::widgetControlsTheVisuals()
         for (QWidget *w : widget.findChildren<QWidget *>())
             if (w->isVisible())
                 QVERIFY2(QRect(w->mapTo(&widget, QPoint(0, 0)), w->size()).bottom() < widget.height(), qPrintable(w->objectName()));
-        QVERIFY(widget.findChild<QSlider *>("visualsBrightness")->width() > 40);
+        if (QGuiApplication::platformName() != QLatin1String("minimal"))      // it has no real fonts
+            QVERIFY(widget.findChild<QSlider *>("visualsBrightness")->width() > 40);
     }
     doc.setMode(Doc::Design);
 }
@@ -555,6 +558,14 @@ bool Visuals_Test::makeContext(QOpenGLContext &context, QOffscreenSurface &surfa
     surface.setFormat(context.format());
     surface.create();
     return context.makeCurrent(&surface);
+}
+
+/** The processor or a virtual machine draws: pictures are right but slow. */
+static bool softwareDriver(QOpenGLContext &context)
+{
+    const QString name = QString::fromLatin1(reinterpret_cast<const char *>(context.functions()->glGetString(GL_RENDERER)));
+    return name.contains("llvmpipe", Qt::CaseInsensitive) || name.contains("softpipe", Qt::CaseInsensitive)
+            || name.contains("software", Qt::CaseInsensitive) || name.startsWith("D3D12") || name.startsWith("virgl");
 }
 
 #define NEED_CONTEXT \
@@ -712,7 +723,8 @@ void Visuals_Test::everyWorldDraws()
     const double each = t.nsecsElapsed() / 1e6 / 20.0;
     qInfo().noquote() << sceneFamilyName(family) << "compiled in" << took << "ms, 1080p" << QString::number(each, 'f', 2) << "ms"
                           << QStringLiteral("held back %1").arg(held, 0, 'f', 2);
-    QVERIFY2(each < 9.0, qPrintable(QString::number(each)));
+    if (softwareDriver(context) == false)
+        QVERIFY2(each < 9.0, qPrintable(QString::number(each)));
 }
 
 /** Pictures in rows of six with their names. */
@@ -978,7 +990,7 @@ void Visuals_Test::worldsSpreadOverScreens()
         case DistClone: QVERIFY(difference(images.at(0), images.at(2)) < 0.01); break;
         case DistMirror:
         {
-            const double same = difference(images.at(0), images.at(2).flipped(Qt::Horizontal)), other = difference(images.at(0), images.at(2));
+            const double same = difference(images.at(0), images.at(2).transformed(QTransform::fromScale(-1.0, 1.0))), other = difference(images.at(0), images.at(2));
             QVERIFY2(same < 0.2 * other, qPrintable(QString("%1 %2").arg(same).arg(other)));
             break;
         }
@@ -1399,6 +1411,8 @@ void Visuals_Test::previewPageKeepsTheResolution()
     screen.yaw = 180.0;         // towards the camera
     manager.scene()->add(screen);
     QSignalSpy pictures(&manager, SIGNAL(previewChanged(QImage)));
+    if (QGuiApplication::platformName() == QLatin1String("minimal"))
+        QSKIP("this platform has no real fonts: the tool bar gets too wide");
     Preview3D page(NULL, &doc);
     page.setAttribute(Qt::WA_DontShowOnScreen);
     page.resize(1500, 800);

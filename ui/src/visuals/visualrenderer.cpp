@@ -6,13 +6,13 @@
 */
 
 #include "visualrenderer.h"
+#include "preview3d/openglfunctions.h"
 #include "visualfinish.h"
 #include "visualscenes.h"
 
 #include <QOpenGLContext>
 #include <QOpenGLFunctions_3_3_Core>
 #include <QOpenGLShaderProgram>
-#include <QOpenGLVersionFunctionsFactory>
 #include <QDebug>
 #include <QPainter>
 #include <QTransform>
@@ -113,13 +113,12 @@ QOpenGLShaderProgram *VisualRenderer::program(const char *vertex, const QByteArr
     return NULL;
 }
 
-bool VisualRenderer::initialize(QString *error)
+bool VisualRenderer::initialize(QString *error, const std::atomic<bool> *cancel)
 {
     if (m_gl != NULL)
         return true;
     QOpenGLContext *context = QOpenGLContext::currentContext();
-    QOpenGLFunctions_3_3_Core *gl = context == NULL ? NULL
-            : QOpenGLVersionFunctionsFactory::get<QOpenGLFunctions_3_3_Core>(context);
+    QOpenGLFunctions_3_3_Core *gl = openGLFunctions(context);
     if (gl == NULL || gl->initializeOpenGLFunctions() == false)
     {
         if (error != NULL)
@@ -127,9 +126,10 @@ bool VisualRenderer::initialize(QString *error)
         return false;
     }
     m_finish = program(kFullVertex, visualFinishSource(), error);
-    m_reduce = m_finish == NULL ? NULL : program(kFullVertex, kReduceFragment, error);
-    m_limit = m_reduce == NULL ? NULL : program(kFullVertex, kLimitFragment, error);
-    m_present = m_limit == NULL ? NULL : program(kQuadVertex, kPresentFragment, error);
+    auto stop = [cancel]() { return cancel != NULL && cancel->load(); };
+    m_reduce = m_finish == NULL || stop() ? NULL : program(kFullVertex, kReduceFragment, error);
+    m_limit = m_reduce == NULL || stop() ? NULL : program(kFullVertex, kLimitFragment, error);
+    m_present = m_limit == NULL || stop() ? NULL : program(kQuadVertex, kPresentFragment, error);
     if (m_present == NULL)
     {
         delete m_finish;

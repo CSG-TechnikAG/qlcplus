@@ -7,6 +7,7 @@
 
 #include <QtMath>
 #include <QDir>
+#include <QDateTime>
 #include <QFileInfo>
 #include <QHash>
 #include <QIcon>

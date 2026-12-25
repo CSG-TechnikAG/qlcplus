@@ -23,6 +23,8 @@
 #include <QSize>
 #include <QString>
 
+#include <atomic>
+
 #include "mmvisualsafety.h"
 #include "visualspread.h"
 #include "visualstage.h"
@@ -36,7 +38,8 @@ public:
     VisualRenderer();
     ~VisualRenderer();
 
-    bool initialize(QString *error = NULL);
+    /** \a cancel: gives up between two shaders when it becomes true. */
+    bool initialize(QString *error = NULL, const std::atomic<bool> *cancel = NULL);
     void shutdown();
     bool isInitialized() const { return m_gl != NULL; }
 

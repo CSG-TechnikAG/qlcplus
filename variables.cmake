@@ -578,6 +578,11 @@ elseif(NOT APPLE AND NOT IOS)
     # Seen with GCC 13/14 and Qt 6.4.
     if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
         set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -Wno-error=alloc-size-larger-than=")
+        # The same with the containers of Qt 5: GCC 11 believes that a copy of
+        # a list could be shorter than the list.
+        if(QT_VERSION_MAJOR LESS 6)
+            set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -Wno-error=stringop-overflow")
+        endif()
     endif()
 endif()
 

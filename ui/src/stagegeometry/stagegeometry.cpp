@@ -22,6 +22,7 @@
 #include "doc.h"
 #include "theme.h"
 
+#include <QtMath>
 #include <QTabWidget>
 #include <QVBoxLayout>
 #include <QHBoxLayout>

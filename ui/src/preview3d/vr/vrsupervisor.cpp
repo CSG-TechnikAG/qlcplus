@@ -447,6 +447,11 @@ void VrSupervisor::slotDisconnected()
             finishStop(tr("VR host stopped."));
         return;
     }
+    // When the host ends, its connection often closes a moment before. How it
+    // ended says more: slotProcessFinished() reports that.
+    if ((m_state == VrState::Starting || m_state == VrState::Running) && m_process != nullptr
+            && m_process->state() != QProcess::NotRunning)
+        m_process->waitForFinished(250);
     if (m_state == VrState::Starting)
         failSession(tr("VR host disconnected before completing the handshake."));
     else if (m_state == VrState::Running)

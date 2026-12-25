@@ -181,6 +181,11 @@ Post-M8 real-hardware fixes:
   solver delivers the white bar. The Vulkan renderer also draws the DJ booth
   (`props`) and the displays with the picture of the visuals (`screens`); the VR
   host does not get them yet (T13).
+- Linux check of that merge on Ubuntu 22.04 as in the CI: v4 with Qt 6 (VR on
+  and off), v4 with Qt 5.15, and v5 build; unit tests run with Qt 6 and Qt 5.
+  The OpenXR SDK of Ubuntu 22.04 (1.0.20) is too old for the VR host, so the
+  pinned OpenXR-SDK release is used there; newer installed ones are taken.
+  The OpenGL renderer and the visuals now also work with Qt 5.
 - Preview 3D fixture panel: toggling Visible on a patched-but-unplaced fixture
   (e.g. Generic Smoke) now places it into the Fixture Monitor and 3D scene via
   PlaceFixture (undoable); toggling off hides it while keeping Monitor data.

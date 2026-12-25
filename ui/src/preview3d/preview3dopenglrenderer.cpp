@@ -24,10 +24,9 @@
 #include "preview3dsceneframe.h"
 #include "preview3dbeamutils.h"
 
-#if defined(QLC_PREVIEW3D_OPENGL) && QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
+#if defined(QLC_PREVIEW3D_OPENGL)
 #define PREVIEW3D_GL_ENABLED 1
-#include <QOpenGLFunctions_3_3_Core>
-#include <QOpenGLVersionFunctionsFactory>
+#include "openglfunctions.h"
 #include <QOpenGLFramebufferObject>
 #include <QOpenGLShaderProgram>
 #include <QOpenGLVertexArrayObject>
@@ -555,7 +554,7 @@ bool Preview3DOpenGLRenderer::initialize(QString *error)
         return false;
     }
 
-    m_gl = QOpenGLVersionFunctionsFactory::get<QOpenGLFunctions_3_3_Core>(m_context);
+    m_gl = openGLFunctions(m_context);
     if (m_gl == NULL)
     {
         m_failed = true;
@@ -1346,7 +1345,7 @@ bool Preview3DOpenGLRenderer::prepareGeometry(const Preview3DSceneFrame &frame, 
         case FixtureModel::Lamp:
         {
             const double radius = qMax(0.05, 0.5 * qMax(fi.size.x(), fi.size.z()));
-            const double len = qMax(fi.size.y(), radius * 1.3);
+            const double len = qMax<double>(fi.size.y(), radius * 1.3);
             addBox(fixtureVertices, fi.pos + rot.rotatedVector(QVector3D(0.0, -len * 0.1, -(radius + 0.022))),
                    rot, QVector3D(radius * 2.4, len * 0.6, 0.03), metal);
             for (double side : { -1.0, 1.0 })
@@ -1361,7 +1360,7 @@ bool Preview3DOpenGLRenderer::prepareGeometry(const Preview3DSceneFrame &frame, 
         {
             const double sx = fi.size.x();
             const double sz = fi.size.z();
-            const double len = qMax(fi.size.y(), sz);
+            const double len = qMax<double>(fi.size.y(), sz);
             const int cols = qMax(1, fi.ledCols);
             const int rows = qMax(1, fi.ledRows);
             const double dx = sx / cols;
@@ -1500,7 +1499,7 @@ bool Preview3DOpenGLRenderer::prepareGeometry(const Preview3DSceneFrame &frame, 
         default: // Par
         {
             const double radius = qMax(0.05, 0.5 * qMax(fi.size.x(), fi.size.z()));
-            const double len = qMax(fi.size.y(), radius * 1.1);
+            const double len = qMax<double>(fi.size.y(), radius * 1.1);
             addBox(fixtureVertices, fi.pos + rot.rotatedVector(QVector3D(0, -len * 0.12, -(radius + 0.022))),
                    rot, QVector3D(radius * 2.4, len * 0.62, 0.03), metal);
             for (double side : { -1.0, 1.0 })

@@ -142,6 +142,7 @@ add_library(${module_name}
     preview3d/preview3draster.cpp preview3d/preview3draster.h
     preview3d/preview3drenderbackend.cpp preview3d/preview3drenderbackend.h
     preview3d/preview3dopenglrenderer.cpp preview3d/preview3dopenglrenderer.h
+    preview3d/openglfunctions.h
     preview3d/preview3dsceneframe.h
     preview3d/preview3dbeamutils.cpp preview3d/preview3dbeamutils.h
     preview3d/fixturedescriptoradapter.cpp preview3d/fixturedescriptoradapter.h
@@ -262,13 +263,9 @@ endif()
 # required above, so an OpenGL-less Qt installation fails the configure step
 # instead of silently producing a software-only binary (which is what made CI
 # releases differ from local builds).
-if(QT_VERSION_MAJOR GREATER 5)
-    target_link_libraries(${module_name} PRIVATE Qt${QT_VERSION_MAJOR}::OpenGL)
-    target_compile_definitions(${module_name} PRIVATE QLC_PREVIEW3D_OPENGL)
-    message(STATUS "3D preview: OpenGL GPU renderer enabled")
-else()
-    target_link_libraries(${module_name} PRIVATE Qt${QT_VERSION_MAJOR}::OpenGL)
-endif()
+target_link_libraries(${module_name} PRIVATE Qt${QT_VERSION_MAJOR}::OpenGL)
+target_compile_definitions(${module_name} PRIVATE QLC_PREVIEW3D_OPENGL)
+message(STATUS "3D preview: OpenGL GPU renderer enabled")
 
 # Add resources and RGB Script deps
 if(QT_VERSION_MAJOR GREATER 5)

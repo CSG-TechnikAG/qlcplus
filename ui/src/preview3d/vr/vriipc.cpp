@@ -167,7 +167,7 @@ void VrIpcConnection::attachSocket(QLocalSocket *socket)
     connect(socket, &QLocalSocket::connected, this, &VrIpcConnection::slotConnected);
     connect(socket, &QLocalSocket::disconnected, this, &VrIpcConnection::slotDisconnected);
     connect(socket, &QLocalSocket::readyRead, this, &VrIpcConnection::slotReadyRead);
-#if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
+#if QT_VERSION >= QT_VERSION_CHECK(5, 15, 0)
     connect(socket, &QLocalSocket::errorOccurred, this, &VrIpcConnection::slotSocketError);
 #else
     connect(socket, QOverload<QLocalSocket::LocalSocketError>::of(&QLocalSocket::error),
@@ -208,6 +208,9 @@ void VrIpcConnection::slotReadyRead()
 void VrIpcConnection::slotSocketError()
 {
     if (m_socket == nullptr)
+        return;
+    // no error of the protocol: disconnected() follows and tells about it
+    if (m_socket->error() == QLocalSocket::PeerClosedError)
         return;
     emit protocolError(m_socket->errorString());
 }

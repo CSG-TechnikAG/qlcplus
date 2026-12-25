@@ -363,7 +363,8 @@ jobs:
             chrpath libfuse2 wget \
             qtbase5-dev qt5-qmake qtdeclarative5-dev qtmultimedia5-dev \
             libqt5websockets5-dev libqt5svg5-dev qttools5-dev \
-            qttools5-dev-tools libqt5opengl5-dev
+            qttools5-dev-tools libqt5opengl5-dev \
+            libqt5serialport5-dev qtscript5-dev
 
       - name: Configure for Qt 5
         run: |

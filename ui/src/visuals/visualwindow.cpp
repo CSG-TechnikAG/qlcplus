@@ -13,6 +13,8 @@
 #include <QScreen>
 #include <QVariantAnimation>
 
+#include <cmath>
+
 #include "preview3d/preview3dopenglrenderer.h"
 
 VisualWindow::VisualWindow(const DisplayIdentity &display)
@@ -89,11 +91,15 @@ void VisualWindow::mouseDoubleClickEvent(QMouseEvent *event)
         emit closeWanted();
 }
 
-void VisualWindow::closeEvent(QCloseEvent *event)
+/** Qt 5 has no closeEvent() for windows: this way works with all of them. */
+bool VisualWindow::event(QEvent *event)
 {
+    if (event->type() != QEvent::Close)
+        return QWindow::event(event);
     // Qt would destroy the surface while the render thread draws into it
     event->ignore();
     emit closeWanted();
+    return true;
 }
 
 void VisualWindow::resizeEvent(QResizeEvent *event)
