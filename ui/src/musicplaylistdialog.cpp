@@ -317,7 +317,7 @@ void MusicPlaylistDialog::slotRefreshTransport()
     const QJsonObject st = MusicDataServer::instance()->showState();
     if (player->state() == MusicPlaylistPlayer::Stopped)
         m_showLabel->setText(tr("Stopped"));
-    else if (st.isEmpty())
+    else if (st.contains("look") == false)
         m_showLabel->setText(tr("Playing"));
     else
     {

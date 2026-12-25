@@ -6,6 +6,7 @@
 */
 
 #include "screenscene.h"
+#include "mmvisual.h"
 
 #include <QCoreApplication>
 #include <QGuiApplication>
@@ -372,7 +373,9 @@ void ScreenScene::clear()
     m_screens.clear();
     m_nextId = 1;
     m_enabled = false;
+    m_options = VisualOptions();
     emit changed(false);
+    emit optionsChanged(false);
 }
 
 void ScreenScene::setEnabled(bool on)
@@ -383,14 +386,68 @@ void ScreenScene::setEnabled(bool on)
     emit changed(true);
 }
 
+void ScreenScene::setOptions(const VisualOptions &options)
+{
+    if (options == m_options)
+        return;
+    m_options = options;
+    emit optionsChanged(true);
+}
+
+static void saveOptions(QXmlStreamWriter *doc, const VisualOptions &o)
+{
+    auto flag = [](bool on) { return on ? QStringLiteral("true") : QStringLiteral("false"); };
+    doc->writeStartElement("Visuals");
+    doc->writeAttribute("Master", QString::number(o.master, 'f', 2));
+    doc->writeAttribute("SafeMode", flag(o.safeMode));
+    doc->writeAttribute("FollowBlackout", flag(o.followBlackout));
+    doc->writeAttribute("StoppedCard", flag(o.stoppedCard));
+    doc->writeAttribute("IdleCard", flag(o.idleCard));
+    // the unwanted ones: worlds of a later version are allowed
+    QStringList without;
+    for (int f = 0; f < MusicMode::SceneFamilyCount; f++)
+        if ((o.families & MusicMode::sceneBit(f)) == 0)
+            without << MusicMode::sceneFamilyName(f);
+    if (without.isEmpty() == false)
+        doc->writeAttribute("Without", without.join(' '));
+    doc->writeEndElement();
+}
+
+static VisualOptions loadOptions(const QXmlStreamAttributes &a)
+{
+    VisualOptions o;
+    auto flag = [&a](const char *name, bool def)
+    {
+        return a.hasAttribute(QLatin1String(name)) ? a.value(QLatin1String(name)) == QLatin1String("true") : def;
+    };
+    bool ok = false;
+    const double master = a.value("Master").toDouble(&ok);
+    if (ok)
+        o.master = qBound(0.0, master, 1.0);
+    o.safeMode = flag("SafeMode", o.safeMode);
+    o.followBlackout = flag("FollowBlackout", o.followBlackout);
+    o.stoppedCard = flag("StoppedCard", o.stoppedCard);
+    o.idleCard = flag("IdleCard", o.idleCard);
+    for (const QString &name : a.value("Without").toString().split(' ', Qt::SkipEmptyParts))
+    {
+        const int family = MusicMode::sceneFamilyFromName(name);
+        if (family >= 0)
+            o.families &= ~MusicMode::sceneBit(family);
+    }
+    return o;
+}
+
 bool ScreenScene::saveXML(QXmlStreamWriter *doc) const
 {
-    if (m_screens.isEmpty())
+    const bool plain = m_options == VisualOptions();
+    if (m_screens.isEmpty() && plain)
         return true;
     doc->writeStartElement(KXMLQLCScreens);
     doc->writeAttribute("Enabled", m_enabled ? "true" : "false");
     for (const ScreenSurface &s : m_screens)
         s.saveXML(doc);
+    if (plain == false)
+        saveOptions(doc, m_options);
     doc->writeEndElement();
     return true;
 }
@@ -405,8 +462,15 @@ bool ScreenScene::loadXML(QXmlStreamReader &root)
     m_screens.clear();
     m_nextId = 1;
     m_enabled = root.attributes().value("Enabled") == QLatin1String("true");
+    m_options = VisualOptions();
     while (root.readNextStartElement())
     {
+        if (root.name() == QLatin1String("Visuals"))
+        {
+            m_options = loadOptions(root.attributes());
+            root.skipCurrentElement();
+            continue;
+        }
         ScreenSurface s;
         if (s.loadXML(root) == false)
         {
@@ -418,6 +482,7 @@ bool ScreenScene::loadXML(QXmlStreamReader &root)
         m_nextId = qMax(m_nextId, s.id + 1);
         m_screens << s;
     }
+    emit optionsChanged(false);
     emit changed(false);
     return true;
 }

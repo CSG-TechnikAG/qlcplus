@@ -653,7 +653,7 @@ void VisualDirector::updateLight(const VisualSnapshot &v)
 /** A place in the list of flashes: only together with the lights. */
 bool VisualDirector::flash(const VisualSnapshot &v, FlashLedger &ledger, qint64 whenMs, bool planned) const
 {
-    if (m_plan.safeMode || m_plan.flashCapHz < 1.0)
+    if (v.lightsOn == false || m_plan.safeMode || m_plan.flashCapHz < 1.0)
         return false;
     return ledger.addScreens(whenMs, v.state.nowMs, isRed(v.plan.palette.p2), m_plan.flashCapHz, planned);
 }

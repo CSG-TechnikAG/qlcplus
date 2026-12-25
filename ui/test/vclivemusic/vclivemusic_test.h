@@ -59,8 +59,6 @@ private slots:
     void strobeSegmentsIn3D();
     void screensFollowTheWidget();
     void screensIn3D();
-    void visualBar();
-    void visualPages();
     void screenControlsInTheApi();
     void videoTakesTheDisplay();
     void realProject();

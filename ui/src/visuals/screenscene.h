@@ -89,6 +89,23 @@ struct ScreenSurface
     bool loadXML(QXmlStreamReader &root);
 };
 
+/** What the user wants from the visuals. Stored in the workspace with the screens. */
+struct VisualOptions
+{
+    quint32 families = 0xffffffffu;     //!< mask of MusicMode::SceneFamily: worlds that may be shown
+    double master = 1.0;                //!< brightness, 0..1
+    bool safeMode = false;              //!< no flashes, calm camera, darker
+    bool followBlackout = true;         //!< the blackout of the lights also darkens the screens
+    bool stoppedCard = false;           //!< music stopped: idle picture instead of black
+    bool idleCard = true;               //!< no music at all: idle picture instead of black
+
+    bool operator==(const VisualOptions &o) const
+    {
+        return families == o.families && master == o.master && safeMode == o.safeMode && followBlackout == o.followBlackout
+                && stoppedCard == o.stoppedCard && idleCard == o.idleCard;
+    }
+};
+
 class ScreenScene final : public QObject
 {
     Q_OBJECT
@@ -109,10 +126,14 @@ public:
     bool isEnabled() const { return m_enabled; }
     void setEnabled(bool on);
 
+    const VisualOptions &options() const { return m_options; }
+    void setOptions(const VisualOptions &options);
+
     bool saveXML(QXmlStreamWriter *doc) const;
     bool loadXML(QXmlStreamReader &root);
 
 signals:
+    void optionsChanged(bool edited);
     /** \a edited: by the user, the workspace has to be saved. */
     void changed(bool edited);
 
@@ -120,6 +141,7 @@ private:
     QList<ScreenSurface> m_screens;
     int m_nextId;
     bool m_enabled;
+    VisualOptions m_options;
 };
 
 #endif // SCREENSCENE_H

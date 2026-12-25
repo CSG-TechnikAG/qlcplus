@@ -175,6 +175,8 @@ add_library(${module_name}
     virtualconsole/vclivemusicproperties.cpp virtualconsole/vclivemusicproperties.h
     virtualconsole/musicfocusdialog.cpp virtualconsole/musicfocusdialog.h
     virtualconsole/vcstagemap.cpp virtualconsole/vcstagemap.h
+    virtualconsole/vcvisuals.cpp virtualconsole/vcvisuals.h
+    virtualconsole/vcvisualsproperties.cpp virtualconsole/vcvisualsproperties.h
     virtualconsole/vccuelist.cpp virtualconsole/vccuelist.h
     virtualconsole/vccuelistproperties.cpp virtualconsole/vccuelistproperties.h virtualconsole/vccuelistproperties.ui
     virtualconsole/vcdockarea.cpp virtualconsole/vcdockarea.h

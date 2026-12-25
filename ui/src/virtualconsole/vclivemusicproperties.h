@@ -102,8 +102,6 @@ private:
     void buildRoomPage();
     void buildMusicPage();
     void buildInputPage();
-    void buildVisualsPage();
-    void buildScreensPage();
     /** Show or hide a whole row (field and label) of a form. */
     static void showRow(QWidget *field, bool visible);
     void loadConcept(const VCLiveMusicPreset *preset);
@@ -124,16 +122,6 @@ private:
     QLabel *m_roomNote;
     QWidget *m_flashRow;
     QCheckBox *m_showControlsCheck;
-    QWidget *m_visualsPage;
-    QLabel *m_visualsNote;              //!< classic engine: no visuals
-    QList<QCheckBox *> m_familyChecks;  //!< by MusicMode::SceneFamily
-    QSlider *m_visualMasterSlider;
-    QLabel *m_visualMasterLabel;
-    QCheckBox *m_visualSafeCheck;
-    QCheckBox *m_visualFollowCheck;
-    QCheckBox *m_visualIdleCheck;
-    QCheckBox *m_visualStoppedCheck;
-    QCheckBox *m_visualPreviewCheck;
     QLineEdit *m_nameEdit;
     QTabWidget *m_tabs;
     QComboBox *m_styleCombo;

@@ -15,7 +15,12 @@
 #include <QOpenGLContext>
 #include <QOpenGLFramebufferObject>
 #include <QOpenGLFunctions>
+#include <QLabel>
+#include <QLineEdit>
 #include <QPushButton>
+#include <QSlider>
+#include <QTabWidget>
+#include <QToolButton>
 #include <QSignalSpy>
 #include <QXmlStreamReader>
 #include <QXmlStreamWriter>
@@ -29,6 +34,10 @@
 #include "visualstage.h"
 #include "visualthread.h"
 #include "visualwindow.h"
+#include "vcframe.h"
+#include "virtualconsole.h"
+#include "vcvisuals.h"
+#include "vcvisualsproperties.h"
 
 #include "visuals_test.h"
 
@@ -51,6 +60,14 @@ static bool load(ScreenScene &scene, const QByteArray &xml)
 {
     QXmlStreamReader reader(xml);
     return reader.readNextStartElement() && scene.loadXML(reader);
+}
+
+/** For looking at the pictures: VISUALS_PICTURES=<folder>. */
+static void keep(const QImage &image, const QString &name)
+{
+    const QString folder = qEnvironmentVariable("VISUALS_PICTURES");
+    if (folder.isEmpty() == false)
+        image.save(folder + "/" + name + ".png");
 }
 
 void Visuals_Test::screensRoundTrip()
@@ -352,6 +369,162 @@ void Visuals_Test::wheelChoosesNothing()
     QVERIFY(manager.scene()->screen(id)->display.isSet() == false);
 }
 
+void Visuals_Test::optionsAreSaved()
+{
+    Doc doc(this);
+    VisualManager manager(&doc);
+    auto save = [&]()
+    {
+        QByteArray data;
+        QXmlStreamWriter writer(&data);
+        manager.saveXML(&writer);
+        return data;
+    };
+    QVERIFY(save().isEmpty());          // nothing changed, nothing to store
+    VisualOptions o;
+    o.families &= ~sceneBit(SceneGlitch);
+    o.master = 0.6;
+    o.safeMode = o.stoppedCard = true;
+    o.followBlackout = o.idleCard = false;
+    doc.resetModified();
+    manager.scene()->setOptions(o);
+    QVERIFY(doc.isModified());
+    // all but the worlds counts at once
+    QCOMPARE(manager.director().master(), 0.6);
+    QVERIFY(manager.director().safeMode() && manager.director().followsBlackout() == false);
+    // also without a screen
+    const QByteArray data = save();
+    manager.clearContents();
+    QVERIFY(manager.scene()->options() == VisualOptions());
+    QCOMPARE(manager.director().master(), 1.0);
+    QXmlStreamReader reader(data);
+    QVERIFY(reader.readNextStartElement());
+    QVERIFY(manager.loadXML(reader));
+    QVERIFY(manager.scene()->options() == o);
+    QCOMPARE(manager.director().master(), 0.6);
+    QVERIFY(manager.scene()->screens().isEmpty());
+}
+
+void Visuals_Test::widgetControlsTheVisuals()
+{
+    Doc doc(this);
+    VisualManager manager(&doc);
+    QScopedPointer<VirtualConsole> console(new VirtualConsole(NULL, &doc));
+    QWidget parent;
+    parent.setAttribute(Qt::WA_DontShowOnScreen);
+    parent.resize(500, 500);
+    VCVisuals widget(&parent, &doc);
+    parent.show();
+    QToolButton *screens = widget.findChild<QToolButton *>("visualsScreens"), *black = widget.findChild<QToolButton *>("visualsBlack"),
+            *safe = widget.findChild<QToolButton *>("visualsSafe"), *preview = widget.findChild<QToolButton *>("visualsPreview");
+    QSlider *brightness = widget.findChild<QSlider *>("visualsBrightness");
+    // like all widgets it is locked in Design mode
+    QVERIFY(screens->isEnabled() == false && brightness->isEnabled() == false);
+    QVERIFY(preview->isEnabled() == false);
+    ScreenSurface s;
+    s.name = "Wand";
+    manager.scene()->add(s);
+    QCOMPARE(preview->isEnabled(), manager.isSupported());
+
+    doc.setMode(Doc::Operate);
+    screens->click();
+    QVERIFY(manager.scene()->isEnabled());
+    for (const QWindow *w : QGuiApplication::allWindows())
+        QVERIFY(qobject_cast<const VisualWindow *>(w) == NULL);         // no display chosen
+    black->click();
+    QVERIFY(manager.director().blackout());
+    brightness->setValue(40);
+    QCOMPARE(manager.director().master(), 0.4);
+    QCOMPARE(manager.scene()->options().master, 0.4);
+    safe->click();
+    QVERIFY(manager.director().safeMode() && manager.scene()->options().safeMode);
+    safe->click();
+    QVERIFY(manager.director().safeMode() == false);
+    // and the other way round: changed elsewhere, shown here
+    manager.control("screens_blackout", false);
+    manager.control("visuals", false);
+    manager.control("visual_master", 0.7);
+    QVERIFY(screens->isChecked() == false && black->isChecked() == false);
+    QCOMPARE(brightness->value(), 70);
+
+    QTRY_VERIFY_WITH_TIMEOUT(widget.findChild<QLabel *>("visualsMusic")->toolTip().contains("Live Music widget"), 1000);
+    if (manager.isSupported())
+        QTest::qWait(1500);
+    keep(widget.grab().toImage(), "widget");
+    // everything has its place, also at the smallest size
+    for (const QSize &size : { QSize(340, 340), widget.minimumSize() })
+    {
+        widget.resize(size);
+        QTest::qWait(20);
+        for (QWidget *w : widget.findChildren<QWidget *>())
+            if (w->isVisible())
+                QVERIFY2(QRect(w->mapTo(&widget, QPoint(0, 0)), w->size()).bottom() < widget.height(), qPrintable(w->objectName()));
+        QVERIFY(widget.findChild<QSlider *>("visualsBrightness")->width() > 40);
+    }
+    doc.setMode(Doc::Design);
+}
+
+void Visuals_Test::widgetIsSavedAndCopied()
+{
+    Doc doc(this);
+    VisualManager manager(&doc);
+    QScopedPointer<VirtualConsole> console(new VirtualConsole(NULL, &doc));
+    QWidget parent;
+    VCFrame frame(&parent, &doc, true);
+    VCVisuals *widget = new VCVisuals(&frame, &doc);
+    widget->setCaption("Leinwand");
+    widget->setGeometry(50, 60, 400, 300);
+    QByteArray data;
+    QXmlStreamWriter writer(&data);
+    QVERIFY(frame.saveXML(&writer));
+    QVERIFY(data.contains("<MusicVisuals"));
+
+    VCFrame other(&parent, &doc, true);
+    QBuffer file(&data);                // the widgets only read from a device
+    QVERIFY(file.open(QIODevice::ReadOnly));
+    QXmlStreamReader reader(&file);
+    QVERIFY(reader.readNextStartElement());
+    QVERIFY(other.loadXML(reader));
+    const VCVisuals *loaded = other.findChild<VCVisuals *>();
+    QVERIFY(loaded != NULL);
+    QCOMPARE(loaded->caption(), QString("Leinwand"));
+    QCOMPARE(loaded->geometry(), QRect(50, 60, 400, 300));
+    const VCWidget *copy = widget->createCopy(&other);
+    QVERIFY(copy != NULL);
+    QCOMPARE(copy->type(), int(VCWidget::VisualsWidget));
+    QCOMPARE(copy->caption(), QString("Leinwand"));
+}
+
+void Visuals_Test::propertiesOfTheWidget()
+{
+    Doc doc(this);
+    VisualManager manager(&doc);
+    QScopedPointer<VirtualConsole> console(new VirtualConsole(NULL, &doc));
+    manager.scene()->add(ScreenSurface());
+    QWidget parent;
+    VCVisuals widget(&parent, &doc);
+    VCVisualsProperties dialog(&widget);
+    dialog.setAttribute(Qt::WA_DontShowOnScreen);
+    dialog.show();
+    QTabWidget *tabs = dialog.findChild<QTabWidget *>();
+    QCOMPARE(tabs->count(), 2);
+    for (int t = 0; t < 2; t++)
+    {
+        tabs->setCurrentIndex(t);
+        QCoreApplication::processEvents();
+        keep(dialog.grab().toImage(), QString("properties%1").arg(t));
+    }
+    QVERIFY2(dialog.height() <= 680 && dialog.minimumSizeHint().height() <= 620, qPrintable(QString::number(dialog.minimumSizeHint().height())));
+    dialog.findChild<QCheckBox *>("familyGLITCH")->setChecked(false);
+    dialog.findChild<QCheckBox *>("followBlackout")->setChecked(false);
+    dialog.findChild<QLineEdit *>("visualsName")->setText("Beamer");
+    manager.control("visuals", true);           // meanwhile
+    dialog.accept();
+    QCOMPARE(manager.scene()->options().families, 0xffffffffu & ~sceneBit(SceneGlitch));
+    QCOMPARE(manager.scene()->options().followBlackout, false);
+    QCOMPARE(widget.caption(), QString("Beamer"));
+}
+
 /*****************************************************************************
  * Pictures
  *****************************************************************************/
@@ -391,14 +564,6 @@ static double brightness(const QImage &image)
         }
     }
     return sum / qMax(1, image.width() * image.height());
-}
-
-/** For looking at the pictures: VISUALS_PICTURES=<folder>. */
-static void keep(const QImage &image, const QString &name)
-{
-    const QString folder = qEnvironmentVariable("VISUALS_PICTURES");
-    if (folder.isEmpty() == false)
-        image.save(folder + "/" + name + ".png");
 }
 
 void Visuals_Test::picturesKeepTheirLimits_data()
@@ -655,14 +820,13 @@ void Visuals_Test::previewWindow()
     QCOMPARE(windows().size(), 1);
     VisualWindow *window = windows().first();
     QVERIFY(window->transientParent() == main.windowHandle());      // closes with QLC+
-    QVERIFY(window->title().startsWith("Wand") && window->title().contains("Operate"));
+    QVERIFY(window->title().startsWith("Wand"));
     QTRY_VERIFY_WITH_TIMEOUT(window->ready() && manager->stats().fps > 0.0, 4000);
     doc.setMode(Doc::Operate);
     QCOMPARE(windows().size(), 1);          // nothing is filled: no display was chosen
     QCOMPARE(manager->scene()->isEnabled(), false);
     QCOMPARE(manager->screensOnline(), 0);
     QTest::qWait(1500);                     // no show: the idle card fades in
-    QVERIFY(window->title().contains("Operate") == false);
     const QImage picture = window->screen()->grabWindow(0, window->x(), window->y(), window->width(), window->height()).toImage();
     QVERIFY2(brightness(picture) > 0.0005, qPrintable(QString::number(brightness(picture))));
     keep(picture, "previewWindow");

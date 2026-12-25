@@ -81,7 +81,9 @@ public:
     /** Show state of the active widget, published as `show.state` (5 Hz). */
     void publishShowState(const QJsonObject &state, const QJsonObject &musical);
     /** Last published show state (empty when no widget runs Music Mode). */
-    QJsonObject showState() const { return m_showState; }
+    /** The state of the lights and, as `visuals`, that of the screens. */
+    QJsonObject showState() const;
+    void setVisualState(const QJsonObject &visuals) { m_visualState = visuals; }
 
     /** Inject a control from the local UI (same path as the API). */
     void postControl(const QString &action, const QJsonValue &value);
@@ -171,6 +173,7 @@ private:
 
     // show state
     QJsonObject m_showState;
+    QJsonObject m_visualState;
     QJsonObject m_musicalState;
     qint64 m_lastShowStateMs;
     QSet<QString> m_requestedAnalysis;

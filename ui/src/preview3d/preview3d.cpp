@@ -683,7 +683,7 @@ void Preview3D::updateScreenPictures()
     VisualManager *visuals = VisualManager::instance();
     if (visuals == NULL)
         return;
-    const bool wanted = isVisible() && visuals->scene()->isEnabled();
+    const bool wanted = isVisible() && visuals->scene()->isEnabled() && visuals->scene()->screens().isEmpty() == false;
     visuals->setPreviewWanted(this, wanted);
     if (wanted == false)
         m_view->setScreenPicture(QImage());

@@ -27,6 +27,10 @@ private slots:
     void managerNeedsOpenGL();
     void panelSetsUpAScreen();
     void wheelChoosesNothing();
+    void optionsAreSaved();
+    void widgetControlsTheVisuals();
+    void widgetIsSavedAndCopied();
+    void propertiesOfTheWidget();
 
     // these need a graphics card and are skipped without one
     void picturesKeepTheirLimits_data();

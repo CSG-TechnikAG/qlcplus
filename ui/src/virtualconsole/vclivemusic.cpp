@@ -12,7 +12,6 @@
 #include <QJsonObject>
 #include <QJsonValue>
 #include <QLabel>
-#include <QMenu>
 #include <QMetaMethod>
 #include <QMouseEvent>
 #include <QPainter>
@@ -53,7 +52,6 @@
 #include "musicshowlist.h"
 #include "musicfocusdialog.h"
 #include "musicmodeengine.h"
-#include "visuals/visualmanager.h"
 #include "mmvisual.h"
 #include "doc.h"
 
@@ -297,10 +295,6 @@ VCLiveMusic::VCLiveMusic(QWidget *parent, Doc *doc)
     , m_headBar(NULL)
     , m_headSpeedSlider(NULL)
     , m_headSpeedLabel(NULL)
-    , m_visualBar(NULL)
-    , m_visualPreview(NULL)
-    , m_visualStatus(NULL)
-    , m_popOutButton(NULL)
     , m_controlBank(NULL)
     , m_allAutoButton(NULL)
     , m_controlColumns(0)
@@ -496,7 +490,6 @@ VCLiveMusic::VCLiveMusic(QWidget *parent, Doc *doc)
     m_presetContainer->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
     m_presetLayout = new FlowLayout(m_presetContainer, 2, 2, 2);
     buildOperatorBar();
-    buildVisualBar();
     buildControlBank();
     // a playlist started from its first song starts the show from scratch:
     // same playlist, same show
@@ -506,7 +499,6 @@ VCLiveMusic::VCLiveMusic(QWidget *parent, Doc *doc)
             m_concept->reset();
     });
     mainLayout->addWidget(m_operatorBar);
-    mainLayout->addWidget(m_visualBar);
     mainLayout->addWidget(m_controlBank);
     mainLayout->addWidget(m_headBar);
     mainLayout->addWidget(m_presetContainer);
@@ -1799,10 +1791,8 @@ bool VCLiveMusic::conceptMode() const
 void VCLiveMusic::conceptControl(const QString &action, const QJsonValue &value)
 {
     m_concept->control(action, value);
-    if (VisualManager *visuals = VisualManager::instance())
-        visuals->control(action, value);
+    emit operatorControl(action, value);
     updateOperatorBar();
-    updateVisualBar();
 }
 
 void VCLiveMusic::applyConceptPreset()
@@ -1849,26 +1839,9 @@ void VCLiveMusic::applyConceptPreset()
     }
     m_concept->setFixtures(configs);
     m_conceptLayoutDirty = true;
-    emit visualSettingsChanged();
     updateLocalAudio();
     updateOperatorBar();
     fitControlBank(true);
-}
-
-MusicMode::VisualSettings VCLiveMusic::visualSettings() const
-{
-    MusicMode::VisualSettings s;
-    if (const VCLiveMusicPreset *preset = currentPreset())
-    {
-        const LiveMusicVisualSettings &vs = preset->m_concept.visuals;
-        s.families = vs.families & ((1u << MusicMode::SceneFamilyCount) - 1);
-        s.master = vs.master;
-        s.safeMode = vs.safeMode;
-        s.followLightBlackout = vs.followBlackout;
-        s.stoppedIdleCard = vs.stoppedCard;
-        s.idleWithoutShow = vs.idleCard;
-    }
-    return s;
 }
 
 void VCLiveMusic::refreshConceptLayout()
@@ -2090,12 +2063,6 @@ void VCLiveMusic::renderConcept(bool output)
     if (preset != NULL && preset->m_concept.localAudio && localAudioWanted())
         local = hub->localFeatures();
 
-    VisualManager *visuals = VisualManager::instance();
-    if (visuals != NULL && controls.isEmpty() == false && showWidget() == this)
-    {
-        for (const MusicMode::ControlCommand &c : controls)
-            visuals->control(c.action, c.value);
-    }
     MusicMode::DmxFrame frame = m_concept->render(m_doc, hub->registry(), now, events, controls, local);
     if (rebuilt)
         updateFocusButton();
@@ -2153,15 +2120,11 @@ void VCLiveMusic::renderConcept(bool output)
     musical.insert("vocalPresence", s.vocalPresence);
     musical.insert("genre", MusicMode::genreName(s.genre));
     musical.insert("output", output);
-    // the screens first: the state below tells what they show in this frame
+    hub->publishShowState(m_concept->showStateJson(), musical);
+
     static const QMetaMethod frameSignal = QMetaMethod::fromSignal(&VCLiveMusic::engineFrame);
     if (isSignalConnected(frameSignal))
         emit engineFrame(m_concept->snapshot(output && m_liveEnabled));
-
-    QJsonObject show = m_concept->showStateJson();
-    if (visuals != NULL && visuals->scene()->screens().isEmpty() == false && showWidget() == this)
-        show.insert("visuals", visuals->stateJson());
-    hub->publishShowState(show, musical);
 
     updateConceptUI();
 }
@@ -2183,7 +2146,6 @@ void VCLiveMusic::updateConceptUI()
         return;
     m_lastUIUpdate = now;
     updateControlBank();
-    updateVisualBar();
 
     Theme *theme = Theme::instance();
     MusicDataServer *hub = MusicDataServer::instance();
@@ -2226,11 +2188,10 @@ void VCLiveMusic::updateConceptUI()
     m_infoLabel->setToolTip(m_concept->rigSummary().join("\n"));
 
     VCLiveMusicPreset *preset = currentPreset();
-    QString scene = QString("%1  •  %2  •  %3").arg(preset != NULL ? preset->m_name : tr("no preset"), plan.lookLabel, plan.palette.id);
-    const VisualManager *visuals = VisualManager::instance();
-    if (visuals != NULL && visuals->scene()->isEnabled() && visuals->scene()->screens().isEmpty() == false && showWidget() == this)
-        scene += QString("  •  %1").arg(visuals->plan().label);
-    m_sceneLabel->setText(scene);
+    m_sceneLabel->setText(QString("%1  •  %2  •  %3")
+            .arg(preset != NULL ? preset->m_name : tr("no preset"))
+            .arg(plan.lookLabel)
+            .arg(plan.palette.id));
     QStringList tip;
     tip << tr("Look: %1 (L%2)").arg(plan.lookLabel).arg(plan.escalation);
     tip << tr("Palette: %1").arg(plan.palette.id);
@@ -2283,8 +2244,6 @@ void VCLiveMusic::buildOperatorBar()
         { "dj_spot", QT_TR_NOOP("SPOT"), QT_TR_NOOP("Focus light on the DJ"), 0 },
         { "dj_moment", QT_TR_NOOP("DJ"), QT_TR_NOOP("DJ moment: the moving heads frame the DJ booth until you switch it off. The face stays free of light"), 0 },
         { "safe_mode", QT_TR_NOOP("SAFE"), QT_TR_NOOP("Safe mode: 3 Hz cap, no blinders, no fog, no narrow beams into the audience"), 0 },
-        { "visuals", QT_TR_NOOP("SCREENS"), QT_TR_NOOP("Open the visuals on the screens. Off closes their windows: for a dark screen use SCREENS BO"), 0 },
-        { "screens_blackout", QT_TR_NOOP("SCREENS BO"), QT_TR_NOOP("All screens black, the lamps go on"), 0 },
     };
     QFont f = font();
     f.setPixelSize(9);
@@ -2421,119 +2380,6 @@ void VCLiveMusic::buildOperatorBar()
     m_headSpeedLabel->setText(tr("%1 °/s").arg(m_headSpeedSlider->value()));
     m_headBar->setVisible(false);
     m_headBar->setEnabled(false);
-}
-
-void VCLiveMusic::buildVisualBar()
-{
-    m_visualBar = new QWidget(this);
-    m_visualBar->setObjectName("visualBar");
-    QHBoxLayout *layout = new QHBoxLayout(m_visualBar);
-    layout->setContentsMargins(0, 0, 0, 0);
-    layout->setSpacing(6);
-    m_visualPreview = new QLabel(m_visualBar);
-    m_visualPreview->setObjectName("visualPreview");
-    m_visualPreview->setFixedSize(112, 63);
-    m_visualPreview->setStyleSheet("background: black;");
-    m_visualPreview->setToolTip(tr("What the screens show now"));
-    layout->addWidget(m_visualPreview);
-    m_visualStatus = new QLabel(m_visualBar);
-    m_visualStatus->setObjectName("visualStatus");
-    m_visualStatus->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
-    QFont f = font();
-    f.setPixelSize(10);
-    m_visualStatus->setFont(f);
-    layout->addWidget(m_visualStatus, 1);
-    m_popOutButton = new QToolButton(m_visualBar);
-    m_popOutButton->setObjectName("popOutButton");
-    m_popOutButton->setText(tr("PREVIEW"));
-    m_popOutButton->setToolTip(tr("Shows the visuals of one screen in a window of its own. No display is filled for it"));
-    QFont small = font();
-    small.setPixelSize(9);
-    small.setBold(true);
-    m_popOutButton->setFont(small);
-    m_popOutButton->setFixedHeight(20);
-    m_popOutButton->setCheckable(true);
-    m_popOutButton->setFocusPolicy(Qt::TabFocus);
-    layout->addWidget(m_popOutButton);
-    connect(m_popOutButton, &QToolButton::clicked, this, &VCLiveMusic::slotPopOut);
-    m_visualPreview->setVisible(false);
-    m_visualBar->setVisible(false);
-    if (VisualManager *visuals = VisualManager::instance())
-    {
-        connect(visuals, &VisualManager::statusChanged, this, &VCLiveMusic::updateVisualBar);
-        connect(visuals, &VisualManager::previewChanged, this, [this](const QImage &image)
-        {
-            if (m_visualPreview->isVisible())
-                m_visualPreview->setPixmap(QPixmap::fromImage(image.scaled(m_visualPreview->size() * devicePixelRatioF(),
-                                                              Qt::IgnoreAspectRatio, Qt::SmoothTransformation)));
-        });
-    }
-    updateVisualBar();
-}
-
-void VCLiveMusic::slotPopOut()
-{
-    VisualManager *visuals = VisualManager::instance();
-    if (visuals == NULL)
-        return;
-    const QList<ScreenSurface> screens = visuals->scene()->screens();
-    if (screens.size() == 1)
-    {
-        visuals->setPopOut(screens.first().id, visuals->hasPopOut(screens.first().id) == false);
-    }
-    else
-    {
-        QMenu menu(this);
-        for (const ScreenSurface &s : screens)
-        {
-            QAction *action = menu.addAction(s.name);
-            action->setCheckable(true);
-            action->setChecked(visuals->hasPopOut(s.id));
-            action->setData(s.id);
-        }
-        if (const QAction *chosen = menu.exec(m_popOutButton->mapToGlobal(QPoint(0, m_popOutButton->height()))))
-            visuals->setPopOut(chosen->data().toInt(), chosen->isChecked());
-    }
-    updateVisualBar();
-}
-
-void VCLiveMusic::updateVisualBar()
-{
-    if (m_visualBar == NULL)
-        return;
-    VisualManager *visuals = VisualManager::instance();
-    const VCLiveMusicPreset *preset = currentPreset();
-    const bool show = visuals != NULL && conceptMode() && visuals->scene()->screens().isEmpty() == false;
-    const bool preview = show && preset->m_concept.visuals.preview && visuals->scene()->isEnabled();
-    bool changed = m_visualBar->isHidden() == show || m_visualPreview->isHidden() == preview;
-    m_visualBar->setVisible(show);
-    m_visualPreview->setVisible(preview);
-    for (const char *action : { "visuals", "screens_blackout" })
-    {
-        QToolButton *b = m_operatorButtons.value(QLatin1String(action));
-        const bool on = show && (action[0] == 'v' ? visuals->scene()->isEnabled() : visuals->director().blackout());
-        const bool syncing = m_syncingControls;
-        m_syncingControls = true;
-        b->setVisible(show);
-        if (b->isChecked() != on)
-            b->setChecked(on);
-        m_syncingControls = syncing;
-    }
-    if (visuals != NULL)
-        visuals->setPreviewWanted(this, preview && isVisible());
-    if (show)
-    {
-        bool open = false;
-        for (const ScreenSurface &s : visuals->scene()->screens())
-            open = open || visuals->hasPopOut(s.id);
-        m_popOutButton->setChecked(open);
-        m_popOutButton->setEnabled(visuals->isSupported());
-        const QString text = visuals->statusText();
-        m_visualStatus->setText(m_visualStatus->fontMetrics().elidedText(text, Qt::ElideRight, qMax(40, m_visualStatus->width() - 2)));
-        m_visualStatus->setToolTip(text);
-    }
-    if (changed)
-        fitControlBank(true);
 }
 
 void VCLiveMusic::buildControlBank()

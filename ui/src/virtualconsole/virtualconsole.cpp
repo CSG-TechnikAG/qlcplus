@@ -62,6 +62,7 @@
 #include "vcclock.h"
 #include "vcstagemap.h"
 #include "vclivemusic.h"
+#include "vcvisuals.h"
 #include "functionwizard.h"
 #include "doc.h"
 
@@ -106,6 +107,7 @@ VirtualConsole::VirtualConsole(QWidget* parent, Doc* doc)
     , m_addAnimationAction(NULL)
     , m_addStageMapAction(NULL)
     , m_addLiveMusicAction(NULL)
+    , m_addVisualsAction(NULL)
 
     , m_toolsSettingsAction(NULL)
     , m_functionWizardAction(NULL)
@@ -376,6 +378,9 @@ void VirtualConsole::initActions()
     m_addLiveMusicAction = new QAction(AppIcons::icon("audio", 26), tr("New Live Music Mode"), this);
     connect(m_addLiveMusicAction, SIGNAL(triggered(bool)), this, SLOT(slotAddLiveMusic()), Qt::QueuedConnection);
 
+    m_addVisualsAction = new QAction(AppIcons::icon("video", 26), tr("New Music Visuals"), this);
+    connect(m_addVisualsAction, SIGNAL(triggered(bool)), this, SLOT(slotAddVisuals()), Qt::QueuedConnection);
+
     /* Put add actions under the same group */
     m_addActionGroup = new QActionGroup(this);
     m_addActionGroup->setExclusive(false);
@@ -395,6 +400,7 @@ void VirtualConsole::initActions()
     m_addActionGroup->addAction(m_addAnimationAction);
     m_addActionGroup->addAction(m_addStageMapAction);
     m_addActionGroup->addAction(m_addLiveMusicAction);
+    m_addActionGroup->addAction(m_addVisualsAction);
 
     /* Tools menu actions */
     m_toolsSettingsAction = new QAction(AppIcons::icon("settings-2", 26), tr("Virtual Console Settings"), this);
@@ -528,6 +534,7 @@ void VirtualConsole::initMenuBar()
     m_addMenu->addAction(m_addAnimationAction);
     m_addMenu->addAction(m_addStageMapAction);
     m_addMenu->addAction(m_addLiveMusicAction);
+    m_addMenu->addAction(m_addVisualsAction);
     m_addMenu->addAction(m_addAudioTriggersAction);
     m_addMenu->addSeparator();
     m_addMenu->addAction(m_addFrameAction);
@@ -613,6 +620,7 @@ void VirtualConsole::initMenuBar()
     m_toolbar->addAction(m_addAnimationAction);
     m_toolbar->addAction(m_addStageMapAction);
     m_toolbar->addAction(m_addLiveMusicAction);
+    m_toolbar->addAction(m_addVisualsAction);
     m_toolbar->addAction(m_addFrameAction);
     m_toolbar->addAction(m_addSoloFrameAction);
     m_toolbar->addAction(m_addLabelAction);
@@ -659,6 +667,7 @@ void VirtualConsole::initMenuBar()
     addAction(m_addAnimationAction);
     addAction(m_addStageMapAction);
     addAction(m_addLiveMusicAction);
+    addAction(m_addVisualsAction);
     addAction(m_addFrameAction);
     addAction(m_addSoloFrameAction);
     addAction(m_addLabelAction);
@@ -1089,6 +1098,17 @@ void VirtualConsole::slotAddLiveMusic()
 
     VCLiveMusic* live = new VCLiveMusic(parent, m_doc);
     setupWidget(live, parent);
+    m_doc->setModified();
+}
+
+void VirtualConsole::slotAddVisuals()
+{
+    VCWidget* parent(closestParent());
+    if (parent == NULL)
+        return;
+
+    VCVisuals* visuals = new VCVisuals(parent, m_doc);
+    setupWidget(visuals, parent);
     m_doc->setModified();
 }
 

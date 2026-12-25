@@ -25,7 +25,7 @@ using namespace MusicMode;
 
 /** The render thread is silent for this long: cover its last picture. */
 static const double kSilentMs = 250.0;
-static const QSize kPreviewSize(320, 180);
+static const QSize kPreviewSize(480, 270);
 
 VisualManager *VisualManager::s_instance = NULL;
 
@@ -34,6 +34,8 @@ VisualManager::VisualManager(Doc *doc, QObject *parent)
     , m_doc(doc)
     , m_scene(new ScreenScene(this))
     , m_timer(new QTimer(this))
+    , m_ownTimer(new QTimer(this))
+    , m_consumer(MusicDataServer::instance()->attachConsumer())
     , m_venue(VenueClub)
     , m_thread(new VisualThread(this))
     , m_serial(0)
@@ -57,6 +59,16 @@ VisualManager::VisualManager(Doc *doc, QObject *parent)
     });
     connect(qGuiApp, &QGuiApplication::screenAdded, this, &VisualManager::arrange);
     connect(qGuiApp, &QGuiApplication::screenRemoved, this, &VisualManager::slotScreenRemoved);
+    connect(m_scene, &ScreenScene::optionsChanged, this, [this](bool edited)
+    {
+        if (edited)
+            m_doc->setModified();
+        slotSettings();
+    });
+    slotSettings();
+    m_ownTimer->setInterval(33);
+    m_ownTimer->setTimerType(Qt::PreciseTimer);
+    connect(m_ownTimer, &QTimer::timeout, this, &VisualManager::slotOwnFrame);
     connect(m_timer, &QTimer::timeout, this, &VisualManager::slotCheck);
     m_timer->start(100);
 }
@@ -64,6 +76,9 @@ VisualManager::VisualManager(Doc *doc, QObject *parent)
 VisualManager::~VisualManager()
 {
     m_timer->stop();
+    m_ownTimer->stop();
+    MusicDataServer::instance()->detachConsumer(m_consumer);
+    MusicDataServer::instance()->setVisualState(QJsonObject());
     for (VisualWindow *window : m_windows)
         window->hide();
     for (VisualWindow *window : m_popOuts)
@@ -107,19 +122,49 @@ void VisualManager::followWidget()
     if (widget != NULL)
     {
         connect(widget, &VCLiveMusic::engineFrame, this, &VisualManager::slotEngineFrame);
-        connect(widget, &VCLiveMusic::visualSettingsChanged, this, &VisualManager::slotSettings);
+        connect(widget, &VCLiveMusic::operatorControl, this, &VisualManager::slotOperatorControl);
     }
-    slotSettings();
 }
 
-/** The preset decides; what the operator had set for the old one is over. */
+bool VisualManager::followsLights() const
+{
+    return m_widget != NULL && m_widget->conceptMode();
+}
+
+/** The worlds change with the next part of the song, everything else at once. */
 void VisualManager::slotSettings()
 {
-    const int latency = m_settings.screenLatencyMs;
-    m_settings = m_widget != NULL ? m_widget->visualSettings() : VisualSettings();
-    m_settings.screenLatencyMs = latency;
-    m_director.dropAdjustments();
+    const VisualOptions &o = m_scene->options();
+    m_settings.families = o.families & ((1u << SceneFamilyCount) - 1);
+    m_settings.master = o.master;
+    m_settings.followLightBlackout = o.followBlackout;
+    m_settings.safeMode = o.safeMode;
+    m_settings.stoppedIdleCard = o.stoppedCard;
+    m_settings.idleWithoutShow = o.idleCard;
     m_director.setSettings(m_settings);
+    if (o.master != m_options.master)
+        m_director.applyControl(QStringLiteral("visual_master"), o.master);
+    if (o.followBlackout != m_options.followBlackout)
+        m_director.applyControl(QStringLiteral("follow_light_blackout"), o.followBlackout);
+    if (o.safeMode != m_options.safeMode)
+        m_director.applyControl(QStringLiteral("visual_safe_mode"), o.safeMode);
+    m_options = o;
+    emit statusChanged();
+}
+
+void VisualManager::slotOperatorControl(const QString &action, const QJsonValue &value)
+{
+    if (sender() == m_widget)
+        control(action, value);
+}
+
+void VisualManager::takeControls()
+{
+    const QList<ControlCommand> commands = MusicDataServer::instance()->takeControls(m_consumer);
+    for (const ControlCommand &c : commands)
+        control(c.action, c.value);
+    if (m_ownTimer->isActive())
+        m_ownControls << commands;
 }
 
 bool VisualManager::control(const QString &name, const QJsonValue &value)
@@ -233,33 +278,82 @@ void VisualManager::slotEngineFrame(const VisualSnapshot &snapshot)
 {
     if (m_widget == NULL || sender() != m_widget)
         return;
+    takeControls();
+    // the screens also follow the music while the lamps are off
+    VisualSnapshot v = snapshot;
+    v.lightsOn = snapshot.output;
+    show(v, m_widget->conceptEngine()->flashLedger());
+}
+
+/** The Live Music widget plans no show: its music alone. */
+void VisualManager::slotOwnFrame()
+{
+    MusicDataServer *hub = MusicDataServer::instance();
+    takeControls();
+    m_own->render(m_doc, hub->registry(), hub->nowMs(), hub->takeEvents(m_consumer), m_ownControls, LiveFeatures());
+    m_ownControls.clear();
+    VisualSnapshot v = m_own->snapshot(true);
+    v.lightsOn = false;
+    v.show = v.state.playing || v.state.trackId.isEmpty() == false;
+    if (m_widget == NULL)
+    {
+        // the visuals follow the music of that widget and nothing else
+        const qint64 now = v.state.nowMs;
+        v = VisualSnapshot();
+        v.show = v.lightsOn = false;
+        v.state.nowMs = now;
+        v.state.dt = 0.033;
+    }
+    show(v, m_own->flashLedger());
+}
+
+void VisualManager::show(VisualSnapshot snapshot, FlashLedger &ledger)
+{
+    // windows only open in Operate mode, but previews show it at any time
+    snapshot.output = true;
+    const MusicalState &s = snapshot.state;
+    if (s.trackId.isEmpty() && s.playing == false)
+        m_music = m_widget != NULL ? tr("No music yet: start the playlist in the Live Music widget")
+                                   : tr("Add a Live Music widget: the visuals follow its music");
+    else
+    {
+        m_music = s.track.title.isEmpty() ? tr("Live music") : s.track.title;
+        if (s.track.artist.isEmpty() == false)
+            m_music += QStringLiteral(" \u2013 ") + s.track.artist;
+        m_music += QStringLiteral("  \u00b7  ") + (s.playing ? sectionName(s.section) : tr("stopped"));
+    }
     if (snapshot.venue != m_venue)
     {
         m_venue = snapshot.venue;
         arrange();
     }
-    const VisualPlan &plan = m_director.update(snapshot, m_widget->conceptEngine()->flashLedger());
+    const VisualPlan &plan = m_director.update(snapshot, ledger);
     if (m_thread->isRunning())
         m_thread->post(plan, MusicDataServer::instance()->nowMs());
+    MusicDataServer::instance()->setVisualState(m_scene->screens().isEmpty() ? QJsonObject() : stateJson());
 }
 
 void VisualManager::slotCheck()
 {
-    if (m_scene->screens().isEmpty())
-        return;
+    takeControls();
     followWidget();
-    if (m_widget == NULL || m_widget->conceptMode() == false)
+    const bool own = isUsed() && followsLights() == false;
+    if (own && m_ownTimer->isActive() == false)
     {
-        // nobody plans a show: idle card, or black
-        VisualSnapshot nothing;
-        nothing.show = false;
-        nothing.output = operate();
-        nothing.state.nowMs = MusicDataServer::instance()->nowMs();
-        nothing.state.dt = 0.1;
-        const VisualPlan &plan = m_director.update(nothing, m_ownLedger);
-        if (m_thread->isRunning())
-            m_thread->post(plan, nothing.state.nowMs);
+        m_own.reset(new MusicModeEngine());
+        MusicDataServer::instance()->takeEvents(m_consumer);    // too old
+        m_ownControls.clear();
+        m_ownTimer->start();
     }
+    else if (own == false && m_ownTimer->isActive())
+    {
+        m_ownTimer->stop();
+        m_own.reset();
+    }
+    if (m_scene->screens().isEmpty())
+        MusicDataServer::instance()->setVisualState(QJsonObject());
+    if (isUsed() == false)
+        return;
     watch();
     for (QMap<int, VisualWindow *>::const_iterator it = m_popOuts.constBegin(); it != m_popOuts.constEnd(); ++it)
         if (const ScreenSurface *s = m_scene->screen(it.key()))
@@ -314,12 +408,7 @@ void VisualManager::slotScreenRemoved(QScreen *screen)
 
 QString VisualManager::popOutTitle(const ScreenSurface &s) const
 {
-    QString title = tr("%1 - preview").arg(s.name);
-    if (operate() == false)
-        title += tr(" (the show starts in Operate mode)");
-    else if (m_widget != NULL && m_widget->liveEnabled() == false)
-        title += tr(" (LIVE is off)");
-    return title;
+    return tr("%1 - preview").arg(s.name);
 }
 
 void VisualManager::setPopOut(int id, bool open)
@@ -379,7 +468,7 @@ void VisualManager::arrange()
         if (on && takenState(screens.at(index)) < 2 && needed.contains(screens.at(index)) == false)
             needed << screens.at(index);
     }
-    const bool preview = m_previewers.isEmpty() == false && m_scene->isEnabled() && m_scene->screens().isEmpty() == false;
+    const bool preview = m_previewers.isEmpty() == false;
     const bool draw = needed.isEmpty() == false || preview;
     if (draw && (isSupported() == false || m_thread->begin(&m_error) == false))
         needed.clear();
@@ -477,6 +566,7 @@ void VisualManager::clearContents()
 {
     m_scene->clear();
     m_director = VisualDirector();
+    m_options = VisualOptions();
     slotSettings();
 }
 
@@ -538,8 +628,6 @@ QString VisualManager::statusText() const
         text += QStringLiteral("  \u00b7  %1: %2").arg(s.name, issue);
         break;
     }
-    if (m_widget != NULL && m_widget->showIssue() == VCLiveMusic::ClassicEngine)
-        text += tr("  \u00b7  the preset uses the classic engine: idle card only");
     return text;
 }
 

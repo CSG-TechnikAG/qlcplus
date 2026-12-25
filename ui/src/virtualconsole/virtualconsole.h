@@ -179,6 +179,7 @@ protected:
     QAction* m_addAnimationAction;
     QAction* m_addStageMapAction;
     QAction* m_addLiveMusicAction;
+    QAction* m_addVisualsAction;
 
     QAction* m_toolsSettingsAction;
     QAction* m_functionWizardAction;
@@ -254,6 +255,7 @@ public slots:
     void slotAddAnimation();
     void slotAddStageMap();
     void slotAddLiveMusic();
+    void slotAddVisuals();
 
     /*********************************************************************
      * Tools menu callbacks

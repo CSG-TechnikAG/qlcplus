@@ -363,7 +363,7 @@ Annotations override analysis (concept Section 18.4). Cue names `DROP`,
 | `palette_lock` | palette id or `NONE` |
 | `visuals` | `true` / `false`: open or close the windows on all screens (for a dark screen use `screens_blackout`) |
 | `screens_blackout`, `follow_light_blackout`, `visual_safe_mode`, `camera_hold` | `true` / `false` (latch), screens only |
-| `visual_master` | 0..1: brightness of all screens, until the preset changes |
+| `visual_master` | 0..1: brightness of all screens, until it is changed in the Visuals widget |
 | `scene_lock` | `VOID`, `TUNNEL`, `GEOMETRY`, `LATTICE`, `PARTICLES`, `FLUID`, `COSMOS`, `KALEIDO`, `FRACTAL`, `LIQUID`, `ORGANIC`, `GLITCH`, `SPECTRUM`, `RIG_ECHO`, `TYPO_SCENE`, or `NONE` to release |
 | `surface` | `{ "id": 2, "enabled": false }`: switch one screen on or off (ids: `visuals.surfaces` of the show state) |
 
@@ -398,7 +398,7 @@ messages; its decks fade out of the mix.
 | `show.state` | sent ~5 Hz to clients that subscribed with `{ "type": "subscribe", "events": ["show.state"] }`: `{ "tier": 2, "section": "DROP", "energyBand": 5, "look": "DROP_DRIVE", "palette": { "id": "UV_NIGHT", "colors": ["#3a00ff", …] }, "lightingMaster": 1, "bpm": 126.5, "pattern": "A", "style": "CLUB", "power": 0.82, "controls": { "energy": { "value": 0.8, "auto": 0.8, "max": 1, "manual": false }, … } }` – lets DJ software display what the lights do. Only sent while a Live Music widget runs the Music Mode engine (otherwise `GET /api/music/v1/state` returns an empty `show`) |
 
 `show.state` and `GET /api/music/v1/state` (`show`) carry an optional `visuals`
-object while the workspace has screens and a planned show runs:
+object while the workspace has screens:
 
 ```json
 "visuals": {
@@ -415,7 +415,8 @@ object while the workspace has screens and a planned show runs:
 
 `output`: `BLACK`, `IDLE`, `SHOW`, `PUNT` (emergency picture). `issue` tells in
 words why a screen is not online. `fps` and `quality` (`LOW`, `MEDIUM`, `HIGH`)
-are only there while windows are open.
+are only there while windows are open. The screens follow the music of the Live
+Music widget, also while its LIVE switch is off; then they never flash.
 
 ---
 

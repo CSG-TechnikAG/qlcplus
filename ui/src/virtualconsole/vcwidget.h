@@ -135,7 +135,8 @@ public:
         AnimationWidget,
         ClockWidget,
         StageMapWidget,
-        LiveMusicWidget
+        LiveMusicWidget,
+        VisualsWidget
     };
 
 public:

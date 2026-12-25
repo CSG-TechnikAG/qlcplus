@@ -134,7 +134,7 @@ int visualGenreFor(int genre, double confidence, int style);
 
 struct VisualSnapshot
 {
-    VisualSnapshot() : serial(0), show(true), output(false), genre(GenreUniversal), genreConfidence(0), venue(VenueClub),
+    VisualSnapshot() : serial(0), show(true), output(false), lightsOn(true), genre(GenreUniversal), genreConfidence(0), venue(VenueClub),
         layoutLevel(LayoutL0), lights(0), headLight(1), holdLook(false), freeze(false), djSpot(false),
         strobeHeld(false), blinderHeld(false), variety(false)
     {
@@ -144,7 +144,8 @@ struct VisualSnapshot
 
     quint32 serial;             //!< counts up with every frame of the engine
     bool show;                  //!< false: no planned show runs (no widget, classic engine)
-    bool output;                //!< the show is live
+    bool output;                //!< the screens may show something
+    bool lightsOn;              //!< the lamps follow the show as well: without them a screen never flashes
     MusicalState state;
     ShowPlan plan;
     LiveFeatures live;          //!< what is audible now

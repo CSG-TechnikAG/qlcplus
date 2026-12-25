@@ -2,9 +2,9 @@
   Q Light Controller Plus
   visualmanager.h
 
-  Brings the visuals together: listens to the Live Music widget that runs the
-  show, asks the Visual Director, keeps one window open per display that is
-  in use, and watches over all of it.
+  Brings the visuals together: always follows the music of the Live Music
+  widget, with its light show when it plans one, asks the Visual Director, keeps one window
+  open per display that is in use, and watches over all of it.
 
   Licensed under the Apache License, Version 2.0
 */
@@ -18,9 +18,12 @@
 #include <QMap>
 #include <QObject>
 #include <QPointer>
+#include <QScopedPointer>
 
 #include "doc.h"
+#include "mmtypes.h"
 #include "mmvisualdirector.h"
+#include "musicmodeengine.h"
 #include "screenscene.h"
 #include "visualthread.h"
 
@@ -46,6 +49,10 @@ public:
 
     /** OpenGL 3.3 is there. Without it there are no visuals; the lights go on. */
     bool isSupported() const;
+    /** The song the visuals follow now, for the user. */
+    QString musicText() const { return m_music; }
+    /** They share the show of a Live Music widget (it need not be switched on). */
+    bool followsLights() const;
     /** Screens with an open window. */
     int screensOnline() const;
     /** Why a screen shows nothing, empty = it is on. */
@@ -83,6 +90,8 @@ public slots:
 
 private slots:
     void slotSettings();
+    void slotOperatorControl(const QString &action, const QJsonValue &value);
+    void slotOwnFrame();
     void slotCloseVisuals();
     void slotEngineFrame(const MusicMode::VisualSnapshot &snapshot);
     void slotSceneChanged(bool edited);
@@ -92,6 +101,10 @@ private slots:
 
 private:
     void followWidget();
+    /** Somebody has screens or looks at the picture. */
+    bool isUsed() const { return m_scene->screens().isEmpty() == false || m_previewers.isEmpty() == false; }
+    void takeControls();
+    void show(MusicMode::VisualSnapshot snapshot, MusicMode::FlashLedger &ledger);
     /** Open and close windows, tell the render thread. */
     void arrange();
     bool operate() const { return m_doc->mode() == Doc::Operate; }
@@ -106,7 +119,14 @@ private:
     QPointer<VCLiveMusic> m_widget;
     MusicMode::VisualDirector m_director;
     MusicMode::VisualSettings m_settings;
-    MusicMode::FlashLedger m_ownLedger;     //!< while no show runs
+    /** While the Live Music widget runs the classic engine, which plans no
+     *  show: plans one for the same music, without lamps. */
+    QScopedPointer<MusicMode::MusicModeEngine> m_own;
+    QTimer *m_ownTimer;
+    int m_consumer;
+    QList<MusicMode::ControlCommand> m_ownControls;
+    QString m_music;
+    VisualOptions m_options;                //!< the ones in use
     int m_venue;
 
     VisualThread *m_thread;

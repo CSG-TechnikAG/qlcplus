@@ -63,24 +63,6 @@ class QXmlStreamWriter;
 #define KXMLQLCVCLiveMusicConcept         QStringLiteral("Concept")
 #define KXMLQLCVCLiveMusicConceptRole     QStringLiteral("Role")
 
-/** Settings of the screens (per preset). The screens themselves belong to the workspace. */
-struct LiveMusicVisualSettings
-{
-    quint32 families = 0xffffffffu;     //!< mask of MusicMode::SceneFamily: worlds that may be shown
-    double master = 1.0;                //!< 0..1
-    bool safeMode = false;              //!< no flashes, calm camera, darker
-    bool followBlackout = true;         //!< the BO button also darkens the screens
-    bool stoppedCard = false;           //!< nothing plays: idle card instead of black
-    bool idleCard = true;               //!< no planned show: idle card instead of black
-    bool preview = false;               //!< small picture in the widget
-
-    bool operator==(const LiveMusicVisualSettings &o) const
-    {
-        return families == o.families && master == o.master && safeMode == o.safeMode && followBlackout == o.followBlackout
-                && stoppedCard == o.stoppedCard && idleCard == o.idleCard && preview == o.preview;
-    }
-};
-
 /** Settings of the Music Mode concept engine (per preset). */
 struct LiveMusicConceptSettings
 {
@@ -118,7 +100,6 @@ struct LiveMusicConceptSettings
     double headSpeed;       //!< fastest movement of the moving heads, degrees per second
     double controls[MusicMode::CtlCount];   //!< live sliders set by hand, -1 = automatic
     bool showControls;      //!< the widget shows the live sliders
-    LiveMusicVisualSettings visuals;
     QHash<quint32, int> roles;      //!< fixture -> MusicMode::Role (absent = auto)
     QHash<quint32, int> classes;    //!< fixture -> MusicMode::FixtureClass (absent = auto)
 };
