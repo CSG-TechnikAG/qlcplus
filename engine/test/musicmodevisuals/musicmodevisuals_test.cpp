@@ -1,0 +1,853 @@
+/*
+  Q Light Controller Plus - Unit test
+  musicmodevisuals_test.cpp
+
+  Licensed under the Apache License, Version 2.0
+*/
+
+#include <QtTest>
+#include <QDir>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QTemporaryDir>
+#include <functional>
+#include <random>
+
+#include "qlcfixturedefcache.h"
+#include "qlcfixturemode.h"
+#include "qlcfixturedef.h"
+#include "qlcfile.h"
+#include "fixture.h"
+#include "doc.h"
+
+#include "musicmodeengine.h"
+#include "mmpackage.h"
+#include "mmstream.h"
+#include "mmvisual.h"
+#include "mmvisualdirector.h"
+#include "mmzip.h"
+
+#include "musicmodevisuals_test.h"
+#include "../common/resource_paths.h"
+
+using namespace MusicMode;
+
+namespace
+{
+/*****************************************************************************
+ * A made-up song: 128 BPM, two builds with drops, a breakdown between them
+ *****************************************************************************/
+const double kBpm = 128.0, kBeat = 60.0 / kBpm, kBar = 4.0 * kBeat;
+const double kBuild1 = 16 * kBar, kDrop1 = 24 * kBar, kBreak = 40 * kBar, kBuild2 = 56 * kBar, kDrop2 = 64 * kBar,
+             kOutro = 96 * kBar, kEnd = 104 * kBar;
+const qint64 kStart = 1000;     // time of the first message in ms
+
+QJsonObject section(double from, double to, const char *type, int occurrence)
+{
+    return QJsonObject{ { "startSec", from }, { "endSec", to }, { "type", type }, { "occurrence", occurrence },
+                        { "confidence", 0.95 } };
+}
+
+QJsonObject songAnalysis()
+{
+    QJsonArray energy, kicks, snares;
+    for (double t = 0.0; t < kEnd; t += 0.5)
+    {
+        const bool drop = (t >= kDrop1 && t < kBreak) || (t >= kDrop2 && t < kOutro);
+        const bool build = (t >= kBuild1 && t < kDrop1) || (t >= kBuild2 && t < kDrop2);
+        const double into = t < kBreak ? (t - kBuild1) / (kDrop1 - kBuild1) : (t - kBuild2) / (kDrop2 - kBuild2);
+        energy << (drop ? 0.97 : (build ? 0.4 + 0.4 * into : (t >= kBreak && t < kBuild2 ? 0.2 : 0.4)));
+    }
+    for (int beat = 0; beat * kBeat < kEnd; beat++)
+    {
+        const double t = beat * kBeat;
+        if (t < kBuild1 - 0.01 || (t >= kDrop1 - 0.01 && t < kBreak - 0.01) || t >= kDrop2 - 0.01)
+        {
+            kicks << t;
+            if (beat % 2 == 1)
+                snares << t;
+        }
+    }
+    QJsonObject o{ { "type", "track.analysis" }, { "trackId", "sha1:made-up" }, { "tier", 3 }, { "key", "8A" } };
+    o.insert("beatGrid", QJsonObject{ { "bpm", kBpm }, { "firstBeatSec", 0.0 }, { "beatsPerBar", 4 },
+                                      { "firstDownbeatIndex", 0 } });
+    o.insert("sections", QJsonArray{ section(0, kBuild1, "INTRO", 1), section(kBuild1, kDrop1, "BUILD", 1),
+                                     section(kDrop1, kBreak, "DROP", 1), section(kBreak, kBuild2, "BREAKDOWN", 1),
+                                     section(kBuild2, kDrop2, "BUILD", 2), section(kDrop2, kOutro, "DROP", 2),
+                                     section(kOutro, kEnd, "OUTRO", 1) });
+    o.insert("energy", QJsonObject{ { "hopSec", 0.5 }, { "values", energy } });
+    o.insert("onsets", QJsonObject{ { "kick", kicks }, { "snare", snares } });
+    o.insert("events", QJsonArray{
+                 QJsonObject{ { "type", "DROP_HIT" }, { "sec", kDrop1 }, { "confidence", 0.95 } },
+                 QJsonObject{ { "type", "DROP_HIT" }, { "sec", kDrop2 }, { "confidence", 0.95 } } });
+    o.insert("character", QJsonObject{ { "arousal", 0.85 }, { "valence", 0.6 }, { "genreFamily", "EDM" } });
+    return o;
+}
+
+QJsonObject deckState(const QString &id, double pos, double bpm, bool playing = true)
+{
+    QJsonObject o{ { "type", "deck.state" }, { "deck", 1 }, { "trackId", id }, { "playing", playing }, { "positionSec", pos },
+                   { "rate", 1.0 }, { "bpm", bpm }, { "isMaster", true }, { "channelFader", 1.0 }, { "onAir", true } };
+    return o;
+}
+
+/** The messages a player sends while a song runs from \a from to \a to. */
+MessageStream songStream(const QJsonObject &track, const QJsonObject &analysis, double bpm, double from, double to)
+{
+    MessageStream stream;
+    const QString id = track.value("id").toString();
+    stream.append(QJsonObject{ { "type", "hello" }, { "protocol", 1 },
+                               { "source", QJsonObject{ { "id", "dj" }, { "name", "test" }, { "kind", "dj" } } } }, "dj", kStart);
+    stream.append(QJsonObject{ { "type", "track.loaded" }, { "deck", 1 }, { "track", track } }, "dj", kStart);
+    if (analysis.isEmpty() == false)
+        stream.append(analysis, "dj", kStart);
+    for (int i = 0; from + i * 0.05 <= to; i++)
+        stream.append(deckState(id, from + i * 0.05, bpm), "dj", kStart + i * 50);
+    return stream;
+}
+
+QJsonObject madeUpTrack()
+{
+    return QJsonObject{ { "id", "sha1:made-up" }, { "title", "Made up" }, { "artist", "Nobody" }, { "bpm", kBpm },
+                        { "durationSec", kEnd } };
+}
+
+struct Frame
+{
+    double pos;             //!< in the song, seconds
+    const VisualSnapshot &v;
+    const VisualPlan &p;
+    const DmxFrame &dmx;
+};
+typedef std::function<void(const Frame &)> FrameCheck;
+
+/** Plays a stream like the widget does: about 30 frames per second, never quite even. */
+void play(Doc *doc, MusicModeEngine &engine, VisualDirector *director, MessageStream stream, double from, bool live,
+          const FrameCheck &check)
+{
+    SourceRegistry registry;
+    stream.rewind();
+    const VisualPlan none;
+    int i = 0;
+    for (qint64 now = stream.startMs(); now <= stream.endMs(); now += 32 + (i++ % 3))
+    {
+        QCOMPARE(stream.feed(registry, now), 0);
+        const DmxFrame dmx = engine.render(doc, registry, now, registry.takeEvents(), registry.takeControls(), LiveFeatures());
+        const VisualSnapshot v = engine.snapshot(live);
+        const VisualPlan &p = director != NULL ? director->update(v, engine.flashLedger()) : none;
+        check(Frame{ from + (now - kStart) / 1000.0, v, p, dmx });
+        if (QTest::currentTestFailed())
+            return;
+    }
+}
+
+/** Largest number of flashes in any second. */
+int busiest(const QList<Flash> &flashes)
+{
+    int most = 0;
+    for (const Flash &a : flashes)
+    {
+        int n = 0;
+        for (const Flash &b : flashes)
+            n += b.ms >= a.ms && b.ms - a.ms <= 1000 ? 1 : 0;
+        most = qMax(most, n);
+    }
+    return most;
+}
+}
+
+/*****************************************************************************
+ * Set up
+ *****************************************************************************/
+
+void MusicModeVisuals_Test::initTestCase()
+{
+    m_doc = new Doc(this);
+    QDir dir(INTERNAL_FIXTUREDIR);
+    dir.setFilter(QDir::Files);
+    dir.setNameFilters(QStringList() << QString("*%1").arg(KExtFixture));
+    QVERIFY(m_doc->fixtureDefCache()->loadMap(dir));
+}
+
+void MusicModeVisuals_Test::cleanupTestCase()
+{
+    delete m_doc;
+}
+
+void MusicModeVisuals_Test::init()
+{
+    m_doc->clearContents();
+}
+
+Fixture *MusicModeVisuals_Test::addFixture(const QString &manufacturer, const QString &model, const QString &modeName,
+                                           quint32 address)
+{
+    QLCFixtureDef *def = m_doc->fixtureDefCache()->fixtureDef(manufacturer, model);
+    QLCFixtureMode *mode = def != NULL ? def->mode(modeName) : NULL;
+    if (mode == NULL)
+        return NULL;
+    Fixture *fixture = new Fixture(m_doc);
+    fixture->setFixtureDefinition(def, mode);
+    fixture->setAddress(address);
+    fixture->setUniverse(0);
+    if (m_doc->addFixture(fixture))
+        return fixture;
+    delete fixture;
+    return NULL;
+}
+
+/** Four PARs, two moving heads and a strobe above a stage of 8 x 3 m. */
+void MusicModeVisuals_Test::setupRig(MusicModeEngine &engine)
+{
+    struct Lamp { const char *maker, *model, *mode; double x, y, z; };
+    const Lamp lamps[] = {
+        { "Showtec", "Compact Par 18 MKII", "6 Channel", 1, 1, 2 }, { "Showtec", "Compact Par 18 MKII", "6 Channel", 7, 1, 2 },
+        { "Showtec", "Compact Par 18 MKII", "6 Channel", 1, 2.5, 2 }, { "Showtec", "Compact Par 18 MKII", "6 Channel", 7, 2.5, 2 },
+        { "Lixada", "Mini Gobo Moving Head", "11 Channel", 3, 2.5, 2.6 }, { "Lixada", "Mini Gobo Moving Head", "11 Channel", 5, 2.5, 2.6 },
+        { "Varytec", "Colors NerveStrobe HP", "68 Channel", 4, 2, 2.4 } };
+    QList<RigFixtureConfig> configs;
+    QList<LayoutInput> layout;
+    quint32 address = 0;
+    for (const Lamp &l : lamps)
+    {
+        Fixture *f = addFixture(l.maker, l.model, l.mode, address);
+        QVERIFY2(f != NULL, l.model);
+        address += f->channels();
+        RigFixtureConfig c;
+        c.config.fixtureId = f->id();
+        c.config.allChannels = true;
+        configs << c;
+        LayoutInput li;
+        li.fixtureId = f->id();
+        li.hasPosition = li.hasHeight = true;
+        li.x = l.x;
+        li.y = l.y;
+        li.z = l.z;
+        layout << li;
+    }
+    RoomInput room;
+    room.valid = true;
+    room.stageWidth = room.maxX = 8.0;
+    room.stageDepth = 3.0;
+    room.maxY = 12.0;
+    engine.setFixtures(configs);
+    engine.setLayout(layout, room);
+    DirectorSettings ds;
+    ds.venue = VenueClub;
+    ds.fogHeatupSec = 0;
+    engine.setSettings(ds);
+}
+
+/*****************************************************************************
+ * One list of flashes for lights and screens (15.3, 25.6)
+ *****************************************************************************/
+
+void MusicModeVisuals_Test::ledgerCountsLights()
+{
+    FlashLedger l;
+    QVERIFY(l.addLights(1000, false, 3.0));
+    QVERIFY(l.addLights(1200, false, 3.0));
+    QVERIFY(l.addLights(1400, false, 3.0));
+    QVERIFY(l.addLights(1600, false, 3.0) == false);
+    QCOMPARE(l.lastSecond(1600), 3);
+    QVERIFY(l.addLights(2001, false, 3.0));
+    QCOMPARE(l.lastSecond(2001), 3);
+    // saturated red never flashes more than 3 times per second
+    l.clear();
+    for (int i = 0; i < 3; i++)
+        QVERIFY(l.addLights(1000 + 100 * i, true, 10.0));
+    QVERIFY(l.addLights(1300, true, 10.0) == false);
+    QVERIFY(l.addLights(1300, false, 10.0));
+}
+
+void MusicModeVisuals_Test::screensNeverFlashAlone()
+{
+    FlashLedger l;
+    QVERIFY(l.addScreens(1000, 1000, false, 3.0, false) == false);
+    QCOMPARE(l.lastSecond(1000), 0);
+    QVERIFY(l.addLights(2000, false, 3.0));
+    QVERIFY(l.addScreens(2010, 2010, false, 3.0, false));
+    QVERIFY(l.addScreens(2200, 2200, false, 3.0, false) == false);
+    // both together are one flash
+    QCOMPARE(l.lastSecond(2200), 1);
+    QCOMPARE(l.recent().first().sources, int(FlashLights | FlashScreens));
+    QCOMPARE(l.refusedScreens(), 2);
+}
+
+void MusicModeVisuals_Test::announcedFlashIsShared()
+{
+    FlashLedger l;
+    // the picture has to leave early, the lights follow with their planned hit
+    QVERIFY(l.addScreens(1100, 1000, false, 3.0, true));
+    QCOMPARE(l.lastSecond(1000), 1);
+    QVERIFY(l.addLights(1120, false, 3.0));
+    QCOMPARE(l.lastSecond(1120), 1);
+    QCOMPARE(l.recent().first().sources, int(FlashLights | FlashScreens));
+    // no place left: nothing may be announced
+    QVERIFY(l.addLights(1300, false, 3.0));
+    QVERIFY(l.addLights(1500, false, 3.0));
+    QVERIFY(l.addScreens(1700, 1600, false, 3.0, true) == false);
+    // too far ahead is a guess
+    l.clear();
+    QVERIFY(l.addScreens(3000, 1000, false, 3.0, true) == false);
+}
+
+void MusicModeVisuals_Test::screensTakeABreak()
+{
+    FlashLedger l;
+    qint64 last = 0, paused = 0;
+    for (qint64 t = 0; t < 20000; t += 400)
+    {
+        QVERIFY(l.addLights(t, false, 3.0));
+        if (l.addScreens(t, t, false, 3.0, false))
+        {
+            paused = qMax(paused, t - last);
+            last = t;
+        }
+        // never more than five seconds without a break
+        if (t > 4900 && t < 9000)
+            QVERIFY2(last <= 5000, qPrintable(QString::number(last)));
+    }
+    QVERIFY2(paused >= 4800, qPrintable(QString::number(paused)));
+    QVERIFY(last > 9000);
+}
+
+void MusicModeVisuals_Test::ledgerNeverExceedsTheLimit_data()
+{
+    QTest::addColumn<double>("cap");
+    QTest::newRow("no flashes") << 0.0;
+    QTest::newRow("one") << 1.0;
+    QTest::newRow("three") << 3.0;
+    QTest::newRow("expert") << 10.0;
+}
+
+void MusicModeVisuals_Test::ledgerNeverExceedsTheLimit()
+{
+    QFETCH(double, cap);
+    std::mt19937 random(7);
+    FlashLedger l;
+    QHash<qint64, Flash> all;
+    int shared = 0;
+    for (qint64 now = 0; now < 120000; now += 33)
+    {
+        if (random() % 4 == 0)
+            l.addLights(now, random() % 3 == 0, cap);
+        if (random() % 4 == 0)
+            l.addScreens(now + qint64(random() % 200), now, random() % 3 == 0, cap, random() % 2 == 0);
+        for (const Flash &f : l.recent())
+            all.insert(f.ms, f);
+    }
+    QList<Flash> flashes = all.values();
+    std::sort(flashes.begin(), flashes.end(), [](const Flash &a, const Flash &b) { return a.ms < b.ms; });
+    for (const Flash &f : flashes)
+        shared += f.sources == (FlashLights | FlashScreens) ? 1 : 0;
+    QVERIFY2(busiest(flashes) <= int(cap), qPrintable(QString::number(busiest(flashes))));
+    QCOMPARE(flashes.isEmpty(), cap < 1.0);
+    QCOMPARE(shared > 0, cap >= 1.0);
+}
+
+/*****************************************************************************
+ * Clock and settings
+ *****************************************************************************/
+
+void MusicModeVisuals_Test::clockNeverRunsBack()
+{
+    VisualClock clock;
+    std::mt19937 random(3);
+    double last = -1.0, worst = 0.0;
+    double nextSync = 0.0;
+    for (double ms = 0.0; ms < 20000.0; ms += 1000.0 / 60.0)
+    {
+        const double real = ms / 1000.0 * 128.0 / 60.0;
+        if (ms >= nextSync)
+        {
+            // the player reports with a little noise, like over a network
+            clock.sync(real + (int(random() % 100) - 50) / 2000.0, 128.0, true, false, qint64(ms));
+            nextSync = ms + 33.0;
+        }
+        const double beat = clock.beatAt(ms);
+        QVERIFY(beat >= last);
+        last = beat;
+        worst = qMax(worst, qAbs(beat - real));
+    }
+    QVERIFY2(worst < 0.06, qPrintable(QString::number(worst)));
+}
+
+void MusicModeVisuals_Test::clockJumps()
+{
+    VisualClock clock;
+    QVERIFY(clock.sync(100.0, 120.0, true, false, 1000));
+    QVERIFY(clock.sync(100.07, 120.0, true, false, 1033) == false);
+    // a hot cue back to the start is a cut, not a slow way back
+    QVERIFY(clock.sync(8.0, 120.0, true, false, 1066));
+    QCOMPARE(clock.beatAt(1066), 8.0);
+    QVERIFY(qAbs(clock.beatAt(1566) - 9.0) < 1e-6);
+    clock.sync(9.0, 120.0, false, false, 1566);
+    QVERIFY(qAbs(clock.beatAt(5000) - 9.0) < 1e-6);
+}
+
+void MusicModeVisuals_Test::settingsByName()
+{
+    VisualSettings s;
+    QVERIFY(s.set("scene_prepare_ahead", 4));
+    QCOMPARE(s.scenePrepareBars, 4.0);
+    QVERIFY(s.set("pattern_area_moving_max", 0.9));
+    QCOMPARE(s.patternAreaMoving, 0.25);    // a safety limit can only get stricter
+    QVERIFY(s.set("apl_caps", QJsonArray{ 0.01, 0.02, 0.03, 0.04, 0.05, 0.06 }));
+    QCOMPARE(s.aplCaps[5], 0.06);
+    QVERIFY(s.set("stopped_look", "idle card"));
+    QVERIFY(s.stoppedIdleCard);
+    QVERIFY(s.set("no_such_thing", 1) == false);
+    QVERIFY(s.set("apl_caps", 1) == false);
+    for (int i = 0; i < SceneFamilyCount; i++)
+        QCOMPARE(sceneFamilyFromName(sceneFamilyName(i)), i);
+}
+
+void MusicModeVisuals_Test::streamRoundTrip()
+{
+    QTemporaryDir dir;
+    const QString path = dir.filePath("song.jsonl");
+    const MessageStream stream = songStream(madeUpTrack(), songAnalysis(), kBpm, 0.0, 2.0);
+    QVERIFY(stream.save(path));
+    MessageStream loaded;
+    QString error;
+    QVERIFY2(loaded.load(path, &error), qPrintable(error));
+    QCOMPARE(loaded.count(), stream.count());
+    QCOMPARE(loaded.endMs(), stream.endMs());
+    SourceRegistry registry;
+    QCOMPARE(loaded.feed(registry, loaded.endMs()), 0);
+    QVERIFY(loaded.atEnd());
+    QVERIFY(registry.hasAnalysis("sha1:made-up"));
+    QCOMPARE(registry.sources().first().kind, QString("dj"));
+
+    QFile file(path);
+    QVERIFY(file.open(QIODevice::Append));
+    file.write("{\"type\":\"deck.state\",\"atMs\":1}\n");
+    file.close();
+    QVERIFY(loaded.load(path, &error) == false);
+    QVERIFY(error.contains("back in time"));
+}
+
+/*****************************************************************************
+ * The Visual Director
+ *****************************************************************************/
+
+/** The screens may not change a single value of the lights. */
+void MusicModeVisuals_Test::lightsStayTheSame()
+{
+    const MessageStream stream = songStream(madeUpTrack(), songAnalysis(), kBpm, 0.0, kEnd - 1.0);
+    QList<DmxFrame> alone;
+    {
+        MusicModeEngine engine;
+        setupRig(engine);
+        play(m_doc, engine, NULL, stream, 0.0, true, [&](const Frame &f) { alone << f.dmx; });
+    }
+    m_doc->clearContents();
+    MusicModeEngine engine;
+    setupRig(engine);
+    VisualDirector director;
+    VisualSettings settings;
+    settings.screenLatencyMs = 60;
+    director.setSettings(settings);
+    int i = 0, shared = 0;
+    play(m_doc, engine, &director, stream, 0.0, true, [&](const Frame &f)
+    {
+        QVERIFY(i < alone.size());
+        QVERIFY2(f.dmx == alone.at(i++), qPrintable(QString("%1 s").arg(f.pos)));
+        for (const Flash &flash : f.v.flashes)
+            shared += flash.sources == (FlashLights | FlashScreens) ? 1 : 0;
+    });
+    QVERIFY(shared > 0);
+}
+
+/** V1: dark together with the lights, then the hit on the downbeat. */
+void MusicModeVisuals_Test::dropWithAnalysis()
+{
+    MusicModeEngine engine;
+    setupRig(engine);
+    VisualDirector director;
+    VisualSettings settings;
+    settings.screenLatencyMs = 50;
+    director.setSettings(settings);
+    QList<VisualAccent> hits;
+    QList<qint64> sent;
+    int dark = 0, prepared = 0;
+    QMap<qint64, Flash> flashes;    // the last state counts: the lights join later
+    play(m_doc, engine, &director, songStream(madeUpTrack(), songAnalysis(), kBpm, 0.0, kEnd - 1.0), 0.0, true,
+         [&](const Frame &f)
+    {
+        // black exactly as long as the lights have their dark moment
+        const bool suck = f.v.plan.look == LookPredropSuck || f.v.plan.look == LookCutBlack;
+        QCOMPARE(f.p.output == OutBlack, suck);
+        dark += suck ? 1 : 0;
+        if (f.pos > kDrop1 - 3.5 && f.pos < kDrop1 - 0.1)
+        {
+            // the world of the drop is ready before it is needed
+            QVERIFY2(f.p.hasNext, qPrintable(QString::number(f.pos)));
+            prepared++;
+        }
+        for (const VisualAccent &a : f.p.accents)
+        {
+            if (a.name == "DROP_HIT")
+            {
+                hits << a;
+                sent << f.v.nowMs();
+            }
+            else
+                QVERIFY2(a.flash == false || a.hook == HookHit || a.name == "FLASH", qPrintable(a.name));
+        }
+        for (const Flash &flash : f.v.flashes)
+            flashes.insert(flash.ms, flash);
+    });
+    QCOMPARE(hits.size(), 2);
+    QVERIFY(dark > 5);
+    QVERIFY(prepared > 50);
+    const double drops[2] = { kDrop1, kDrop2 };
+    for (int i = 0; i < 2; i++)
+    {
+        // on the downbeat, and early enough for the slowest screen
+        QVERIFY2(qAbs((hits.at(i).ms - kStart) / 1000.0 - drops[i]) < 0.017, qPrintable(QString::number(hits.at(i).ms)));
+        QVERIFY(hits.at(i).ms - sent.at(i) >= settings.screenLatencyMs);
+        QVERIFY(hits.at(i).opens && hits.at(i).flash);
+    }
+    QVERIFY(busiest(flashes.values()) <= 3);
+}
+
+/** V2: without an analysis nothing goes dark ahead of time. */
+void MusicModeVisuals_Test::dropWithoutAnalysis()
+{
+    MusicModeEngine engine;
+    setupRig(engine);
+    VisualDirector director;
+    int frames = 0;
+    play(m_doc, engine, &director, songStream(madeUpTrack(), QJsonObject(), kBpm, 0.0, 60.0), 0.0, true, [&](const Frame &f)
+    {
+        if (f.v.plan.look != LookCutBlack && f.v.plan.look != LookStopped)
+            QVERIFY2(f.p.output != OutBlack, qPrintable(QString("%1 %2").arg(f.pos).arg(f.v.plan.lookLabel)));
+        QVERIFY(f.p.hasNext == false);
+        if (f.p.sceneChanged && frames > 10)
+            QVERIFY2(f.v.state.isBeat || f.p.transition != TransitionCut, qPrintable(QString::number(f.pos)));
+        frames++;
+    });
+    QVERIFY(frames > 1000);
+}
+
+/** Switches of the operator, the live switch and the transport (V18, V19, 22). */
+void MusicModeVisuals_Test::outputFollowsTheShow()
+{
+    MusicModeEngine engine;
+    setupRig(engine);
+    VisualDirector director;
+    SourceRegistry registry;
+    qint64 now = 0;
+    double pos = kDrop1 + 4 * kBar;
+    registry.ingest(songAnalysis(), "dj", now);
+    auto run = [&](double seconds, bool playing = true, bool live = true) -> VisualPlan
+    {
+        for (double t = 0; t < seconds; t += 0.033)
+        {
+            now += 33;
+            pos += playing ? 0.033 : 0.0;
+            registry.ingest(deckState("sha1:made-up", pos, kBpm, playing), "dj", now);
+            engine.render(m_doc, registry, now, registry.takeEvents(), registry.takeControls(), LiveFeatures());
+            director.update(engine.snapshot(live), engine.flashLedger());
+        }
+        return director.plan();
+    };
+    QCOMPARE(run(2.0).output, int(OutShow));
+    const SceneCard world = director.plan().scene;
+
+    engine.control("blackout", true);
+    VisualPlan p = run(0.03);
+    QCOMPARE(p.output, int(OutBlack));
+    QCOMPARE(p.fadeSec, 0.0);
+    engine.control("house_lights", true);
+    p = run(0.1);
+    QCOMPARE(p.output, int(OutIdle));       // the way out of the room comes first
+    QVERIFY(p.aplCap <= 0.03);
+    engine.control("house_lights", false);
+    engine.control("blackout", false);
+    p = run(0.1);
+    QCOMPARE(p.output, int(OutShow));
+    QVERIFY(p.scene.sameWorld(world));
+
+    // blackout for the lights only
+    VisualSettings settings;
+    settings.followLightBlackout = false;
+    director.setSettings(settings);
+    run(2.0, false);
+    engine.control("blackout", true);
+    QCOMPARE(run(1.0).output, int(OutShow));
+    engine.control("blackout", false);
+
+    p = run(0.1, true, false);
+    QCOMPARE(p.output, int(OutBlack));
+    QVERIFY(p.fadeSec > 0.0 && p.fadeSec <= 1.0);
+    QCOMPARE(run(0.1).output, int(OutShow));
+
+    // paused: calm, but not frozen and not gone
+    p = run(1.0, false);
+    QCOMPARE(engine.plan().look, int(LookPaused));
+    QCOMPARE(p.output, int(OutShow));
+    QCOMPARE(p.timeScale, 0.0);
+    QVERIFY(p.aplCap <= 0.08 + 1e-9);
+    QVERIFY(run(1.0).timeScale > 0.9);
+
+    engine.control("punt", true);
+    QCOMPARE(run(0.1).output, int(OutPunt));
+    engine.control("punt", false);
+
+    // no widget with a planned show
+    VisualSnapshot nothing;
+    nothing.show = false;
+    nothing.output = true;
+    nothing.state.nowMs = now + 33;
+    QCOMPARE(director.update(nothing, engine.flashLedger()).output, int(OutIdle));
+}
+
+void MusicModeVisuals_Test::counterpoint()
+{
+    MusicModeEngine engine;
+    setupRig(engine);
+    VisualDirector director;
+    QHash<QString, int> seen;
+    int step = 0;
+    play(m_doc, engine, &director, songStream(madeUpTrack(), songAnalysis(), kBpm, kDrop2, kDrop2 + 30.0), kDrop2, true,
+         [&](const Frame &f)
+    {
+        const double t = f.pos - kDrop2;
+        const char *held[] = { "strobe", "blinder", "dj_spot" };
+        if (step < 3 && t > 6.0 + 7.0 * step)
+            engine.control(held[step++], true);
+        else if (step > 0 && t > 6.5 + 7.0 * (step - 1) && t < 6.6 + 7.0 * (step - 1))
+            engine.control(held[step - 1], false);
+        const bool rest = f.v.strobeHeld || f.v.blinderHeld || f.v.djSpot || f.v.plan.look == LookStrobeStorm;
+        QCOMPARE(f.p.coupling == CoupleCounterpoint, rest);
+        if (rest)
+            QVERIFY(f.p.aplCap <= 0.08 + 1e-9);
+        seen[couplingModeName(f.p.coupling)]++;
+    });
+    QVERIFY(seen.value("COUNTERPOINT") > 20);
+    QVERIFY(seen.value("COMPLEMENT") > 100);
+}
+
+void MusicModeVisuals_Test::brightnessLimits()
+{
+    const double caps[6] = { 0.03, 0.08, 0.15, 0.25, 0.35, 0.50 }, peaks[6] = { 0.05, 0.12, 0.25, 0.40, 0.55, 0.70 };
+    for (int venue : { VenueHome, VenueClub })
+    {
+        m_doc->clearContents();
+        MusicModeEngine engine;
+        setupRig(engine);
+        DirectorSettings ds = engine.settings();
+        ds.venue = venue;
+        engine.setSettings(ds);
+        engine.control("safe_mode", venue == VenueHome);
+        VisualDirector director;
+        const double factor = venue == VenueHome ? 0.7 * 0.7 : 1.0;
+        double best = 0.0;
+        play(m_doc, engine, &director, songStream(madeUpTrack(), songAnalysis(), kBpm, kBuild1, kBreak + 20.0), kBuild1, true,
+             [&](const Frame &f)
+        {
+            const int band = f.v.plan.energyBand;
+            QVERIFY(f.p.aplCap <= caps[band] * factor + 1e-9);
+            QVERIFY(f.p.aplPeak <= peaks[band] * factor + 1e-9);
+            QCOMPARE(f.p.strictComfort, venue == VenueHome);
+            if (venue == VenueHome)
+                for (const VisualAccent &a : f.p.accents)
+                    QVERIFY(a.flash == false);      // safe mode: no flashes at all
+            best = qMax(best, f.p.aplCap);
+        });
+        QVERIFY2(best > 0.2 * factor, qPrintable(QString::number(best)));
+    }
+}
+
+void MusicModeVisuals_Test::settingsWaitForThePhrase()
+{
+    MusicModeEngine engine;
+    setupRig(engine);
+    VisualDirector director;
+    bool changed = false;
+    double since = -1.0;
+    play(m_doc, engine, &director, songStream(madeUpTrack(), songAnalysis(), kBpm, kDrop1 + 1.0, kDrop1 + 20.0), kDrop1 + 1.0, true,
+         [&](const Frame &f)
+    {
+        if (changed == false && f.pos > kDrop1 + 3.0)
+        {
+            VisualSettings s;
+            s.master = 0.5;
+            director.setSettings(s);
+            changed = true;
+        }
+        if (since < 0.0 && f.p.level < 0.6)
+        {
+            since = f.pos;
+            QVERIFY(f.v.state.isPhraseStart);
+        }
+    });
+    QVERIFY2(since > kDrop1 + 3.0, qPrintable(QString::number(since)));
+}
+
+/** The same music brings the same world back, other peaks get another one. */
+void MusicModeVisuals_Test::partsKeepTheirWorld()
+{
+    QJsonObject analysis = songAnalysis();
+    auto span = [](double from, double to, const char *id)
+    {
+        return QJsonObject{ { "startSec", from }, { "endSec", to }, { "id", id }, { "variant", 0 }, { "similarity", 1.0 },
+                            { "confidence", 0.9 } };
+    };
+    analysis.insert("patterns", QJsonObject{ { "overall", QJsonArray{
+        span(kDrop1, kBreak, "A"), span(kDrop2, kDrop2 + 16 * kBar, "A") } } });
+    MusicModeEngine engine;
+    setupRig(engine);
+    VisualDirector director;
+    QMap<QString, SceneCard> worlds;
+    int cuts = 0;
+    play(m_doc, engine, &director, songStream(madeUpTrack(), analysis, kBpm, 0.0, kOutro - 1.0), 0.0, true, [&](const Frame &f)
+    {
+        const auto middle = [&f](double from, double to) { return f.pos > from + 2.0 && f.pos < to - 4.0; };
+        const char *part = middle(kDrop1, kBreak) ? "drop1" : (middle(kDrop2, kDrop2 + 16 * kBar) ? "drop2"
+                         : (middle(kBreak, kBuild2) ? "break" : (middle(kBuild1, kDrop1) ? "build1"
+                         : (middle(kBuild2, kDrop2) ? "build2" : ""))));
+        cuts += f.p.sceneChanged ? 1 : 0;
+        if (*part == 0 || f.v.plan.look == LookTechnoTunnel || f.v.plan.look == LookStrobeStorm)
+            return;
+        if (worlds.contains(part))
+            QVERIFY2(worlds.value(part).sameWorld(f.p.scene), part);    // stays for the whole part
+        worlds.insert(part, f.p.scene);
+    });
+    QCOMPARE(worlds.size(), 5);
+    QVERIFY(worlds.value("drop1").sameWorld(worlds.value("drop2")));
+    QVERIFY(worlds.value("build1").sameWorld(worlds.value("build2")));
+    QVERIFY(worlds.value("break").family != worlds.value("drop1").family);
+    QVERIFY(cuts >= 5 && cuts <= 12);
+}
+
+/** V17: the same recording gives the same decisions, also after saving it. */
+void MusicModeVisuals_Test::sameStreamSamePlan()
+{
+    QTemporaryDir dir;
+    MessageStream stream = songStream(madeUpTrack(), songAnalysis(), kBpm, 0.0, kBreak + 5.0);
+    QByteArray runs[2];
+    for (QByteArray &run : runs)
+    {
+        MusicModeEngine engine;
+        setupRig(engine);
+        VisualDirector director;
+        play(m_doc, engine, &director, stream, 0.0, true,
+             [&](const Frame &f) { run += QJsonDocument(f.p.toJson()).toJson(QJsonDocument::Compact) + '\n'; });
+        QVERIFY(stream.save(dir.filePath("s.jsonl")));
+        MessageStream loaded;
+        QVERIFY(loaded.load(dir.filePath("s.jsonl")));
+        stream = loaded;
+        m_doc->clearContents();
+    }
+    QVERIFY(runs[0].size() > 100000);
+    QCOMPARE(runs[0], runs[1]);
+}
+
+/*****************************************************************************
+ * Real songs (24.2). Their recordings stay on the PC of the user: the stream
+ * is built from the packages in MUSICMODE_REFERENCE, without it they are skipped.
+ *****************************************************************************/
+
+void MusicModeVisuals_Test::referenceSongs_data()
+{
+    QTest::addColumn<QString>("file");
+    QTest::addColumn<QString>("genre");
+    QTest::addColumn<bool>("peaks");        // has to have builds and drops
+    // stand-ins until "Love Story" and the Hardtekk remix of "L'Amour Toujours" are analysed
+    QTest::newRow("Love Story (stand-in)") << "Whitney Houston - I Wanna Dance with Somebody" << "" << false;
+    QTest::newRow("L'Amour Toujours Hardtekk (stand-in)") << "Gigi D'Agostino - L'amour Toujours" << "HARD" << true;
+    QTest::newRow("Singularity") << "Stephan Bodzin - Singularity" << "" << true;
+    QTest::newRow("Losing It") << "FISHER - Losing It" << "" << true;
+    QTest::newRow("Bohemian Rhapsody") << "Queen - Bohemian Rhapsody" << "" << false;
+}
+
+void MusicModeVisuals_Test::referenceSongs()
+{
+    QFETCH(QString, file);
+    QFETCH(QString, genre);
+    QFETCH(bool, peaks);
+    const QString root = qEnvironmentVariable("MUSICMODE_REFERENCE");
+    if (root.isEmpty())
+        QSKIP("set MUSICMODE_REFERENCE to a folder with Stem Mixer packages");
+    QString path;
+    QDirIterator it(root, { file + "*.smpkg" }, QDir::Files, QDirIterator::Subdirectories);
+    if (it.hasNext())
+        path = it.next();
+    if (path.isEmpty())
+        QSKIP(qPrintable("no package of " + file));
+
+    const SongPackage pkg = SongPackage::load(path);
+    QVERIFY2(pkg.valid, qPrintable(pkg.error));
+    ZipArchive zip;
+    QVERIFY(zip.open(path));
+    const QJsonObject show = QJsonDocument::fromJson(zip.read("lightshow.json")).object();
+    QJsonObject analysis = show.value("analysis").toObject(), track = show.value("track").toObject();
+    QVERIFY(analysis.isEmpty() == false);
+    analysis.insert("type", "track.analysis");
+    analysis.insert("trackId", track.value("id"));
+    const MessageStream stream = songStream(track, analysis, pkg.analysis.grid.bpm, 0.0, pkg.durationSec - 0.5);
+
+    MusicModeEngine engine;
+    setupRig(engine);
+    if (genre.isEmpty() == false)
+        engine.control("genre_override", genre);
+    VisualDirector director;
+    VisualSettings settings;
+    settings.screenLatencyMs = 40;
+    director.setSettings(settings);
+    int hits = 0, flashesOnScreen = 0, changes = 0;
+    double lastChange = -100.0, closest = 100.0;
+    QMap<QString, int> families;
+    QMap<qint64, Flash> flashes;    // the last state counts: the lights join later
+    QFile report(qEnvironmentVariable("MUSICMODE_VISUAL_REPORT"));
+    if (report.fileName().isEmpty() == false)
+    {
+        report.setFileName(report.fileName() + "/" + QString(QTest::currentDataTag()).remove('\'') + ".jsonl");
+        QVERIFY(report.open(QIODevice::WriteOnly));
+    }
+    play(m_doc, engine, &director, stream, 0.0, true, [&](const Frame &f)
+    {
+        const double caps[6] = { 0.03, 0.08, 0.15, 0.25, 0.35, 0.50 };
+        QVERIFY(f.p.aplCap <= caps[qBound(0, f.v.plan.energyBand, 5)] + 1e-9);
+        QCOMPARE(f.p.output == OutBlack, f.v.plan.look == LookPredropSuck || f.v.plan.look == LookCutBlack
+                 || f.v.plan.look == LookStopped);
+        QCOMPARE(f.p.palette.id, f.v.plan.palette.id);
+        for (const VisualAccent &a : f.p.accents)
+        {
+            hits += a.name == "DROP_HIT" ? 1 : 0;
+            flashesOnScreen += a.flash ? 1 : 0;
+        }
+        for (const Flash &flash : f.v.flashes)
+            flashes.insert(flash.ms, flash);
+        if (f.p.sceneChanged)
+        {
+            changes++;
+            closest = qMin(closest, f.pos - lastChange);
+            lastChange = f.pos;
+            // no jumps between the beats
+            if (f.p.transition == TransitionCut && f.pos > 1.0)
+                QVERIFY2(f.v.state.isBeat || f.v.state.sectionChanged || f.p.jumped, qPrintable(QString::number(f.pos)));
+        }
+        families[sceneFamilyName(f.p.scene.family)]++;
+        if (report.isOpen() && (f.p.sceneChanged || f.p.accents.isEmpty() == false))
+            report.write(QJsonDocument(f.p.toJson()).toJson(QJsonDocument::Compact) + '\n');
+    });
+    QVERIFY2(busiest(flashes.values()) <= 3, qPrintable(QString::number(busiest(flashes.values()))));
+    int alone = 0;
+    for (const Flash &flash : flashes)
+        alone += flash.sources & FlashLights ? 0 : 1;
+    QCOMPARE(alone, 0);
+    QCOMPARE(hits > 0, peaks);
+    QVERIFY(changes >= 4);
+    QVERIFY(families.size() >= 2);
+    // the world belongs to the part of the song: it never flips to and fro
+    QVERIFY2(closest > 3.0, qPrintable(QString::number(closest)));
+    qInfo().noquote() << QTest::currentDataTag() << "hits" << hits << "screen flashes" << flashesOnScreen << "of" << flashes.size()
+                      << "scene changes" << changes << families;
+}
+
+QTEST_GUILESS_MAIN(MusicModeVisuals_Test)

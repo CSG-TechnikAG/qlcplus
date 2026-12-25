@@ -9,6 +9,7 @@
 
 #include <QtTest>
 #include <QSettings>
+#include <QTemporaryDir>
 
 #include "preview3d_test.h"
 #include "preview3drenderbackend.h"
@@ -36,6 +37,13 @@ void Preview3D_Test::backendNamesRoundTrip()
 
 void Preview3D_Test::settingsRoundTrip()
 {
+    // without an organisation QSettings keeps nothing; a file of our own
+    // leaves the settings of the user alone
+    QTemporaryDir dir;
+    QCoreApplication::setOrganizationName("qlcplus-test");
+    QSettings::setDefaultFormat(QSettings::IniFormat);
+    QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, dir.path());
+
     QSettings settings;
     const QVariant oldRenderer = settings.value("preview3d/renderer");
     const QVariant oldQuality = settings.value("preview3d/quality");

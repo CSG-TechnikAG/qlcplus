@@ -20,8 +20,10 @@
 #include <QList>
 #include <QMap>
 #include <QPair>
+#include <QSharedPointer>
 
 #include "mmdirector.h"
+#include "mmflash.h"
 #include "mmrig.h"
 #include "mmstate.h"
 
@@ -48,11 +50,13 @@ public:
     Renderer();
 
     void reset();
+    /** Share the list of flashes with the screens (every renderer starts with its own). */
+    void setLedger(const QSharedPointer<FlashLedger> &ledger) { m_ledger = ledger; }
     DmxFrame render(const ShowPlan &directed, const MusicalState &state, const Rig &rig);
 
     QList<FixtureOutput> outputs() const { return m_outputs; }
     /** Large-area flashes in the last second (safety monitor). */
-    int flashesLastSecond(qint64 nowMs) const;
+    int flashesLastSecond(qint64 nowMs) const { return m_ledger->lastSecond(nowMs); }
     int suppressedFlashes() const { return m_suppressed; }
     /** A target on the stage whose beam would go on at eye height into the crowd is moved to the floor. */
     Vec3 clearOfCrowd(const RigFixture &rf, const Vec3 &target, const Rig &rig) const;
@@ -180,7 +184,7 @@ private:
     QHash<QByteArray, double> m_travel;             //!< degrees per cycle / longest step of a movement
     qint64 m_testSinceMs;
     double m_lastCycleRate;                         //!< movement cycles per beat
-    QList<qint64> m_globalFlashes;
+    QSharedPointer<FlashLedger> m_ledger;           //!< large-area flashes of lights and screens
     int m_suppressed;
     double m_focusTestDistance = -1.0;
 

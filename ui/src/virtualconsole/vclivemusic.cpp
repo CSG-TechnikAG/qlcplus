@@ -12,6 +12,7 @@
 #include <QJsonObject>
 #include <QJsonValue>
 #include <QLabel>
+#include <QMetaMethod>
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPainterPath>
@@ -51,6 +52,7 @@
 #include "musicshowlist.h"
 #include "musicfocusdialog.h"
 #include "musicmodeengine.h"
+#include "mmvisual.h"
 #include "doc.h"
 
 const quint8 VCLiveMusic::enableInputSourceId = 0;
@@ -2118,6 +2120,10 @@ void VCLiveMusic::renderConcept(bool output)
     musical.insert("genre", MusicMode::genreName(s.genre));
     musical.insert("output", output);
     hub->publishShowState(m_concept->showStateJson(), musical);
+
+    static const QMetaMethod frameSignal = QMetaMethod::fromSignal(&VCLiveMusic::engineFrame);
+    if (isSignalConnected(frameSignal))
+        emit engineFrame(m_concept->snapshot(output && m_liveEnabled));
 
     updateConceptUI();
 }

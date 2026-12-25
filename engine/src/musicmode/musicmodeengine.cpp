@@ -6,6 +6,7 @@
 */
 
 #include "musicmodeengine.h"
+#include "mmvisual.h"
 #include "doc.h"
 
 namespace MusicMode
@@ -13,8 +14,11 @@ namespace MusicMode
 
 MusicModeEngine::MusicModeEngine()
     : m_rigDirty(true)
+    , m_ledger(new FlashLedger())
     , m_lastFrameMs(-1)
+    , m_serial(0)
 {
+    m_renderer.setLedger(m_ledger);
 }
 
 void MusicModeEngine::setFixtures(const QList<RigFixtureConfig> &configs)
@@ -40,6 +44,7 @@ void MusicModeEngine::reset()
     m_builder.reset();
     m_director.reset();
     m_renderer.reset();
+    m_ledger->clear();
     m_lastFrameMs = -1;
 }
 
@@ -75,6 +80,7 @@ DmxFrame MusicModeEngine::render(Doc *doc, const SourceRegistry &registry, qint6
 
     const MusicalState &s = m_builder.update(registry, nowMs, events, localFeatures);
     const ShowPlan &p = m_director.update(s, m_rig);
+    m_serial++;
     return m_renderer.render(p, s, m_rig);
 }
 
@@ -85,6 +91,33 @@ QJsonObject MusicModeEngine::showStateJson() const
     o.insert("fixtures", m_rig.count());
     o.insert("suppressedFlashes", m_renderer.suppressedFlashes());
     return o;
+}
+
+VisualSnapshot MusicModeEngine::snapshot(bool output) const
+{
+    const DirectorSettings settings = m_director.settings();
+    VisualSnapshot v;
+    v.serial = m_serial;
+    v.output = output;
+    v.state = m_builder.state();
+    v.plan = m_director.plan();
+    v.live = m_builder.live();
+    v.fixtures = m_renderer.outputs();
+    v.genre = effectiveGenre(settings, v.state, v.plan.moment, &v.genreConfidence);
+    v.venue = settings.venue;
+    v.variety = settings.variety;
+    v.layoutLevel = m_rig.layoutLevel();
+    v.lights = m_rig.count();
+    v.headLight = m_renderer.headLight();
+    v.holdLook = m_director.holdLook() || m_director.autoMode() == false;
+    v.freeze = m_director.movementFreeze();
+    v.djSpot = m_director.djSpot();
+    v.strobeHeld = m_director.strobeHeld();
+    v.blinderHeld = m_director.blinderHeld();
+    for (int c = 0; c < CtlCount; c++)
+        v.controls[c] = m_director.control(c);
+    v.flashes = m_ledger->recent();
+    return v;
 }
 
 QStringList MusicModeEngine::rigSummary() const

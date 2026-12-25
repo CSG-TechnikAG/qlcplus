@@ -48,6 +48,10 @@ add_library(${module_name} SHARED
     musicmode/mmcontrols.cpp musicmode/mmcontrols.h
     musicmode/mmstyles.cpp musicmode/mmstyles.h
     musicmode/mmrender.cpp musicmode/mmrender.h
+    musicmode/mmflash.cpp musicmode/mmflash.h
+    musicmode/mmvisual.cpp musicmode/mmvisual.h
+    musicmode/mmvisualdirector.cpp musicmode/mmvisualdirector.h
+    musicmode/mmstream.cpp musicmode/mmstream.h
     musicmode/mmfocus.cpp musicmode/mmfocus.h
     musicmode/mmstageplay.cpp
     musicmode/mmpaths.cpp musicmode/mmpaths.h

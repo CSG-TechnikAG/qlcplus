@@ -293,6 +293,7 @@ static const double kFollowGain = 8.0;
  *****************************************************************************/
 
 Renderer::Renderer()
+    : m_ledger(new FlashLedger())
 {
     reset();
 }
@@ -324,19 +325,10 @@ void Renderer::reset()
     m_hopDirect = false;
     m_moveKey.clear();
     m_otherLight = 0.0;
-    m_globalFlashes.clear();
+    m_ledger->clearLights();
     m_suppressed = 0;
     m_state.clear();
     m_outputs.clear();
-}
-
-int Renderer::flashesLastSecond(qint64 nowMs) const
-{
-    int n = 0;
-    for (qint64 t : m_globalFlashes)
-        if (nowMs - t <= 1000)
-            n++;
-    return n;
 }
 
 /** Looks without music: the picture stands still and nothing follows a beat. */
@@ -1960,8 +1952,6 @@ DmxFrame Renderer::render(const ShowPlan &directed, const MusicalState &s, const
 
     // --- safety limiter: flash caps (19.1) ---
     const double cap = qMin(plan.flashCapHz, 10.0);
-    while (m_globalFlashes.isEmpty() == false && s.nowMs - m_globalFlashes.first() > 1000)
-        m_globalFlashes.removeFirst();
     double risingWeight = 0;
     QList<int> rising;
     for (int i = 0; i < pend.size(); i++)
@@ -1979,10 +1969,8 @@ DmxFrame Renderer::render(const ShowPlan &directed, const MusicalState &s, const
     bool groupRed = false;
     for (int i : rising)
         groupRed = groupRed || pend[i].red;
-    const double groupCap = groupRed ? qMin(cap, 3.0) : cap;
-    const bool groupAllowed = groupFlash == false || flashesLastSecond(s.nowMs) < int(std::floor(groupCap + 1e-6));
-    if (groupFlash && groupAllowed)
-        m_globalFlashes << s.nowMs;
+    // one list for the lights and the screens
+    const bool groupAllowed = groupFlash == false || m_ledger->addLights(s.nowMs, groupRed, cap);
 
     for (int i = 0; i < pend.size(); i++)
     {

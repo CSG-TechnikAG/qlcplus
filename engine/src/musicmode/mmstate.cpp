@@ -185,6 +185,7 @@ StateBuilder::StateBuilder()
 void StateBuilder::reset()
 {
     m_state = MusicalState();
+    m_live = LiveFeatures();
     m_tracker.reset();
     m_masterKey.clear();
     m_pendingMasterKey.clear();
@@ -307,6 +308,7 @@ const MusicalState &StateBuilder::update(const SourceRegistry &registry, qint64 
         if (live.valid == false && df.valid)
             live = df;
     }
+    m_live = live;
     const double liveNorm = live.valid ? liveNormalise(live.rms) : -1.0;
 
     // other music that keeps playing next to a paused deck takes over

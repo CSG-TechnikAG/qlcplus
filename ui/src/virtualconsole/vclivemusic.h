@@ -47,6 +47,7 @@ namespace MusicMode
 {
 class MusicModeEngine;
 struct RigFixture;
+struct VisualSnapshot;
 }
 
 /** @addtogroup ui_vc_widgets
@@ -138,6 +139,10 @@ public:
 
     /** Operator control for the concept engine (blackout, strobe, ...). */
     void conceptControl(const QString &action, const QJsonValue &value);
+
+signals:
+    /** After every frame of the lights: what the screens need to know. */
+    void engineFrame(const MusicMode::VisualSnapshot &snapshot);
 
 private:
     void rebuildPresetWidgets();
