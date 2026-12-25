@@ -191,6 +191,13 @@ Post-M8 real-hardware fixes:
   incidence, so nearby downward LED bars visibly wash the molleton; normal LED
   PARs and LED bar beams are brighter; molleton albedo/sheen is much darker so
   it reads as black cloth under low show ambient while catching coloured light.
+- Stage molleton persistence and VR locomotion: molleton wall toggles are
+  saved with the project (`<Molleton Sides="..."/>`) and VR comfort/render/
+  control settings are saved per project in `<Preview3D><VR .../></Preview3D>`
+  (per-user QSettings remains the fallback for old projects); changes mark the
+  document modified. Molleton folds are subtler, and holding the left
+  controller side/grip trigger while pushing its stick forward/back moves the
+  VR rig vertically.
 - VR truss drawing and linking: drawn trusses snap to the world horizontal
   axes (90° increments) or vertical (including port-linked draws); Link tool
   shows port markers in VR (bright free ports, dim linked ports, source ring,

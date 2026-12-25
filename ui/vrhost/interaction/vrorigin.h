@@ -65,10 +65,13 @@ public:
     void reset();
     void recenter();
 
-    /** Steering input per frame; input vectors are x=strafe, y=forward. */
+    /** Steering input per frame; input vectors are x=strafe, y=forward.
+     *  Holding the physical left side/grip trigger and pushing its stick
+     *  forward/back moves the rig vertically. */
     void update(const QVector2D &leftStick, const QVector2D &rightStick,
                 double dtSeconds, bool snapTurnEdge,
-                const QVector3D &headPhysicalPos = QVector3D(), bool trackingValid = true);
+                const QVector3D &headPhysicalPos = QVector3D(),
+                bool trackingValid = true, bool verticalModifier = false);
 
     void rotateYaw(double deltaDegrees, const QVector3D &headPhysicalPos = QVector3D());
     void rotatePitch(double deltaDegrees, const QVector3D &headPhysicalPos = QVector3D());

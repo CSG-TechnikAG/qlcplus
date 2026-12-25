@@ -317,20 +317,20 @@ void appendMolletonCurtain(std::vector<P3DVertex> &out,
     const float topZ = float(surface.topZ);
     const int cols = qBound(16, int(qRound(double(width) / 0.11)), 80);
     const int rows = qBound(4, int(qRound(surface.height / 0.35)), 12);
-    const double folds = qMax(3.0, double(width) / 0.34);
+    const double folds = qMax(2.0, double(width) / 0.48);
     const double phase = double(int(surface.side)) * 1.7 + 0.4;
-    const float amplitude = 0.034f;
+    const float amplitude = 0.016f;
 
     auto pointAt = [&](double u, double v, QVector3D &pos) {
         const double k = 2.0 * M_PI * folds * (u - 0.5) + phase;
         const float envelope = float(0.55 + 0.45 * (1.0 - v));
         const double wave = 0.68 * qSin(k) + 0.22 * qSin(2.0 * k + 0.7) +
                 0.10 * qSin(3.0 * k + 1.6);
-        const double sway = 0.12 * qSin(2.0 * M_PI * (u - 0.5) + 0.8 +
+        const double sway = 0.06 * qSin(2.0 * M_PI * (u - 0.5) + 0.8 +
                                          1.5 * (1.0 - v));
         const float depth = amplitude * envelope * float(wave + sway);
-        const float hem = float(0.010 * qSin(k * 0.5 + phase * 0.7) +
-                                0.005 * qSin(k * 1.3 + 2.0));
+        const float hem = float(0.004 * qSin(k * 0.5 + phase * 0.7) +
+                                0.002 * qSin(k * 1.3 + 2.0));
         const float bottom = bottomZ + hem;
         const float z = bottom + (topZ - bottom) * float(v);
         pos = base + tangent * float((u - 0.5) * double(width)) +

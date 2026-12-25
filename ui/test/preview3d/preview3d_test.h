@@ -52,6 +52,7 @@ private slots:
     void vrModeEventSwitchesDocMode();
     void vrEditRequestAppliesOnceAndSchedulesSnapshot();
     void stageMolletonPersistenceAndRender();
+    void vrSettingsProjectRoundTrip();
 };
 
 #endif

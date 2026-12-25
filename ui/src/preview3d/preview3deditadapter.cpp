@@ -841,6 +841,8 @@ bool Preview3DCommands::applyCommand(const EditCommand &command,
         }
     }
 
+    if (command.type == CommandType::SetMolleton && m_doc != NULL)
+        m_doc->setModified();
     --m_applying;
     return true;
 }

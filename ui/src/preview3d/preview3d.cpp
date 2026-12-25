@@ -407,6 +407,9 @@ void Preview3D::clearContents()
     m_environmentFallbackNotice.clear();
     m_loadedEnvironmentHash.clear();
     m_loadedEnvironmentNotice.clear();
+    m_vrSettings = preview3d::vr::VrSettings::load();
+    if (m_vrSupervisor != NULL)
+        m_vrSupervisor->setSettings(m_vrSettings);
     if (m_editCommands != NULL)
     {
         m_editCommands->rebuildSceneFromUi(true);
@@ -799,6 +802,8 @@ bool Preview3D::saveXML(QXmlStreamWriter *doc) const
             preview3d::Preview3DSchema::writeMolleton(doc, m_editCommands->molletonSides());
     }
 
+    m_vrSettings.writeXml(doc);
+
     doc->writeEndElement(); // Preview3D
     return true;
 }
@@ -827,6 +832,8 @@ bool Preview3D::loadXML(QXmlStreamReader &root)
     QString environmentError;
     bool environmentReadOk = true;
     quint8 molletonSides = 0;
+    preview3d::vr::VrSettings projectVrSettings = m_vrSettings;
+    bool projectVrPresent = false;
 
     m_loading = true;
 
@@ -864,6 +871,11 @@ bool Preview3D::loadXML(QXmlStreamReader &root)
         else if (root.name() == KXMLQLCPreview3DMolleton)
         {
             preview3d::Preview3DSchema::readMolleton(root, molletonSides);
+        }
+        else if (root.name() == KXMLQLCPreview3DVR)
+        {
+            preview3d::vr::VrSettings::readXml(root, projectVrSettings,
+                                               &projectVrPresent);
         }
         else
         {
@@ -930,6 +942,8 @@ bool Preview3D::loadXML(QXmlStreamReader &root)
         m_editCommands->rebuildSceneFromUi(true);
         m_editCommands->loadSceneExtensions(lighting, environment, molletonSides);
     }
+    if (projectVrPresent)
+        applyVrSettings(projectVrSettings, false, false);
     updateUndoActions();
     updateSceneExtensions();
     updateRenderStatus();
@@ -1338,14 +1352,17 @@ void Preview3D::slotEnvironmentApplyRequested(const preview3d::EnvironmentDesc &
     }
 }
 
-void Preview3D::applyVrSettings(const preview3d::vr::VrSettings &settings)
+void Preview3D::applyVrSettings(const preview3d::vr::VrSettings &settings,
+                                bool persistGlobal, bool markDocument)
 {
     preview3d::vr::VrSettings normalized = settings;
     normalized.normalize();
     const bool changed = (normalized != m_vrSettings);
     m_vrSettings = normalized;
-    if (changed)
+    if (changed && persistGlobal)
         m_vrSettings.save();
+    if (changed && markDocument && m_doc != NULL)
+        m_doc->setModified();
     if (m_vrSupervisor != NULL)
         m_vrSupervisor->setSettings(m_vrSettings);
     updateVrUi();

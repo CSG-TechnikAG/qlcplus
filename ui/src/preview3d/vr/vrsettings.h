@@ -2,7 +2,8 @@
   Q Light Controller Plus
   vrsettings.h
 
-  Per-user VR and comfort settings (QSettings, never project XML).
+  VR and comfort settings. Loaded from per-user QSettings defaults and also
+  stored in the project file so each workspace restores its VR setup.
 */
 
 #ifndef VRSETTINGS_H
@@ -10,6 +11,11 @@
 
 #include <QString>
 #include <QVariantMap>
+
+class QXmlStreamReader;
+class QXmlStreamWriter;
+
+#define KXMLQLCPreview3DVR QStringLiteral("VR")
 
 namespace preview3d
 {
@@ -53,6 +59,11 @@ struct VrSettings
 
     static VrSettings load();
     void save() const;
+
+    /** Project-file persistence (child element of <Preview3D>). */
+    void writeXml(QXmlStreamWriter *writer) const;
+    static bool readXml(QXmlStreamReader &reader, VrSettings &settings,
+                        bool *present = nullptr);
 };
 
 } // namespace vr

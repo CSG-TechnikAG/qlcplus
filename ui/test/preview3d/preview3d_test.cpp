@@ -3186,4 +3186,58 @@ void Preview3D_Test::stageMolletonPersistenceAndRender()
     backend.shutdown();
 }
 
+
+void Preview3D_Test::vrSettingsProjectRoundTrip()
+{
+    QSettings global;
+    global.remove("preview3d/vr");
+    global.sync();
+    preview3d::vr::VrSettings projectVr;
+    projectVr.enabled = false;
+    projectVr.qualityTier = QStringLiteral("rt-hw");
+    projectVr.renderScale = 1.2;
+    projectVr.passthroughBlend = 0.35;
+    projectVr.snapTurnDegrees = 15;
+    projectVr.freeLook = false;
+    projectVr.movementSpeed = 3.5;
+    projectVr.comfortVignette = false;
+    projectVr.seatedMode = true;
+    projectVr.seatedOffset = 0.3;
+    projectVr.leftHanded = true;
+    projectVr.haptics = false;
+    projectVr.showBeams = false;
+    projectVr.panelScale = 1.25;
+    projectVr.panelDistance = 1.35;
+    projectVr.gridSnap = 0.5;
+    projectVr.angleSnap = 45;
+    projectVr.originX = 1.0;
+    projectVr.originY = -2.0;
+    projectVr.originZ = 0.5;
+    projectVr.originYaw = 45.0;
+    QString xml;
+    {
+        Doc doc(NULL);
+        Preview3D page(NULL, &doc);
+        page.applyVrSettings(projectVr);
+        QVERIFY(doc.isModified());
+        QXmlStreamWriter writer(&xml);
+        QVERIFY(page.saveXML(&writer));
+        QVERIFY(xml.contains("<VR "));
+        QVERIFY(xml.contains("ShowBeams=\"false\""));
+    }
+    // Project VR settings override the per-user defaults when loading.
+    global.remove("preview3d/vr");
+    global.sync();
+    {
+        Doc doc2(NULL);
+        Preview3D loaded(NULL, &doc2);
+        QCOMPARE(loaded.vrSettings().showBeams, true);
+        QXmlStreamReader reader(xml);
+        QVERIFY(reader.readNextStartElement());
+        QVERIFY(loaded.loadXML(reader));
+        QVERIFY(loaded.vrSettings() == projectVr);
+    }
+    global.remove("preview3d/vr");
+    global.sync();
+}
 QTEST_MAIN(Preview3D_Test)

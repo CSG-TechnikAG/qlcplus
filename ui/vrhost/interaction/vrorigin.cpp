@@ -139,7 +139,8 @@ void VrOriginRig::rotatePitch(double deltaDegrees, const QVector3D &headPhysical
 
 void VrOriginRig::update(const QVector2D &leftStick, const QVector2D &rightStick,
                          double dtSeconds, bool snapTurnEdge,
-                         const QVector3D &headPhysicalPos, bool trackingValid)
+                         const QVector3D &headPhysicalPos, bool trackingValid,
+                         bool verticalModifier)
 {
     dtSeconds = qBound(0.0, dtSeconds, 0.1);
     m_state.tracking = trackingValid;
@@ -153,14 +154,36 @@ void VrOriginRig::update(const QVector2D &leftStick, const QVector2D &rightStick
                                    float((m_floorTarget - m_state.originPos.z()) * 0.0));
         return;
     }
-    QVector2D moveStick = leftStick;
-    QVector2D turnStick = rightStick;
+    QVector2D rawLeft = leftStick;
+    QVector2D rawRight = rightStick;
+    double verticalInput = 0.0;
+    if (verticalModifier && qAbs(rawLeft.y()) > 0.15f)
+    {
+        verticalInput = double(rawLeft.y());
+        rawLeft.setY(0.0f);
+    }
+    QVector2D moveStick = rawLeft;
+    QVector2D turnStick = rawRight;
     if (m_config.leftHanded)
         qSwap(moveStick, turnStick);
     const double dz = 0.15;
     const QVector2D move(qAbs(moveStick.x()) > dz ? moveStick.x() : 0.0f,
                          qAbs(moveStick.y()) > dz ? moveStick.y() : 0.0f);
     const bool movingInput = move.lengthSquared() > 0.0001f;
+    bool verticalMoved = false;
+    if (qAbs(verticalInput) > 0.0001)
+    {
+        const float step = float(verticalInput * m_config.movementSpeed * dtSeconds);
+        const float minZ = float(m_room.minZ - 5.0);
+        const float maxZ = float(m_room.maxZ + 10.0);
+        const float oldZ = m_state.originPos.z();
+        const float newZ = qBound(minZ, oldZ + step, maxZ);
+        if (qAbs(newZ - oldZ) > 1e-6f)
+        {
+            m_state.originPos.setZ(newZ);
+            verticalMoved = true;
+        }
+    }
 
     double turnDelta = 0.0;
     bool turning = false;
@@ -231,9 +254,10 @@ void VrOriginRig::update(const QVector2D &leftStick, const QVector2D &rightStick
     }
     m_state.floorHeight = m_floorOriginZ - m_config.originZ -
             (m_config.seatedMode ? m_config.seatedOffset : 0.0);
-    m_state.moving = moved;
+    m_state.moving = moved || verticalMoved;
     m_state.turning = turning;
-    const double targetVignette = (moved || turning) && m_config.comfortVignette ? 1.0 : 0.0;
+    const double targetVignette = (moved || verticalMoved || turning) &&
+            m_config.comfortVignette ? 1.0 : 0.0;
     m_state.vignette += (targetVignette - m_state.vignette) * qBound(0.0, dtSeconds * 8.0, 1.0);
 }
 

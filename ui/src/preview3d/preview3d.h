@@ -94,7 +94,9 @@ public:
     /** VR supervisor/settings accessors (for tests and integrations). */
     preview3d::vr::VrSupervisor *vrSupervisor() const { return m_vrSupervisor; }
     preview3d::vr::VrSettings vrSettings() const { return m_vrSettings; }
-    void applyVrSettings(const preview3d::vr::VrSettings &settings);
+    void applyVrSettings(const preview3d::vr::VrSettings &settings,
+                         bool persistGlobal = true,
+                         bool markDocument = true);
     QAction *vrAction() const { return m_vrAction; }
     QByteArray buildVrSceneSnapshot() const;
 

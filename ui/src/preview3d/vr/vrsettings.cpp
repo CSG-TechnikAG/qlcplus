@@ -4,6 +4,8 @@
 */
 
 #include <QSettings>
+#include <QXmlStreamReader>
+#include <QXmlStreamWriter>
 #include <QtMath>
 
 #include "vrsettings.h"
@@ -225,6 +227,109 @@ void VrSettings::save() const
     settings.setValue(kOriginZ, normalized.originZ);
     settings.setValue(kOriginYaw, normalized.originYaw);
     settings.sync();
+}
+
+
+void VrSettings::writeXml(QXmlStreamWriter *writer) const
+{
+    if (writer == nullptr)
+        return;
+    VrSettings s = *this;
+    s.normalize();
+    writer->writeStartElement(KXMLQLCPreview3DVR);
+    writer->writeAttribute("Enabled", s.enabled ? "true" : "false");
+    writer->writeAttribute("QualityTier", s.qualityTier);
+    writer->writeAttribute("RenderScale", QString::number(s.renderScale, 'g', 8));
+    writer->writeAttribute("PassthroughBlend", QString::number(s.passthroughBlend, 'g', 8));
+    writer->writeAttribute("SnapTurnDegrees", QString::number(s.snapTurnDegrees));
+    writer->writeAttribute("SmoothTurn", s.smoothTurn ? "true" : "false");
+    writer->writeAttribute("FreeLook", s.freeLook ? "true" : "false");
+    writer->writeAttribute("SmoothTurnSpeed", QString::number(s.smoothTurnSpeed, 'g', 8));
+    writer->writeAttribute("MovementSpeed", QString::number(s.movementSpeed, 'g', 8));
+    writer->writeAttribute("ComfortVignette", s.comfortVignette ? "true" : "false");
+    writer->writeAttribute("SeatedMode", s.seatedMode ? "true" : "false");
+    writer->writeAttribute("SeatedOffset", QString::number(s.seatedOffset, 'g', 8));
+    writer->writeAttribute("LeftHanded", s.leftHanded ? "true" : "false");
+    writer->writeAttribute("Haptics", s.haptics ? "true" : "false");
+    writer->writeAttribute("ShowBeams", s.showBeams ? "true" : "false");
+    writer->writeAttribute("PanelScale", QString::number(s.panelScale, 'g', 8));
+    writer->writeAttribute("PanelDistance", QString::number(s.panelDistance, 'g', 8));
+    writer->writeAttribute("GridSnap", QString::number(s.gridSnap, 'g', 8));
+    writer->writeAttribute("AngleSnap", QString::number(s.angleSnap));
+    writer->writeAttribute("SelectionSync", s.selectionSync ? "true" : "false");
+    writer->writeAttribute("DesktopFpsWhileVr", QString::number(s.desktopFpsWhileVr, 'g', 8));
+    writer->writeAttribute("OriginX", QString::number(s.originX, 'g', 8));
+    writer->writeAttribute("OriginY", QString::number(s.originY, 'g', 8));
+    writer->writeAttribute("OriginZ", QString::number(s.originZ, 'g', 8));
+    writer->writeAttribute("OriginYaw", QString::number(s.originYaw, 'g', 8));
+    writer->writeEndElement();
+}
+
+bool VrSettings::readXml(QXmlStreamReader &reader, VrSettings &settings,
+                         bool *present)
+{
+    if (present != nullptr)
+        *present = false;
+    if (reader.name() != KXMLQLCPreview3DVR)
+    {
+        reader.skipCurrentElement();
+        return false;
+    }
+    if (present != nullptr)
+        *present = true;
+    const QXmlStreamAttributes a = reader.attributes();
+    VrSettings out = settings;
+    auto readBool = [&a](const char *name, bool fallback) {
+        if (!a.hasAttribute(QLatin1String(name)))
+            return fallback;
+        const QString value = a.value(QLatin1String(name)).toString().trimmed().toLower();
+        return value == QStringLiteral("true") || value == QStringLiteral("1") ||
+               value == QStringLiteral("yes");
+    };
+    auto readDouble = [&a](const char *name, double fallback) {
+        if (!a.hasAttribute(QLatin1String(name)))
+            return fallback;
+        bool ok = false;
+        const double value = a.value(QLatin1String(name)).toDouble(&ok);
+        return (ok && qIsFinite(value)) ? value : fallback;
+    };
+    auto readInt = [&a](const char *name, int fallback) {
+        if (!a.hasAttribute(QLatin1String(name)))
+            return fallback;
+        bool ok = false;
+        const int value = a.value(QLatin1String(name)).toInt(&ok);
+        return ok ? value : fallback;
+    };
+    out.enabled = readBool("Enabled", out.enabled);
+    if (a.hasAttribute(QStringLiteral("QualityTier")))
+        out.qualityTier = a.value(QStringLiteral("QualityTier")).toString();
+    out.renderScale = readDouble("RenderScale", out.renderScale);
+    out.passthroughBlend = readDouble("PassthroughBlend", out.passthroughBlend);
+    out.snapTurnDegrees = readInt("SnapTurnDegrees", out.snapTurnDegrees);
+    out.smoothTurn = readBool("SmoothTurn", out.smoothTurn);
+    out.freeLook = readBool("FreeLook", out.freeLook);
+    out.smoothTurnSpeed = readDouble("SmoothTurnSpeed", out.smoothTurnSpeed);
+    out.movementSpeed = readDouble("MovementSpeed", out.movementSpeed);
+    out.comfortVignette = readBool("ComfortVignette", out.comfortVignette);
+    out.seatedMode = readBool("SeatedMode", out.seatedMode);
+    out.seatedOffset = readDouble("SeatedOffset", out.seatedOffset);
+    out.leftHanded = readBool("LeftHanded", out.leftHanded);
+    out.haptics = readBool("Haptics", out.haptics);
+    out.showBeams = readBool("ShowBeams", out.showBeams);
+    out.panelScale = readDouble("PanelScale", out.panelScale);
+    out.panelDistance = readDouble("PanelDistance", out.panelDistance);
+    out.gridSnap = readDouble("GridSnap", out.gridSnap);
+    out.angleSnap = readInt("AngleSnap", out.angleSnap);
+    out.selectionSync = readBool("SelectionSync", out.selectionSync);
+    out.desktopFpsWhileVr = readDouble("DesktopFpsWhileVr", out.desktopFpsWhileVr);
+    out.originX = readDouble("OriginX", out.originX);
+    out.originY = readDouble("OriginY", out.originY);
+    out.originZ = readDouble("OriginZ", out.originZ);
+    out.originYaw = readDouble("OriginYaw", out.originYaw);
+    out.normalize();
+    settings = out;
+    reader.skipCurrentElement();
+    return true;
 }
 
 } // namespace vr

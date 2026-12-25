@@ -570,6 +570,8 @@ void HostRenderThread::runOpenXr()
         if (!xi.controllers[dominantHand].aimValid &&
             xi.controllers[secondaryHand].aimValid)
             qSwap(dominantHand, secondaryHand);
+        const bool verticalModifier = xi.controllers[0].squeeze > 0.5f ||
+                xi.controllers[0].secondary;
         auto makeControllerFrame = [&](int hand, VrControllerFrame &out,
                                        bool &triggerPressedOut, bool &triggerReleasedOut,
                                        bool &gripPressedOut, bool &gripReleasedOut) {
@@ -585,11 +587,12 @@ void HostRenderThread::runOpenXr()
             const bool trigDown = src.trigger > 0.5f;
             const bool gripDown = src.squeeze > 0.5f;
             out.triggerDown = trigDown;
-            out.gripDown = gripDown;
+            const bool grabGrip = gripDown && !(verticalModifier && hand == 0);
+            out.gripDown = grabGrip;
             triggerPressedOut = trigDown && !prevTriggerDown[hand];
             triggerReleasedOut = !trigDown && prevTriggerDown[hand];
-            gripPressedOut = gripDown && !prevGripDown[hand];
-            gripReleasedOut = !gripDown && prevGripDown[hand];
+            gripPressedOut = grabGrip && !prevGripDown[hand];
+            gripReleasedOut = !grabGrip && prevGripDown[hand];
             out.triggerPressed = triggerPressedOut;
             out.triggerReleased = triggerReleasedOut;
             out.gripPressed = gripPressedOut;
@@ -1347,7 +1350,8 @@ void HostRenderThread::runOpenXr()
             const QVector2D rightStick(xi.controllers[1].thumbstick.x(),
                                        xi.controllers[1].thumbstick.y());
             rig.update(leftStick, rightStick, frameDt, false,
-                       xi.headValid ? xi.headPos : QVector3D(), xi.headValid);
+                       xi.headValid ? xi.headPos : QVector3D(), xi.headValid,
+                       verticalModifier);
             // Drain committed requests and selection sync.
             EditRequestMessage request;
             while (interaction.takeRequest(request))

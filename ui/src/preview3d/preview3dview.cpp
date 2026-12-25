@@ -1319,7 +1319,7 @@ void Preview3DView::rasterMolletons(SoftwareRaster &r) const
         if (normal.lengthSquared() < 1e-6f)
             normal = QVector3D::crossProduct(QVector3D(0, 0, 1), tangent).normalized();
         const int cols = qBound(8, int(qRound(surface.width / 0.32)), 28);
-        const double folds = qMax(3.0, surface.width / 0.34);
+        const double folds = qMax(2.0, surface.width / 0.48);
         const double phase = double(int(surface.side)) * 1.7 + 0.4;
         const QVector3D base(surface.center.x(), surface.center.y(), 0.0f);
         auto pointAt = [&](double u, double v) {
@@ -1327,8 +1327,8 @@ void Preview3DView::rasterMolletons(SoftwareRaster &r) const
             const float envelope = float(0.55 + 0.45 * (1.0 - v));
             const double wave = 0.68 * qSin(k) + 0.22 * qSin(2.0 * k + 0.7) +
                     0.10 * qSin(3.0 * k + 1.6);
-            const float depth = 0.034f * envelope * float(wave);
-            const float hem = float(0.010 * qSin(k * 0.5 + phase * 0.7));
+            const float depth = 0.016f * envelope * float(wave);
+            const float hem = float(0.004 * qSin(k * 0.5 + phase * 0.7));
             const float bottom = float(surface.bottomZ) + hem;
             QVector3D pos = base + tangent * float((u - 0.5) * surface.width) +
                     normal * depth;

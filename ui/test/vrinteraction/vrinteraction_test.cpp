@@ -374,6 +374,29 @@ void VrInteraction_Test::originRigMovementTurnAndStageStep()
     rig.update(QVector2D(1, 1), QVector2D(), 0.1, false, QVector3D(), false);
     QCOMPARE(rig.state().originPos, beforeLoss);
 
+    // Holding the left side/grip trigger and pushing the left stick forward
+    // or back moves the rig vertically without horizontal movement.
+    config.originZ = 0.0;
+    config.leftHanded = false;
+    config.seatedMode = false;
+    config.originX = 1.0; config.originY = 1.0;
+    rig.setConfig(config);
+    rig.reset();
+    const QVector3D beforeLift = rig.state().originPos;
+    for (int i = 0; i < 5; ++i)
+        rig.update(QVector2D(0, 1), QVector2D(), 0.1, false, QVector3D(), true, true);
+    QVERIFY2(rig.state().originPos.z() > beforeLift.z() + 0.9f,
+             qPrintable(QString("z=%1 before=%2").arg(rig.state().originPos.z()).arg(beforeLift.z())));
+    QVERIFY(qAbs(rig.state().originPos.y() - beforeLift.y()) < 1e-4f);
+    QVERIFY(rig.state().moving);
+    const float liftedZ = rig.state().originPos.z();
+    rig.update(QVector2D(0, -1), QVector2D(), 0.1, false, QVector3D(), true, true);
+    QVERIFY(rig.state().originPos.z() < liftedZ - 0.15f);
+    const float verticalZ = rig.state().originPos.z();
+    rig.update(QVector2D(0, -1), QVector2D(), 0.1, false, QVector3D(), true, false);
+    QVERIFY(qAbs(rig.state().originPos.z() - verticalZ) < 1e-4f);
+    QVERIFY(rig.state().originPos.y() < beforeLift.y() - 0.15f);
+
     // Snap turn and hysteresis; rotated around head position.
     config.originX = 0; config.originY = 0;
     rig.setConfig(config);
