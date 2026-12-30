@@ -92,6 +92,9 @@ private:
     bool m_snapLatched = false;
     double m_floorTarget = 0.0;
     double m_floorOriginZ = 0.0;
+    QVector2D m_smoothedMove;
+    QVector2D m_smoothedTurn;
+    double m_smoothedVertical = 0.0;
 };
 
 } // namespace vr

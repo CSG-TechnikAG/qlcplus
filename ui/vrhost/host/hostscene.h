@@ -64,6 +64,13 @@ public:
                                    const VrSettings &settings, double timeSeconds,
                                    const QVector3D &eyeOffset = QVector3D());
 
+    /** Update only the camera-dependent fields of an already built frame.
+     *  Used to render the second VR eye without rebuilding the whole scene. */
+    void setFrameView(Preview3DSceneFrame &frame, const QVector3D &eye,
+                      const QVector3D &target, const QVector3D &up, double fovY,
+                      const QSize &viewport, double devicePixelRatio,
+                      double resolutionScale) const;
+
     double lastLiveTimeSeconds() const { return m_lastLiveTime; }
     LiveSource liveSource() const { return m_live.source; }
 
@@ -83,6 +90,7 @@ private:
     double m_smokeTime = 0.0;
     QHash<quint32, double> m_smokeLastTime;
     CollisionWorld m_collision;
+    QList<Preview3DMolletonSurfaceSnapshot> m_molletonSurfaces;
     bool m_collisionValid = false;
     QStringList m_warnings;
     HostSceneStats m_stats;

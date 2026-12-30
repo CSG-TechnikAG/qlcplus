@@ -16,6 +16,7 @@
 #include "ui/vrpanel.h"
 #include "ui/vrhostui.h"
 #include "ui/vroverlay.h"
+#include "ui/vrsmooth.h"
 #include "interaction/vrorigin.h"
 #include "interaction/vrinteraction.h"
 #include "scene/trussgeometry.h"
@@ -23,6 +24,7 @@
 #include "protocol/vrprotocol.h"
 
 #if defined(QLC_PREVIEW3D_VULKAN)
+#include <vulkan/vulkan.h>
 #include "vulkanrenderer.h"
 #endif
 
@@ -108,6 +110,7 @@ void HostRenderThread::runMock()
     caps.tier = QStringLiteral("Raster");
     caps.extensions << QStringLiteral("XR_KHR_vulkan_enable2")
                     << QStringLiteral("XR_EXT_local_floor");
+    caps.controllerTracking = true;
     if (m_mockFailure == QStringLiteral("runtime"))
     {
         caps.runtimeName.clear();
@@ -251,7 +254,9 @@ void HostRenderThread::runMock()
             emit heartbeat(m_mockFailure == QStringLiteral("hang-render") ? 0 : frameNumber,
                            lastRenderMs, lastRenderMs, steadyNowNs());
         }
-        msleep(16);
+        const int targetFps = settings.fpsTarget;
+        const int targetSleep = targetFps > 0 ? qMax(1, 1000 / targetFps) : 1;
+        msleep(targetSleep);
     }
 }
 
@@ -281,6 +286,8 @@ void HostRenderThread::runOpenXr()
     caps.passthroughAlphaBlend = xc.passthroughAlphaBlend;
     caps.passthroughFbLayer = xc.passthroughFbLayer;
     caps.passthroughReason = xc.passthroughReason;
+    caps.handTracking = xc.handTracking;
+    caps.controllerTracking = xc.controllerTracking;
     emit initialized(caps);
 
     {
@@ -298,13 +305,6 @@ void HostRenderThread::runOpenXr()
     }
 
     Preview3DVulkanRenderer renderer;
-    if (!renderer.initialize(&errorMessage))
-    {
-        emit failed(QStringLiteral("vulkanInitFailed"),
-                    QStringLiteral("Vulkan renderer initialization failed: %1").arg(errorMessage));
-        xr.shutdown();
-        return;
-    }
     auto applyTier = [&](const QString &tier) {
         if (tier == QStringLiteral("raster"))
             renderer.setQualityTier(Preview3DVulkanRenderer::Tier::Raster);
@@ -321,6 +321,60 @@ void HostRenderThread::runOpenXr()
         QMutexLocker locker(&m_mutex);
         settings = m_settings;
         currentMode = m_mode;
+    }
+    bool directRenderSupported = false;
+    const XrVulkanContext xvc = xr.vulkanContext();
+    const VkFormat xrFormat = VkFormat(xvc.swapchainFormat);
+    const bool xrFormatSupported = (xrFormat == VK_FORMAT_R8G8B8A8_UNORM ||
+                                    xrFormat == VK_FORMAT_B8G8R8A8_UNORM ||
+                                    xrFormat == VK_FORMAT_R8G8B8A8_SRGB ||
+                                    xrFormat == VK_FORMAT_B8G8R8A8_SRGB);
+    const bool sameEyeExtent = xvc.swapchainWidth[0] > 0 &&
+            xvc.swapchainWidth[0] == xvc.swapchainWidth[1] &&
+            xvc.swapchainHeight[0] > 0 &&
+            xvc.swapchainHeight[0] == xvc.swapchainHeight[1];
+    if (xvc.device != nullptr && xrFormatSupported && sameEyeExtent)
+    {
+        Preview3DExternalVulkan ext;
+        ext.instance = xvc.instance;
+        ext.physicalDevice = xvc.physicalDevice;
+        ext.device = xvc.device;
+        ext.queue = xvc.queue;
+        ext.queueFamily = xvc.queueFamily;
+        ext.accelerationStructure = xvc.accelerationStructure;
+        ext.rayQuery = xvc.rayQuery;
+        ext.bufferDeviceAddress = xvc.bufferDeviceAddress;
+        if (renderer.initializeWithExternalDevice(ext, &errorMessage))
+        {
+            applyTier(settings.qualityTier);
+            const bool wantsRayTracing = settings.qualityTier == QStringLiteral("rt-hw") ||
+                    settings.qualityTier == QStringLiteral("rt-reduced");
+            if (wantsRayTracing && !renderer.isRayTracingReady())
+            {
+                // The OpenXR device could not enable ray tracing. Keep the
+                // requested visual quality by using the renderer's own device
+                // and the swapchain copy path instead of silently degrading
+                // the direct path to raster shading.
+                renderer.shutdown();
+                errorMessage.clear();
+            }
+            else
+            {
+                directRenderSupported = true;
+            }
+        }
+        else
+        {
+            renderer.shutdown();
+            errorMessage.clear();
+        }
+    }
+    if (!directRenderSupported && !renderer.initialize(&errorMessage))
+    {
+        emit failed(QStringLiteral("vulkanInitFailed"),
+                    QStringLiteral("Vulkan renderer initialization failed: %1").arg(errorMessage));
+        xr.shutdown();
+        return;
     }
     applyTier(settings.qualityTier);
     xr.setPassthroughBlend(settings.passthroughBlend);
@@ -357,17 +411,52 @@ void HostRenderThread::runOpenXr()
     QImage wristImage, radialImage, propertyImage;
     VrPanelTransform wristTransform, radialTransform, propertyTransform, bottomBarTransform, modeSwitchTransform;
     QImage bottomBarImage, modeSwitchImage;
+    QImage floatingImage;
+    VrPanelTransform floatingTransform;
+    VrPanelTransform floatingBaseTransform;
     bool radialVisible = false;
     bool settingsVisible = false;
+    bool propertyMenuOpen = false;
+    VrSelection lastPropertySelection;
     bool panelsDirty = true;
     bool panelsRenderDirty = true;
+    bool panelRenderDirty[6] = { true, true, true, true, true, true };
     bool prevTriggerDown[2] = { false, false };
     bool prevGripDown[2] = { false, false };
     bool prevSecondaryDown[2] = { false, false };
     bool prevMenuDown[2] = { false, false };
     bool panelHeld[2] = { false, false };
     int activePanel[2] = { -1, -1 };
-    QString lastPanelHover[2];
+    int hoveredPanel[2] = { -1, -1 };
+    QString lastHoverWidget[2];
+    double panelSizeW[6] = { 0.0, 0.0, 0.0, 0.0, 0.0, 0.0 };
+    double panelSizeH[6] = { 0.0, 0.0, 0.0, 0.0, 0.0, 0.0 };
+    bool panelSizeInit[6] = { false, false, false, false, false, false };
+    VrSmoothValue settingsShowAnim;
+    VrSmoothValue radialShowAnim;
+    VrSmoothValue propertyShowAnim;
+    VrSmoothValue floatingShowAnim;
+    VrSmoothValue bottomBarShowAnim;
+    VrSmoothValue modeSwitchShowAnim;
+    VrSmoothValue noticeAnim;
+    VrSmoothValue modeBadgeAnim;
+    QString lastNoticeText;
+    QString displayedNotice;
+    QString lastModeBadge;
+    double noticeShownAt = -1.0;
+    bool noticeShownError = false;
+    QElapsedTimer uiClock;
+    uiClock.start();
+    float smoothedTrigger[2] = { 0.0f, 0.0f };
+    float smoothedSqueeze[2] = { 0.0f, 0.0f };
+    QVector2D smoothedStick[2];
+    modeSwitchShowAnim.snap(0.0);
+    modeSwitchShowAnim.setTarget(1.0);
+    bottomBarShowAnim.snap(0.0);
+    bottomBarShowAnim.setTarget(1.0);
+    noticeAnim.snap(0.0);
+    modeBadgeAnim.snap(0.0);
+    modeBadgeAnim.setTarget(1.0);
     quint64 lastUiSceneRevision = 0;
     VrSelection lastUiSelection;
     bool lastUiOperate = false;
@@ -388,6 +477,8 @@ void HostRenderThread::runOpenXr()
     QElapsedTimer heartbeatTimer;
     heartbeatTimer.start();
     QElapsedTimer frameTimer;
+    QImage leftImage, rightImage;
+    QImage leftOverlay, rightOverlay;
     quint64 frameNumber = 0;
     double lastFrameMs = 0.0;
     double lastGpuMs = 0.0;
@@ -477,6 +568,7 @@ void HostRenderThread::runOpenXr()
                 interaction.setTool(VrTool::Select);
                 radialVisible = false;
                 settingsVisible = false;
+                propertyMenuOpen = false;
                 for (int hand = 0; hand < 2; ++hand)
                 {
                     if (panelHeld[hand] && activePanel[hand] >= 0 &&
@@ -560,15 +652,30 @@ void HostRenderThread::runOpenXr()
             xr.shutdown();
             return;
         }
-        QImage leftImage, rightImage;
         frameTimer.restart();
         const XrInputSnapshot xi = xr.input();
         const double frameDt = qBound(0.0, frameDeltaTimer.elapsed() / 1000.0, 0.1);
         frameDeltaTimer.restart();
+        auto handJoint = [&](int hand, int index) -> const XrHandJointState * {
+            const XrHandState &state = xi.hands[hand];
+            if (index < 0 || index >= state.joints.size())
+                return nullptr;
+            const XrHandJointState &joint = state.joints.at(index);
+            return joint.valid ? &joint : nullptr;
+        };
+        auto handTracked = [&](int hand) {
+            return xi.hands[hand].valid && !xi.hands[hand].joints.isEmpty();
+        };
+        auto useHandTracking = [&](int hand) {
+            // Automatic source detection: tracked controllers take precedence
+            // while they are actively reported; otherwise tracked hands take over.
+            return handTracked(hand) && !xi.controllers[hand].tracked;
+        };
         int dominantHand = settings.leftHanded ? 0 : 1;
         int secondaryHand = 1 - dominantHand;
         if (!xi.controllers[dominantHand].aimValid &&
-            xi.controllers[secondaryHand].aimValid)
+            !useHandTracking(dominantHand) &&
+            (xi.controllers[secondaryHand].aimValid || useHandTracking(secondaryHand)))
             qSwap(dominantHand, secondaryHand);
         const bool verticalModifier = xi.controllers[0].squeeze > 0.5f ||
                 xi.controllers[0].secondary;
@@ -600,6 +707,77 @@ void HostRenderThread::runOpenXr()
             out.cancelPressed = src.secondary && !prevSecondaryDown[hand];
             out.menuPressed = src.menu && !prevMenuDown[hand];
         };
+        auto fillHandControllerFrame = [&](int hand, VrControllerFrame &out) {
+            out = VrControllerFrame();
+            const XrHandJointState *wrist = handJoint(hand, int(XrHandJoint::Wrist));
+            const XrHandJointState *palm = handJoint(hand, int(XrHandJoint::Palm));
+            const XrHandJointState *indexProx = handJoint(hand, int(XrHandJoint::IndexProximal));
+            const XrHandJointState *indexTip = handJoint(hand, int(XrHandJoint::IndexTip));
+            const XrHandJointState *thumbTip = handJoint(hand, int(XrHandJoint::ThumbTip));
+            const XrHandJointState *middleTip = handJoint(hand, int(XrHandJoint::MiddleTip));
+            const XrHandJointState *middleProx = handJoint(hand, int(XrHandJoint::MiddleProximal));
+            QVector3D wristWorld = wrist != nullptr ? rig.physicalToWorld(wrist->pos) :
+                    (palm != nullptr ? rig.physicalToWorld(palm->pos) : QVector3D());
+            if (wrist == nullptr && palm == nullptr)
+            {
+                for (const XrHandJointState &joint : xi.hands[hand].joints)
+                {
+                    if (joint.valid)
+                    {
+                        wristWorld = rig.physicalToWorld(joint.pos);
+                        break;
+                    }
+                }
+            }
+            const QVector3D palmWorld = palm != nullptr ? rig.physicalToWorld(palm->pos) : wristWorld;
+            QVector3D aimDir;
+            if (indexProx != nullptr && indexTip != nullptr)
+                aimDir = rig.physicalToWorld(indexTip->pos) - rig.physicalToWorld(indexProx->pos);
+            else if (wrist != nullptr && middleProx != nullptr)
+                aimDir = rig.physicalToWorld(middleProx->pos) - wristWorld;
+            if (aimDir.lengthSquared() < 1e-5f)
+            {
+                const QQuaternion rot = palm != nullptr ? rig.physicalToWorld(palm->rot) :
+                        (wrist != nullptr ? rig.physicalToWorld(wrist->rot) : QQuaternion());
+                aimDir = rot.rotatedVector(QVector3D(0, 1, 0));
+            }
+            if (aimDir.lengthSquared() < 1e-5f)
+                aimDir = QVector3D(0, 1, 0);
+            aimDir.normalize();
+            out.valid = true;
+            const QVector3D aimOrigin = indexProx != nullptr
+                    ? rig.physicalToWorld(indexProx->pos) : palmWorld;
+            out.aimOrigin = aimOrigin;
+            out.aimDirection = aimDir;
+            out.gripValid = palm != nullptr || wrist != nullptr;
+            out.gripPos = palmWorld;
+            out.gripRot = palm != nullptr ? rig.physicalToWorld(palm->rot) :
+                    (wrist != nullptr ? rig.physicalToWorld(wrist->rot) : QQuaternion());
+            bool pinch = false;
+            bool gripPinch = false;
+            if (thumbTip != nullptr)
+            {
+                const QVector3D t = rig.physicalToWorld(thumbTip->pos);
+                if (indexTip != nullptr)
+                {
+                    const QVector3D i = rig.physicalToWorld(indexTip->pos);
+                    pinch = (t - i).length() < 0.028f;
+                }
+                if (middleTip != nullptr)
+                {
+                    const QVector3D m = rig.physicalToWorld(middleTip->pos);
+                    gripPinch = (t - m).length() < 0.032f;
+                }
+            }
+            out.triggerDown = pinch;
+            out.triggerPressed = pinch && !prevTriggerDown[hand];
+            out.triggerReleased = !pinch && prevTriggerDown[hand];
+            out.gripDown = gripPinch;
+            out.gripPressed = gripPinch && !prevGripDown[hand];
+            out.gripReleased = !gripPinch && prevGripDown[hand];
+            out.cancelPressed = false;
+            out.menuPressed = false;
+        };
 
         if (fi.shouldRender && fi.eyes.size() >= 2)
         {
@@ -611,6 +789,12 @@ void HostRenderThread::runOpenXr()
             Q_UNUSED(originPos);
             // UI update (cheap change detection).
             const VrSelection currentSelection = interaction.preview().selected;
+            if (currentSelection != lastPropertySelection)
+            {
+                lastPropertySelection = currentSelection;
+                propertyMenuOpen = false;
+                panelsDirty = true;
+            }
             if (panelsDirty || currentSelection != lastUiSelection ||
                 scene.revision != lastUiSceneRevision || ((currentMode == 1) != lastUiOperate) ||
                 scene.livePreview != lastUiLivePreview ||
@@ -654,6 +838,22 @@ void HostRenderThread::runOpenXr()
                 lastUiSettingsOpen = settingsVisible;
                 lastUiSettings = settings;
             }
+
+            // Smooth UI show/hide springs. Panels animate in/out instead of
+            // popping, and keep drawing while fading out.
+            const double uiDt = qBound(0.0, frameDt, 0.1);
+            settingsShowAnim.setTarget(settingsVisible ? 1.0 : 0.0);
+            radialShowAnim.setTarget(radialVisible ? 1.0 : 0.0);
+            propertyShowAnim.setTarget((currentSelection.isValid() && propertyMenuOpen) ? 1.0 : 0.0);
+            floatingShowAnim.setTarget((currentSelection.isValid() && !propertyMenuOpen) ? 1.0 : 0.0);
+            modeSwitchShowAnim.setTarget(1.0);
+            bottomBarShowAnim.setTarget(currentMode == 1 ? 0.0 : 1.0);
+            settingsShowAnim.update(uiDt, 0.13);
+            radialShowAnim.update(uiDt, 0.11);
+            propertyShowAnim.update(uiDt, 0.12);
+            floatingShowAnim.update(uiDt, 0.10);
+            bottomBarShowAnim.update(uiDt, 0.12);
+            modeSwitchShowAnim.update(uiDt, 0.14);
 
             // World head pose and panel transforms. Panels are centered on
             // the true optical center of the combined eye frusta (not the
@@ -795,20 +995,79 @@ void HostRenderThread::runOpenXr()
                 }
                 return t;
             };
-            wristTransform = panelTransformFor(hostUi.wristPanel(),
+            VrPanelTransform baseWrist = panelTransformFor(hostUi.wristPanel(),
                                                qMax(0.75, panelDist * 0.82),
                                                0.78, 0.0, 0.06, 0.86);
-            propertyTransform = panelTransformFor(hostUi.propertyPanel(), panelDist,
-                                                  0.52, 0.40, 0.16, 0.82);
-            radialTransform = panelTransformFor(hostUi.radialPanel(),
+            VrPanelTransform baseProperty = panelTransformFor(hostUi.propertyPanel(),
+                                                  qMax(0.75, panelDist * 0.85),
+                                                  0.82, 0.0, 0.02, 0.86);
+            VrPanelTransform baseRadial = panelTransformFor(hostUi.radialPanel(),
                                                 qMax(0.45, panelDist - 0.04),
                                                 0.52, 0.0, 0.26, 0.86);
-            bottomBarTransform = panelTransformFor(hostUi.bottomBar(),
+            VrPanelTransform baseBottomBar = panelTransformFor(hostUi.bottomBar(),
                                                     qMax(0.75, panelDist * 0.8),
                                                     0.78, 0.0, -0.34, 0.86);
-            modeSwitchTransform = panelTransformFor(hostUi.modeSwitchPanel(),
+            VrPanelTransform baseModeSwitch = panelTransformFor(hostUi.modeSwitchPanel(),
                                                      qMax(0.75, panelDist * 0.85),
                                                      0.46, 0.52, 0.50, 0.82);
+            if (currentSelection.isValid())
+            {
+                QVector3D menuCenter, menuHalf;
+                QQuaternion menuOri;
+                interaction.selectionOutline(currentSelection, menuCenter, menuHalf, menuOri);
+                const double aspect = double(qMax(1, hostUi.floatingSettingsPanel().height())) /
+                        double(qMax(1, hostUi.floatingSettingsPanel().width()));
+                const double width = 0.20 * panelScale;
+                floatingBaseTransform.rotation = panelRot;
+                floatingBaseTransform.widthMeters = width;
+                floatingBaseTransform.heightMeters = qMax(0.05, width * aspect);
+                floatingBaseTransform.center = menuCenter +
+                        QVector3D(0.0f, 0.0f, menuHalf.z() + 0.22f);
+            }
+
+            auto smoothPanelSize = [&](int slot, VrPanelTransform &t) {
+                if (t.widthMeters <= 0.001 || t.heightMeters <= 0.001)
+                    return;
+                if (!panelSizeInit[slot])
+                {
+                    panelSizeW[slot] = t.widthMeters;
+                    panelSizeH[slot] = t.heightMeters;
+                    panelSizeInit[slot] = true;
+                }
+                else
+                {
+                    const double rate = 22.0;
+                    panelSizeW[slot] = vrDamp(panelSizeW[slot], t.widthMeters, rate, uiDt);
+                    panelSizeH[slot] = vrDamp(panelSizeH[slot], t.heightMeters, rate, uiDt);
+                }
+                t.widthMeters = panelSizeW[slot];
+                t.heightMeters = panelSizeH[slot];
+            };
+            smoothPanelSize(0, baseWrist);
+            smoothPanelSize(1, baseRadial);
+            smoothPanelSize(2, baseProperty);
+            smoothPanelSize(3, baseBottomBar);
+            smoothPanelSize(4, baseModeSwitch);
+            smoothPanelSize(5, floatingBaseTransform);
+
+            auto applyShowMotion = [&](const VrPanelTransform &base,
+                                       const VrSmoothValue &anim,
+                                       double slideY, double scaleFrom) {
+                VrPanelTransform out = base;
+                const double eased = vrEaseOutCubic(qBound(0.0, anim.value, 1.0));
+                const double scale = scaleFrom + (1.0 - scaleFrom) * eased;
+                out.widthMeters *= scale;
+                out.heightMeters *= scale;
+                out.center += out.rotation.rotatedVector(
+                            QVector3D(0.0f, float(-slideY * (1.0 - eased)), 0.0f));
+                return out;
+            };
+            wristTransform = applyShowMotion(baseWrist, settingsShowAnim, 0.16, 0.88);
+            radialTransform = applyShowMotion(baseRadial, radialShowAnim, 0.10, 0.72);
+            propertyTransform = applyShowMotion(baseProperty, propertyShowAnim, 0.14, 0.88);
+            bottomBarTransform = applyShowMotion(baseBottomBar, bottomBarShowAnim, 0.08, 0.94);
+            modeSwitchTransform = applyShowMotion(baseModeSwitch, modeSwitchShowAnim, 0.05, 0.94);
+            floatingTransform = applyShowMotion(floatingBaseTransform, floatingShowAnim, 0.05, 0.62);
 
             // Raw controller UI interaction and aim rays.
             bool triggerPressed[2] = { false, false };
@@ -820,6 +1079,14 @@ void HostRenderThread::runOpenXr()
             {
                 makeControllerFrame(hand, controllerFrames[hand], triggerPressed[hand],
                                     triggerReleased[hand], gripPressed[hand], gripReleased[hand]);
+                if (useHandTracking(hand))
+                {
+                    fillHandControllerFrame(hand, controllerFrames[hand]);
+                    triggerPressed[hand] = controllerFrames[hand].triggerPressed;
+                    triggerReleased[hand] = controllerFrames[hand].triggerReleased;
+                    gripPressed[hand] = controllerFrames[hand].gripPressed;
+                    gripReleased[hand] = controllerFrames[hand].gripReleased;
+                }
             }
             bool uiConsumed[2] = { false, false };
             struct VisiblePanel { int index; VrPanel *panel; const VrPanelTransform *transform; };
@@ -829,8 +1096,10 @@ void HostRenderThread::runOpenXr()
             visiblePanels << VisiblePanel{ 4, &hostUi.modeSwitchPanel(), &modeSwitchTransform };
             if (settingsVisible)
                 visiblePanels << VisiblePanel{ 0, &hostUi.wristPanel(), &wristTransform };
-            if (interaction.preview().selected.isValid())
+            if (currentSelection.isValid() && propertyMenuOpen)
                 visiblePanels << VisiblePanel{ 2, &hostUi.propertyPanel(), &propertyTransform };
+            if (currentSelection.isValid() && !propertyMenuOpen)
+                visiblePanels << VisiblePanel{ 5, &hostUi.floatingSettingsPanel(), &floatingTransform };
             if (radialVisible)
                 visiblePanels << VisiblePanel{ 1, &hostUi.radialPanel(), &radialTransform };
 
@@ -844,12 +1113,11 @@ void HostRenderThread::runOpenXr()
             ControllerRayInfo rayInfo[2];
             for (int hand = 0; hand < 2; ++hand)
             {
-                const XrControllerState &src = xi.controllers[hand];
-                if (!src.aimValid)
+                const VrControllerFrame &cf = controllerFrames[hand];
+                if (!cf.valid)
                     continue;
-                const QVector3D origin = rig.physicalToWorld(src.aimPos);
-                const QVector3D dir = rig.physicalToWorld(src.aimRot)
-                        .rotatedVector(QVector3D(0, 1, 0)).normalized();
+                const QVector3D origin = cf.aimOrigin;
+                const QVector3D dir = cf.aimDirection.normalized();
                 const bool portTool = (interaction.tool() == VrTool::Link ||
                                        interaction.tool() == VrTool::CreateTruss);
                 const double maxRay = portTool ? 12.0 : 5.0;
@@ -882,6 +1150,32 @@ void HostRenderThread::runOpenXr()
                                      sceneHit.object.type == CollisionObjectType::Fixture);
                     else
                         clickable = true;
+                }
+                {
+                    const Preview3DScene &rayScene = translator.scene();
+                    const QVector3D rayDir = dir.normalized();
+                    for (const ScreenDesc &screen : rayScene.screens)
+                    {
+                        if (!screen.placed || screen.width <= 0.0 || screen.height <= 0.0)
+                            continue;
+                        const QQuaternion rot = screen.rotation();
+                        const QVector3D normal = rot.rotatedVector(QVector3D(0, 1, 0)).normalized();
+                        const double denom = QVector3D::dotProduct(rayDir, normal);
+                        if (qAbs(denom) < 1e-6)
+                            continue;
+                        const double t = QVector3D::dotProduct(screen.pos - origin, normal) / denom;
+                        if (t <= 0.01 || t >= bestT)
+                            continue;
+                        const QVector3D hitPoint = origin + rayDir * float(t);
+                        const QVector3D local = rot.conjugated().rotatedVector(hitPoint - screen.pos);
+                        if (qAbs(double(local.x())) > screen.width * 0.5 ||
+                            qAbs(double(local.z())) > screen.height * 0.5)
+                            continue;
+                        bestT = t;
+                        hit = true;
+                        clickable = (interaction.tool() == VrTool::Select ||
+                                     interaction.tool() == VrTool::Screen);
+                    }
                 }
                 if (interaction.tool() == VrTool::Molleton)
                 {
@@ -981,6 +1275,42 @@ void HostRenderThread::runOpenXr()
                     settingsVisible = !settingsVisible;
                     panelsDirty = true;
                     break;
+                case VrUiCommandType::PropertiesToggled:
+                    propertyMenuOpen = cmd.boolValue ? true : !propertyMenuOpen;
+                    panelsDirty = true;
+                    panelsRenderDirty = true;
+                    break;
+                case VrUiCommandType::PropertiesClosed:
+                    propertyMenuOpen = false;
+                    panelsDirty = true;
+                    panelsRenderDirty = true;
+                    break;
+                case VrUiCommandType::ScreensEnabledChanged:
+                    interaction.requestSetScreensEnabled(cmd.boolValue);
+                    panelsDirty = true;
+                    break;
+                case VrUiCommandType::ScreenSelected:
+                {
+                    const int screenId = hostUi.screenIdAt(cmd.intValue);
+                    if (screenId != 0)
+                    {
+                        VrSelection screenSel;
+                        screenSel.type = VrObjectType::Screen;
+                        screenSel.id = screenId;
+                        if (interaction.select(screenSel))
+                        {
+                            interaction.setTool(VrTool::Select);
+                            radialVisible = false;
+                            panelsDirty = true;
+                        }
+                    }
+                    break;
+                }
+                case VrUiCommandType::ScreenAddRequested:
+                    interaction.setTool(VrTool::Screen);
+                    radialVisible = false;
+                    panelsDirty = true;
+                    break;
                 case VrUiCommandType::ModeSelected:
                     emit uiEvent(QStringLiteral("mode"),
                                  QVariantMap{{"operate", cmd.boolValue}});
@@ -988,7 +1318,7 @@ void HostRenderThread::runOpenXr()
                 case VrUiCommandType::ToolSelected:
                 {
                     VrTool tool = VrTool(qBound(int(VrTool::Select), cmd.intValue,
-                                                int(VrTool::Molleton)));
+                                                int(VrTool::Screen)));
                     if (tool == VrTool::PlaceFixture)
                     {
                         const int idx = hostUi.radialPanel().widget("fixture_list") != nullptr
@@ -1070,7 +1400,9 @@ void HostRenderThread::runOpenXr()
                     else
                     {
                         QVariantMap props;
-                        if (cmd.widgetId == "prop_length") props["length"] = cmd.value;
+                        if (cmd.widgetId == "prop_type") props["type"] = cmd.intValue;
+                        else if (cmd.widgetId == "prop_profile") props["profile"] = cmd.intValue;
+                        else if (cmd.widgetId == "prop_length") props["length"] = cmd.value;
                         else if (cmd.widgetId == "prop_width") props["width"] = cmd.value;
                         else if (cmd.widgetId == "prop_height") props["height"] = cmd.value;
                         else if (cmd.widgetId == "prop_bay_length") props["bayLength"] = cmd.value;
@@ -1107,8 +1439,45 @@ void HostRenderThread::runOpenXr()
                     else if (cmd.widgetId == "prop_yaw") props["yaw"] = cmd.value;
                     else if (cmd.widgetId == "prop_pitch") props["pitch"] = cmd.value;
                     else if (cmd.widgetId == "prop_visible") props["visible"] = cmd.boolValue;
+                    else if (cmd.widgetId == "prop_color")
+                        props["gelColor"] = QColor::fromRgba(quint32(cmd.value));
                     if (!props.isEmpty())
                         interaction.requestSetFixtureProperties(key, props);
+                    break;
+                }
+                case VrUiCommandType::ScreenPropertyChanged:
+                {
+                    const VrSelection sel = interaction.preview().selected;
+                    if (sel.type != VrObjectType::Screen)
+                        break;
+                    const ScreenDesc *screen = nullptr;
+                    for (const ScreenDesc &candidate : s.screens)
+                        if (candidate.id == sel.id) { screen = &candidate; break; }
+                    if (screen == nullptr)
+                        break;
+                    QVariantMap props;
+                    if (cmd.widgetId == "prop_x" || cmd.widgetId == "prop_y" ||
+                        cmd.widgetId == "prop_z")
+                    {
+                        QVector3D pos = screen->pos;
+                        if (cmd.widgetId == "prop_x") pos.setX(float(cmd.value));
+                        else if (cmd.widgetId == "prop_y") pos.setY(float(cmd.value));
+                        else pos.setZ(float(cmd.value));
+                        props["pos"] = pos;
+                    }
+                    else if (cmd.widgetId == "prop_yaw") props["yaw"] = cmd.value;
+                    else if (cmd.widgetId == "prop_pitch") props["pitch"] = cmd.value;
+                    else if (cmd.widgetId == "prop_width") props["width"] = cmd.value;
+                    else if (cmd.widgetId == "prop_height") props["height"] = cmd.value;
+                    else if (cmd.widgetId == "prop_type") props["type"] = cmd.intValue;
+                    else if (cmd.widgetId == "prop_role") props["role"] = cmd.intValue;
+                    else if (cmd.widgetId == "prop_enabled" || cmd.widgetId == "prop_visible")
+                        props["enabled"] = cmd.boolValue;
+                    else if (cmd.widgetId == "prop_distance") props["maxDistance"] = cmd.value;
+                    else if (cmd.widgetId == "prop_latency") props["latencyMs"] = cmd.value;
+                    else if (cmd.widgetId == "prop_output") props["maxOutput"] = cmd.value / 100.0;
+                    if (!props.isEmpty())
+                        interaction.requestSetScreenProperties(screen->id, props);
                     break;
                 }
                 case VrUiCommandType::EnvironmentOffsetChanged:
@@ -1158,6 +1527,32 @@ void HostRenderThread::runOpenXr()
                     panelsRenderDirty = true;
                     break;
                 }
+                case VrUiCommandType::FpsTargetChanged:
+                {
+                    const int target = cmd.intValue == 0 ? 30 :
+                                       (cmd.intValue == 1 ? 60 :
+                                        (cmd.intValue == 2 ? 90 :
+                                         (cmd.intValue == 3 ? 120 : 0)));
+                    VrSettings updated = settings;
+                    updated.fpsTarget = target;
+                    updated.normalize();
+                    {
+                        QMutexLocker locker(&m_mutex);
+                        m_settings = updated;
+                        settings = updated;
+                    }
+                    emit uiEvent(QStringLiteral("settings"),
+                                 QVariantMap{{"fpsTarget", updated.fpsTarget}});
+                    panelsDirty = true;
+                    panelsRenderDirty = true;
+                    break;
+                }
+                case VrUiCommandType::SettingsTabChanged:
+                    // VrPanel already switched and animates its own tab content;
+                    // rebuilding now would cut the transition short.
+                    panelRenderDirty[0] = true;
+                    panelsRenderDirty = true;
+                    break;
                 case VrUiCommandType::LeftHandedToggled:
                 case VrUiCommandType::ComfortToggled:
                 case VrUiCommandType::SnapChanged:
@@ -1228,7 +1623,7 @@ void HostRenderThread::runOpenXr()
             for (int hand = 0; hand < 2; ++hand)
             {
                 const bool anyPanels = !visiblePanels.isEmpty();
-                if (hand == secondaryHand && !xi.controllers[secondaryHand].aimValid)
+                if (hand == secondaryHand && !controllerFrames[secondaryHand].valid)
                     continue;
                 VrControllerFrame &cf = controllerFrames[hand];
                 if (panelHeld[hand])
@@ -1243,9 +1638,20 @@ void HostRenderThread::runOpenXr()
                         else if (activePanel[hand] == 2) pt = &propertyTransform;
                         else if (activePanel[hand] == 3) pt = &bottomBarTransform;
                         else if (activePanel[hand] == 4) pt = &modeSwitchTransform;
-                        if (intersectVrPanel(*pt, cf.aimOrigin, cf.aimDirection, u, v, dist))
+                        else if (activePanel[hand] == 5) pt = &floatingTransform;
+                        const bool hitActive = intersectVrPanel(*pt, cf.aimOrigin, cf.aimDirection,
+                                                                u, v, dist);
+                        if (hitActive)
+                        {
                             panel->pointerMove(u, v);
-                        if (triggerReleased[hand] || xi.controllers[hand].trigger <= 0.5f)
+                        }
+                        else if (panel->hoveredId() != QString() || panel->pressedId() != QString())
+                        {
+                            panel->pointerMove(-1.0, -1.0);
+                        }
+                        if (activePanel[hand] >= 0 && activePanel[hand] < 6)
+                            panelRenderDirty[activePanel[hand]] = true;
+                        if (triggerReleased[hand] || !cf.triggerDown)
                         {
                             if (intersectVrPanel(*pt, cf.aimOrigin, cf.aimDirection, u, v, dist))
                             {
@@ -1265,6 +1671,7 @@ void HostRenderThread::runOpenXr()
                             }
                             panelHeld[hand] = false;
                             activePanel[hand] = -1;
+                            hoveredPanel[hand] = -1;
                         }
                     }
                     else
@@ -1292,11 +1699,20 @@ void HostRenderThread::runOpenXr()
                     if (bestIndex >= 0 && triggerPressed[hand])
                     {
                         VrPanel *panel = hostUi.panels().at(bestSlot);
-                        panel->pointerPress(bestU, bestV);
+                        if (hoveredPanel[hand] >= 0 && hoveredPanel[hand] < hostUi.panels().size())
+                            hostUi.panels().at(hoveredPanel[hand])->pointerMove(-1.0, -1.0);
+                        hoveredPanel[hand] = -1;
+                        panel->pointerMove(bestU, bestV);
+                        const bool pressed = panel->pointerPress(bestU, bestV);
                         panelHeld[hand] = true;
                         activePanel[hand] = bestIndex;
                         uiConsumed[hand] = true;
-                        panelsRenderDirty = true;
+                        if (bestSlot >= 0 && bestSlot < 6)
+                            panelRenderDirty[bestSlot] = true;
+                        else
+                            panelsRenderDirty = true;
+                        if (settings.haptics && pressed)
+                            xr.applyHaptics(hand, 0.008f, 0.15f);
                     }
                     else if (bestSlot >= 0)
                     {
@@ -1306,27 +1722,111 @@ void HostRenderThread::runOpenXr()
                 }
                 if (!panelHeld[hand] && cf.valid)
                 {
-                    // Highlight hovered panel widgets.
+                    // Highlight hovered panel widgets and clear the previous
+                    // panel when the ray leaves it. Track the hovered widget per
+                    // hand so a second controller, or a panel rebuild, cannot
+                    // make the same widget look like a fresh hover every frame.
+                    int hitSlot = -1;
+                    bool blockedByOther = false;
+                    const int otherHand = 1 - hand;
                     for (const VisiblePanel &vp : visiblePanels)
                     {
                         double u = 0.0, v = 0.0, dist = 0.0;
-                        if (intersectVrPanel(*vp.transform, cf.aimOrigin, cf.aimDirection, u, v, dist))
+                        if (intersectVrPanel(*vp.transform, cf.aimOrigin, cf.aimDirection,
+                                             u, v, dist))
                         {
-                            const QString before = vp.panel->hoveredId();
-                            vp.panel->pointerMove(u, v);
-                            if (vp.panel->hoveredId() != before)
-                                panelsRenderDirty = true;
-                            if (triggerPressed[hand])
+                            hitSlot = hostUi.panels().indexOf(vp.panel);
+                            // Do not fight the other controller for a panel it
+                            // is holding or hovering with a nearer ray.
+                            if (panelHeld[otherHand] &&
+                                activePanel[otherHand] == vp.index)
                             {
-                                vp.panel->pointerPress(u, v);
-                                panelHeld[hand] = true;
-                                activePanel[hand] = vp.index;
-                                uiConsumed[hand] = true;
-                                panelsRenderDirty = true;
+                                blockedByOther = true;
+                                break;
+                            }
+                            if (hoveredPanel[otherHand] == hitSlot &&
+                                !panelHeld[otherHand] &&
+                                controllerFrames[otherHand].valid)
+                            {
+                                double ou = 0.0, ov = 0.0, odist = 0.0;
+                                if (intersectVrPanel(*vp.transform,
+                                                     controllerFrames[otherHand].aimOrigin,
+                                                     controllerFrames[otherHand].aimDirection,
+                                                     ou, ov, odist) &&
+                                    odist < dist)
+                                {
+                                    blockedByOther = true;
+                                    break;
+                                }
+                            }
+                            if (hoveredPanel[hand] >= 0 && hoveredPanel[hand] != hitSlot &&
+                                hoveredPanel[hand] < hostUi.panels().size())
+                            {
+                                hostUi.panels().at(hoveredPanel[hand])->pointerMove(-1.0, -1.0);
+                                if (hoveredPanel[hand] < 6)
+                                    panelRenderDirty[hoveredPanel[hand]] = true;
+                            }
+                            if (hoveredPanel[hand] != hitSlot)
+                                lastHoverWidget[hand].clear();
+                            hoveredPanel[hand] = hitSlot;
+                            const int oldHover = vp.panel->hoveredIndex();
+                            const int hitIndex = vp.panel->hitTest(u, v);
+                            QString hitId;
+                            if (hitIndex >= 0 && hitIndex < vp.panel->widgets().size())
+                                hitId = vp.panel->widgets().at(hitIndex).id;
+                            vp.panel->pointerMove(u, v);
+                            if (vp.panel->hoveredIndex() != oldHover)
+                            {
+                                if (hitSlot >= 0 && hitSlot < 6)
+                                    panelRenderDirty[hitSlot] = true;
+                                else
+                                    panelsRenderDirty = true;
+                            }
+                            if (hitId != lastHoverWidget[hand])
+                            {
+                                lastHoverWidget[hand] = hitId;
+                                if (!hitId.isEmpty() && settings.haptics &&
+                                    !triggerPressed[hand] && !triggerReleased[hand])
+                                    xr.applyHaptics(hand, 0.008f, 0.15f);
                             }
                             break;
                         }
                     }
+                    if (blockedByOther)
+                    {
+                        // Another hand owns this panel; leave its hover state
+                        // alone, but release any stale panel of our own.
+                        if (hoveredPanel[hand] >= 0 && hoveredPanel[hand] != hitSlot)
+                        {
+                            const int oldSlot = hoveredPanel[hand];
+                            if (oldSlot < hostUi.panels().size())
+                                hostUi.panels().at(oldSlot)->pointerMove(-1.0, -1.0);
+                            if (oldSlot < 6)
+                                panelRenderDirty[oldSlot] = true;
+                            hoveredPanel[hand] = -1;
+                            lastHoverWidget[hand].clear();
+                        }
+                    }
+                    else if (hitSlot < 0 && hoveredPanel[hand] >= 0)
+                    {
+                        const int oldSlot = hoveredPanel[hand];
+                        if (oldSlot < hostUi.panels().size())
+                            hostUi.panels().at(oldSlot)->pointerMove(-1.0, -1.0);
+                        if (oldSlot < 6)
+                            panelRenderDirty[oldSlot] = true;
+                        hoveredPanel[hand] = -1;
+                        lastHoverWidget[hand].clear();
+                    }
+                }
+                else if (!panelHeld[hand] && hoveredPanel[hand] >= 0)
+                {
+                    const int oldSlot = hoveredPanel[hand];
+                    if (oldSlot < hostUi.panels().size())
+                        hostUi.panels().at(oldSlot)->pointerMove(-1.0, -1.0);
+                    if (oldSlot < 6)
+                        panelRenderDirty[oldSlot] = true;
+                    hoveredPanel[hand] = -1;
+                    lastHoverWidget[hand].clear();
                 }
             }
             // Interaction input from the dominant controller (unless UI consumed it).
@@ -1361,6 +1861,7 @@ void HostRenderThread::runOpenXr()
                 lastEmittedSelection = interaction.preview().selected;
                 emit selectionChanged(int(lastEmittedSelection.type), lastEmittedSelection.id,
                                       lastEmittedSelection.subPart);
+                propertyMenuOpen = false;
                 panelsDirty = true;
             }
             if (!interaction.preview().notice.isEmpty() &&
@@ -1372,43 +1873,123 @@ void HostRenderThread::runOpenXr()
                     xr.applyHaptics(dominantHand, 0.12f, 0.6f);
                 panelsDirty = true;
             }
-            // Render panel textures after input handling so hover/press
-            // feedback is visible in the same frame.
-            if (panelsRenderDirty)
+            // Advance smooth panel animations and re-render only textures that
+            // changed or are currently animating.
+            VrPanel *uiPanels[6] = {
+                &hostUi.wristPanel(), &hostUi.radialPanel(), &hostUi.propertyPanel(),
+                &hostUi.bottomBar(), &hostUi.modeSwitchPanel(), &hostUi.floatingSettingsPanel()
+            };
+            QImage *uiImages[6] = {
+                &wristImage, &radialImage, &propertyImage,
+                &bottomBarImage, &modeSwitchImage, &floatingImage
+            };
+            for (int i = 0; i < 6; ++i)
             {
-                wristImage = hostUi.wristPanel().render(0.75);
-                radialImage = hostUi.radialPanel().render(0.75);
-                propertyImage = hostUi.propertyPanel().render(0.75);
-                bottomBarImage = hostUi.bottomBar().render(0.75);
-                modeSwitchImage = hostUi.modeSwitchPanel().render(0.75);
-                panelsRenderDirty = false;
+                const bool animating = uiPanels[i]->advanceAnimations(frameDt);
+                if (panelsRenderDirty || panelRenderDirty[i] || animating)
+                {
+                    *uiImages[i] = uiPanels[i]->render(0.80);
+                    panelRenderDirty[i] = false;
+                }
             }
+            panelsRenderDirty = false;
             const VrInteractionPreview preview = interaction.preview();
             QVector3D selCenter, selHalf;
             QQuaternion selOrientation;
             if (preview.selected.isValid())
                 interaction.selectionOutline(preview.selected, selCenter, selHalf,
                                              selOrientation);
+            const double uiTime = uiClock.nsecsElapsed() / 1e9;
+            if (preview.notice != lastNoticeText)
+            {
+                lastNoticeText = preview.notice;
+                if (!preview.notice.isEmpty())
+                {
+                    displayedNotice = preview.notice;
+                    noticeShownError = preview.noticeIsError;
+                    noticeShownAt = uiTime;
+                    noticeAnim.snap(0.0);
+                }
+            }
+            if (preview.notice.isEmpty())
+            {
+                noticeAnim.setTarget(0.0);
+            }
+            else if (!noticeShownError && uiTime - noticeShownAt > 4.5)
+            {
+                noticeAnim.setTarget(0.0);
+            }
+            else
+            {
+                noticeAnim.setTarget(1.0);
+            }
+            noticeAnim.update(frameDt, 0.10);
+            const QString modeBadge = hostUi.modeBadge();
+            if (modeBadge != lastModeBadge)
+            {
+                lastModeBadge = modeBadge;
+                modeBadgeAnim.snap(0.0);
+            }
+            modeBadgeAnim.setTarget(1.0);
+            modeBadgeAnim.update(frameDt, 0.12);
+            const double noticeEase = vrEaseOutCubic(qBound(0.0, noticeAnim.value, 1.0));
+            const QString overlayNotice = (preview.notice.isEmpty() && noticeAnim.value < 0.002)
+                    ? QString() : displayedNotice;
+            const double overlayNoticeOpacity = noticeEase;
+            const double overlayNoticeOffset = (1.0 - noticeEase) * 16.0;
+            const double modeBadgeOpacity = vrEaseOutCubic(
+                        qBound(0.0, modeBadgeAnim.value, 1.0));
+            for (int hand = 0; hand < 2; ++hand)
+            {
+                const XrControllerState &src = xi.controllers[hand];
+                smoothedTrigger[hand] = float(vrDamp(smoothedTrigger[hand],
+                                                     double(src.trigger), 26.0, frameDt));
+                smoothedSqueeze[hand] = float(vrDamp(smoothedSqueeze[hand],
+                                                     double(src.squeeze), 26.0, frameDt));
+                smoothedStick[hand].setX(float(vrDamp(smoothedStick[hand].x(),
+                                                      double(src.thumbstick.x()), 26.0, frameDt)));
+                smoothedStick[hand].setY(float(vrDamp(smoothedStick[hand].y(),
+                                                      double(src.thumbstick.y()), 26.0, frameDt)));
+            }
             // Update previous input edges.
             for (int hand = 0; hand < 2; ++hand)
             {
-                prevTriggerDown[hand] = xi.controllers[hand].trigger > 0.5f;
-                prevGripDown[hand] = xi.controllers[hand].squeeze > 0.5f;
+                prevTriggerDown[hand] = controllerFrames[hand].triggerDown;
+                prevGripDown[hand] = controllerFrames[hand].gripDown;
                 prevSecondaryDown[hand] = xi.controllers[hand].secondary;
                 prevMenuDown[hand] = xi.controllers[hand].menu;
             }
 
             const double timeSeconds = fi.predictedTimeSeconds;
+            QVector3D eyeWorldPos[2], eyeForward[2], eyeUp[2];
+            Preview3DSceneFrame eyeFrames[2];
+            const float effectiveBlend = effectivePassthroughBlend(
+                        float(settings.passthroughBlend), ptAvailableEffective);
             for (int eye = 0; eye < 2; ++eye)
             {
                 const XrEyeView &ev = fi.eyes.at(eye);
-                const QVector3D worldPos = rig.physicalToWorld(ev.position);
                 const QQuaternion worldRot = rig.physicalToWorld(ev.orientation);
-                const QVector3D forward = worldRot.rotatedVector(QVector3D(0, 1, 0)).normalized();
-                const QVector3D up = worldRot.rotatedVector(QVector3D(0, 0, 1)).normalized();
-                Preview3DSceneFrame frame = translator.buildFrame(
-                            worldPos, worldPos + forward * 10.0f, up, ev.fovY,
-                            QSize(ev.width, ev.height), 1.0, settings, timeSeconds);
+                eyeWorldPos[eye] = rig.physicalToWorld(ev.position);
+                eyeForward[eye] = worldRot.rotatedVector(QVector3D(0, 1, 0)).normalized();
+                eyeUp[eye] = worldRot.rotatedVector(QVector3D(0, 0, 1)).normalized();
+                if (eye == 0)
+                {
+                    eyeFrames[0] = translator.buildFrame(
+                                eyeWorldPos[0], eyeWorldPos[0] + eyeForward[0] * 10.0f,
+                                eyeUp[0], ev.fovY, QSize(ev.width, ev.height),
+                                1.0, settings, timeSeconds);
+                }
+                else
+                {
+                    // Reuse the view-independent scene build for the second eye.
+                    eyeFrames[1] = eyeFrames[0];
+                    translator.setFrameView(eyeFrames[1], eyeWorldPos[1],
+                                            eyeWorldPos[1] + eyeForward[1] * 10.0f,
+                                            eyeUp[1], ev.fovY,
+                                            QSize(ev.width, ev.height), 1.0,
+                                            settings.renderScale);
+                }
+                Preview3DSceneFrame &frame = eyeFrames[eye];
                 frame.asymmetricFov = ev.asymmetricFov;
                 frame.fovLeft = ev.angleLeft;
                 frame.fovRight = ev.angleRight;
@@ -1416,18 +1997,39 @@ void HostRenderThread::runOpenXr()
                 frame.fovDown = ev.angleDown;
                 if (preview.hasEnvironmentPreview)
                     frame.environment = preview.environmentPreview;
-                const float effectiveBlend = effectivePassthroughBlend(
-                            float(settings.passthroughBlend), ptAvailableEffective);
                 frame.environmentOpacity = 1.0 - double(effectiveBlend);
                 frame.transparentBackground = effectiveBlend > 0.001f;
-                QImage eyeImage;
+                frame.vignette = rig.state().vignette;
+            }
+            const bool useDirect = directRenderSupported &&
+                    qAbs(settings.renderScale - 1.0) <= 0.001;
+            for (int eye = 0; eye < 2; ++eye)
+            {
+                const XrEyeView &ev = fi.eyes.at(eye);
+                const QVector3D &worldPos = eyeWorldPos[eye];
+                const QVector3D &forward = eyeForward[eye];
+                const QVector3D &up = eyeUp[eye];
+                Preview3DSceneFrame &frame = eyeFrames[eye];
+                QImage &eyeImage = eye == 0 ? leftImage : rightImage;
+                QImage &overlayImage = eye == 0 ? leftOverlay : rightOverlay;
                 QString renderError;
-                if (!renderer.render(frame, eyeImage, &renderError))
+                if (!useDirect)
                 {
-                    emit failed(QStringLiteral("vulkanRenderFailed"), renderError);
-                    renderer.shutdown();
-                    xr.shutdown();
-                    return;
+                    if (!renderer.render(frame, eyeImage, &renderError))
+                    {
+                        emit failed(QStringLiteral("vulkanRenderFailed"), renderError);
+                        renderer.shutdown();
+                        xr.shutdown();
+                        return;
+                    }
+                }
+                else
+                {
+                    if (overlayImage.size() != QSize(ev.width, ev.height) ||
+                        overlayImage.format() != QImage::Format_ARGB32_Premultiplied)
+                        overlayImage = QImage(ev.width, ev.height,
+                                              QImage::Format_ARGB32_Premultiplied);
+                    overlayImage.fill(Qt::transparent);
                 }
                 VrOverlayFrame overlay;
                 overlay.eye = worldPos;
@@ -1445,25 +2047,74 @@ void HostRenderThread::runOpenXr()
                 if (headWorldRot.length() > 0.0f)
                 {
                     // Panels are anchored in world space around the player head.
-                    auto addPanel = [&](const QImage &img, const VrPanelTransform &tr) {
-                        if (img.isNull()) return;
+                    auto addPanel = [&](const QImage &img, const VrPanelTransform &tr,
+                                        double opacity) {
+                        opacity = qBound(0.0, opacity, 1.0);
+                        if (img.isNull() || opacity <= 0.001)
+                            return;
                         VrOverlayPanel op;
                         op.image = img;
                         op.transform = tr;
+                        op.opacity = opacity;
                         overlay.panels << op;
                     };
-                    if (currentMode != 1)
-                        addPanel(bottomBarImage, bottomBarTransform);
-                    addPanel(modeSwitchImage, modeSwitchTransform);
-                    if (settingsVisible)
-                        addPanel(wristImage, wristTransform);
-                    if (preview.selected.isValid())
-                        addPanel(propertyImage, propertyTransform);
-                    if (radialVisible)
-                        addPanel(radialImage, radialTransform);
+                    const double bottomOpacity = vrEaseOutCubic(
+                                qBound(0.0, bottomBarShowAnim.value, 1.0));
+                    const double modeOpacity = vrEaseOutCubic(
+                                qBound(0.0, modeSwitchShowAnim.value, 1.0));
+                    const double settingsOpacity = vrEaseOutCubic(
+                                qBound(0.0, settingsShowAnim.value, 1.0));
+                    const double propertyOpacity = vrEaseOutCubic(
+                                qBound(0.0, propertyShowAnim.value, 1.0));
+                    const double floatingOpacity = vrEaseOutCubic(
+                                qBound(0.0, floatingShowAnim.value, 1.0));
+                    const double radialOpacity = vrEaseOutCubic(
+                                qBound(0.0, radialShowAnim.value, 1.0));
+                    if (bottomBarShowAnim.value > 0.001)
+                        addPanel(bottomBarImage, bottomBarTransform, bottomOpacity);
+                    addPanel(modeSwitchImage, modeSwitchTransform, modeOpacity);
+                    if (settingsVisible || settingsShowAnim.value > 0.001)
+                        addPanel(wristImage, wristTransform, settingsOpacity);
+                    if ((preview.selected.isValid() && propertyMenuOpen) ||
+                        propertyShowAnim.value > 0.001)
+                        addPanel(propertyImage, propertyTransform, propertyOpacity);
+                    if ((preview.selected.isValid() && !propertyMenuOpen) ||
+                        floatingShowAnim.value > 0.001)
+                        addPanel(floatingImage, floatingTransform, floatingOpacity);
+                    if (radialVisible || radialShowAnim.value > 0.001)
+                        addPanel(radialImage, radialTransform, radialOpacity);
                 }
                 for (int hand = 0; hand < 2; ++hand)
                 {
+                    if (useHandTracking(hand))
+                    {
+                        VrOverlayHand &oh = overlay.hands[hand];
+                        oh.valid = true;
+                        oh.active = xi.hands[hand].active;
+                        oh.joints.clear();
+                        for (const XrHandJointState &joint : xi.hands[hand].joints)
+                        {
+                            VrOverlayHandJoint oj;
+                            oj.valid = joint.valid;
+                            oj.pos = rig.physicalToWorld(joint.pos);
+                            oj.rot = rig.physicalToWorld(joint.rot);
+                            oj.radius = joint.radius;
+                            oh.joints << oj;
+                        }
+                        const XrHandJointState *tip = handJoint(hand, int(XrHandJoint::IndexTip));
+                        const QVector3D handAimOrigin = tip != nullptr
+                                ? rig.physicalToWorld(tip->pos)
+                                : controllerFrames[hand].aimOrigin;
+                        oh.aimValid = controllerFrames[hand].valid && tip != nullptr;
+                        oh.aimOrigin = handAimOrigin;
+                        oh.aimDirection = controllerFrames[hand].aimDirection;
+                        oh.hasRayEnd = rayInfo[hand].hasEnd;
+                        oh.rayEnd = rayInfo[hand].end;
+                        oh.rayHit = rayInfo[hand].hit;
+                        oh.rayClickable = rayInfo[hand].clickable;
+                        overlay.controllers[hand] = VrOverlayController();
+                        continue;
+                    }
                     const XrControllerState &src = xi.controllers[hand];
                     VrOverlayController &oc = overlay.controllers[hand];
                     oc.valid = src.poseValid || src.aimValid;
@@ -1478,6 +2129,13 @@ void HostRenderThread::runOpenXr()
                     oc.rayHit = rayInfo[hand].hit;
                     oc.rayClickable = rayInfo[hand].clickable;
                     oc.triggerDown = src.trigger > 0.5f;
+                    oc.gripDown = src.squeeze > 0.5f;
+                    oc.trigger = smoothedTrigger[hand];
+                    oc.squeeze = smoothedSqueeze[hand];
+                    oc.thumbstick = smoothedStick[hand];
+                    oc.primary = src.primary;
+                    oc.secondary = src.secondary;
+                    oc.menu = src.menu;
                 }
                 overlay.preview = preview;
                 overlay.hasSelectionBounds = preview.selected.isValid();
@@ -1497,16 +2155,68 @@ void HostRenderThread::runOpenXr()
                     wall.hovered = (preview.hoverMolleton == int(surface.side));
                     overlay.molletons << wall;
                 }
-                overlay.modeBadge = hostUi.modeBadge();
-                overlay.notice = preview.notice;
-                overlay.noticeError = preview.noticeIsError;
+                overlay.screens.clear();
+                for (const ScreenDesc &screen : translator.scene().screens)
+                {
+                    if (!screen.placed || screen.width <= 0.0 || screen.height <= 0.0)
+                        continue;
+                    VrOverlayScreen overlayScreen;
+                    const QQuaternion rot = screen.rotation();
+                    for (int i = 0; i < 4; ++i)
+                    {
+                        overlayScreen.corners[i] = screen.pos + rot.rotatedVector(
+                                    QVector3D(float((i == 0 || i == 3 ? 0.5 : -0.5) * screen.width),
+                                              0.012f,
+                                              float((i < 2 ? 0.5 : -0.5) * screen.height)));
+                    }
+                    overlayScreen.enabled = screen.enabled;
+                    overlayScreen.selected = (preview.selected.type == VrObjectType::Screen &&
+                                              preview.selected.id == screen.id);
+                    overlayScreen.hovered = (preview.hover.type == VrObjectType::Screen &&
+                                             preview.hover.id == screen.id);
+                    overlay.screens << overlayScreen;
+                }
+                overlay.modeBadge = modeBadge;
+                overlay.modeBadgeOpacity = modeBadgeOpacity;
+                overlay.notice = overlayNotice;
+                overlay.noticeError = noticeShownError;
+                overlay.noticeOpacity = overlayNoticeOpacity;
+                overlay.noticeOffset = overlayNoticeOffset;
                 overlay.trackingValid = inputFrame.trackingValid;
-                overlay.vignette = rig.state().vignette;
-                paintVrOverlay(eyeImage, overlay);
-                if (eye == 0)
-                    leftImage = eyeImage;
-                else
-                    rightImage = eyeImage;
+                overlay.vignette = 0.0; // applied in the Vulkan tone map pass
+                overlay.timeSeconds = uiTime;
+                paintVrOverlay(useDirect ? overlayImage : eyeImage, overlay);
+            }
+            if (useDirect)
+            {
+                XrFrameTarget leftTarget, rightTarget;
+                if (!xr.acquireFrameTargets(leftTarget, rightTarget, &errorCode, &errorMessage))
+                {
+                    emit failed(errorCode.isEmpty() ? QStringLiteral("swapchainFailed") : errorCode,
+                                errorMessage);
+                    renderer.shutdown();
+                    xr.shutdown();
+                    return;
+                }
+                Preview3DRenderTarget lt, rt;
+                lt.image = leftTarget.image;
+                lt.width = leftTarget.width;
+                lt.height = leftTarget.height;
+                lt.format = leftTarget.format;
+                rt.image = rightTarget.image;
+                rt.width = rightTarget.width;
+                rt.height = rightTarget.height;
+                rt.format = rightTarget.format;
+                QString renderError;
+                if (!renderer.renderDirectStereo(eyeFrames[0], eyeFrames[1],
+                                                 leftOverlay, rightOverlay,
+                                                 lt, rt, &renderError))
+                {
+                    emit failed(QStringLiteral("vulkanRenderFailed"), renderError);
+                    renderer.shutdown();
+                    xr.shutdown();
+                    return;
+                }
             }
             lastFrameMs = frameTimer.elapsed();
             lastGpuMs = renderer.lastGpuTimeMs();
@@ -1515,8 +2225,13 @@ void HostRenderThread::runOpenXr()
         const float effectiveBlend = effectivePassthroughBlend(
                     float(settings.passthroughBlend), ptAvailableEffective);
         xr.setPassthroughBlend(effectiveBlend);
-        if (!xr.endFrame(fi, leftImage, rightImage, effectiveBlend,
-                         &errorCode, &errorMessage))
+        const bool frameDirect = directRenderSupported &&
+                qAbs(settings.renderScale - 1.0) <= 0.001;
+        const bool frameOk = frameDirect
+                ? xr.endFrameRendered(fi, effectiveBlend, &errorCode, &errorMessage)
+                : xr.endFrame(fi, leftImage, rightImage, effectiveBlend,
+                              &errorCode, &errorMessage);
+        if (!frameOk)
         {
             emit failed(errorCode, errorMessage);
             renderer.shutdown();

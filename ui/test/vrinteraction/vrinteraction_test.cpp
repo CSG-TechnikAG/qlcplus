@@ -12,6 +12,7 @@
 #include "ui/vrpanel.h"
 #include "ui/vrhostui.h"
 #include "ui/vroverlay.h"
+#include "ui/vrsmooth.h"
 #include "interaction/vrorigin.h"
 #include "interaction/vrinteraction.h"
 #include "commands/editcontroller.h"
@@ -1639,3 +1640,953 @@ void VrInteraction_Test::stageMolletonToolOverlayAndHostFrame()
 }
 
 QTEST_MAIN(VrInteraction_Test)
+void VrInteraction_Test::screensSnapshotToolHostFrameAndMenus()
+{
+    Preview3DScene scene = baseScene();
+    ScreenDesc screen;
+    screen.id = 5;
+    screen.name = QStringLiteral("Main LED");
+    screen.type = 1;
+    screen.role = 0;
+    screen.enabled = true;
+    screen.placed = true;
+    screen.pos = QVector3D(0.0f, 2.0f, 1.5f);
+    screen.width = 3.2;
+    screen.height = 1.8;
+    screen.yaw = 0.0;
+    screen.pitch = 0.0;
+    scene.screens << screen;
+    scene.screensEnabled = true;
+    QImage picture(32, 32, QImage::Format_RGB32);
+    for (int y = 0; y < picture.height(); ++y)
+        for (int x = 0; x < picture.width(); ++x)
+            picture.setPixelColor(x, y, QColor((x * 7) % 255, (y * 11) % 255, 80));
+    scene.screenPicture = picture;
+
+    // Snapshot round-trip keeps screens and the visuals picture.
+    const QByteArray encoded = SceneSnapshotCodec::encode(scene);
+    Preview3DScene decoded;
+    QString error;
+    QVERIFY2(SceneSnapshotCodec::decode(encoded, decoded, &error), qPrintable(error));
+    QCOMPARE(decoded.screens.size(), 1);
+    QCOMPARE(decoded.screens.at(0).id, 5);
+    QCOMPARE(decoded.screens.at(0).name, QStringLiteral("Main LED"));
+    QCOMPARE(decoded.screens.at(0).pos, screen.pos);
+    QCOMPARE(decoded.screens.at(0).width, screen.width);
+    QCOMPARE(decoded.screensEnabled, true);
+    QVERIFY(!decoded.screenPicture.isNull());
+    QCOMPARE(decoded.screenPicture.size(), QSize(32, 32));
+    QCOMPARE(decoded.screenPicture.pixelColor(4, 3), picture.pixelColor(4, 3));
+    QCOMPARE(SceneSnapshotCodec::encode(decoded), encoded);
+
+    // Native frame carries screen bodies, the lit display and its picture.
+    HostSceneTranslator translator;
+    QVERIFY2(translator.updateSnapshot(encoded, &error), qPrintable(error));
+    VrSettings settings;
+    Preview3DSceneFrame frame = translator.buildFrame(
+                QVector3D(0.0f, 0.0f, 1.6f), QVector3D(0.0f, 2.0f, 1.6f),
+                QVector3D(0, 0, 1), qDegreesToRadians(70.0), QSize(160, 120), 1.0,
+                settings, 0.0);
+    QCOMPARE(frame.screens.size(), 1);
+    QVERIFY(!frame.screenPicture.isNull());
+    QVERIFY(!frame.props.isEmpty());
+    QVERIFY(qAbs(frame.screens.first().part.width() - 1.0) < 1e-6);
+    QVERIFY(frame.screens.first().part.height() < 1.0);
+
+    // Picking and outline work for screens.
+    VrInteraction interaction;
+    interaction.setConfig(VrInteractionConfig{ 0.25, 15, 0.25, true });
+    interaction.setScene(scene);
+    VrSelection picked;
+    QVERIFY(interaction.pick(QVector3D(0.0f, 0.0f, 1.5f), QVector3D(0, 1, 0),
+                             picked, false));
+    QCOMPARE(picked.type, VrObjectType::Screen);
+    QCOMPARE(picked.id, 5);
+    QVector3D center, half;
+    QQuaternion orientation;
+    interaction.selectionOutline(picked, center, half, orientation);
+    QVERIFY((center - screen.pos).length() < 1e-4f);
+    QVERIFY(qAbs(half.x() - 1.6f) < 1e-4f);
+    QVERIFY(qAbs(half.z() - 0.9f) < 1e-4f);
+
+    // Screen property requests use the shared command vocabulary.
+    EditRequestMessage req;
+    QVERIFY(interaction.select(picked));
+    QVERIFY(interaction.requestMoveScreen(5, QVector3D(1.0f, 2.0f, 1.5f)));
+    QVERIFY(interaction.takeRequest(req));
+    QCOMPARE(req.commandType, QString("MoveScreen"));
+    interaction.deliverEditResult(EditResultMessage{ req.transactionId, true, 0, QString(), 8, QVariantMap() });
+    QVERIFY(interaction.requestRotateScreen(5, 45.0));
+    QVERIFY(interaction.takeRequest(req));
+    QCOMPARE(req.commandType, QString("RotateScreen"));
+    QCOMPARE(req.params.value("yawDeg").toDouble(), 45.0);
+    interaction.deliverEditResult(EditResultMessage{ req.transactionId, true, 0, QString(), 9, QVariantMap() });
+    QVERIFY(interaction.requestSetScreenProperties(5, QVariantMap{{"width", 4.0}}));
+    QVERIFY(interaction.takeRequest(req));
+    QCOMPARE(req.commandType, QString("SetScreenProperties"));
+    interaction.deliverEditResult(EditResultMessage{ req.transactionId, true, 0, QString(), 10, QVariantMap() });
+    QVERIFY(interaction.requestSetScreensEnabled(false));
+    QVERIFY(interaction.takeRequest(req));
+    QCOMPARE(req.commandType, QString("SetScreensEnabled"));
+    QCOMPARE(req.params.value("enabled").toBool(), false);
+    interaction.deliverEditResult(EditResultMessage{ req.transactionId, true, 0, QString(), 11, QVariantMap() });
+
+    // The screen tool previews a placement on the aimed surface and adds it.
+    interaction.setScene(scene);
+    interaction.setTool(VrTool::Screen);
+    VrInputFrame toolFrame;
+    toolFrame.trackingValid = true;
+    toolFrame.dominant.valid = true;
+    toolFrame.dominant.aimOrigin = QVector3D(1.0f, 1.0f, 3.0f);
+    toolFrame.dominant.aimDirection = QVector3D(0, 0, -1);
+    interaction.processInput(toolFrame);
+    QVERIFY(interaction.preview().ghost.active);
+    QVERIFY(interaction.preview().ghost.isScreen);
+    toolFrame.dominant.triggerPressed = true;
+    toolFrame.dominant.triggerDown = true;
+    interaction.processInput(toolFrame);
+    QVERIFY(interaction.takeRequest(req));
+    QCOMPARE(req.commandType, QString("AddScreen"));
+    const QVariantMap screenMap = req.params.value("screen").toMap();
+    QVERIFY(screenMap.value("width").toDouble() > 0.0);
+    QVERIFY(qAbs(screenMap.value("pos").value<QVector3D>().z() - 0.9f) < 0.01f);
+
+    // Core commands are validated and undoable.
+    Preview3DEditController controller;
+    EditCommand cmd;
+    cmd.type = CommandType::AddScreen;
+    cmd.params["screen"] = screenMap;
+    EditResult result = controller.apply(cmd);
+    QVERIFY2(result.accepted, qPrintable(result.reason));
+    QCOMPARE(controller.scene().screens.size(), 1);
+    cmd = EditCommand();
+    cmd.type = CommandType::MoveScreen;
+    cmd.params = QVariantMap{{"id", controller.scene().screens.first().id},
+                             {"pos", QVector3D(2, 3, 2)}};
+    result = controller.apply(cmd);
+    QVERIFY2(result.accepted, qPrintable(result.reason));
+    QCOMPARE(controller.scene().screens.first().pos, QVector3D(2, 3, 2));
+    QVERIFY(controller.undo().accepted);
+    QVERIFY(controller.undo().accepted);
+    QVERIFY(controller.scene().screens.isEmpty());
+
+    // VR UI: screen tool + full screen menu with close button and floating button.
+    VrHostUi ui;
+    VrSelection screenSel;
+    screenSel.type = VrObjectType::Screen;
+    screenSel.id = 5;
+    ui.update(settings, false, false, 0.2, screenSel, scene,
+              {}, {}, {}, true, QStringLiteral("blend"), VrTool::Select, false);
+    QVERIFY(ui.bottomBar().widget("tool_screen") != nullptr);
+    QVERIFY(ui.bottomBar().widget("tool_screen")->enabled);
+    QCOMPARE(ui.bottomBar().widget("tool_screen")->icon, VrIconType::Screen);
+    QVERIFY(ui.floatingSettingsPanel().widget("selection_settings") != nullptr);
+    QCOMPARE(ui.floatingSettingsPanel().widget("selection_settings")->icon, VrIconType::Cog);
+    QVERIFY(ui.propertyPanel().widget("prop_close") != nullptr);
+    QVERIFY(ui.propertyPanel().widget("prop_width") != nullptr);
+    QVERIFY(ui.propertyPanel().widget("prop_height") != nullptr);
+    QVERIFY(ui.propertyPanel().widget("prop_enabled") != nullptr);
+    QVERIFY(ui.propertyPanel().widget("prop_yaw") != nullptr);
+    QVERIFY(ui.propertyPanel().widget("prop_pitch") != nullptr);
+    QVERIFY(!ui.propertyPanel().render().isNull());
+
+    VrUiEvent ev;
+    VrUiCommand cmdOut;
+    ev.widgetId = "tool_screen";
+    QVERIFY(ui.processEvent(ev, cmdOut));
+    QCOMPARE(cmdOut.type, VrUiCommandType::ToolSelected);
+    QCOMPARE(cmdOut.intValue, int(VrTool::Screen));
+    ev.widgetId = "screens_enabled"; ev.boolValue = false;
+    QVERIFY(ui.processEvent(ev, cmdOut));
+    QCOMPARE(cmdOut.type, VrUiCommandType::ScreensEnabledChanged);
+    ev.widgetId = "prop_width"; ev.value = 4.5;
+    QVERIFY(ui.processEvent(ev, cmdOut));
+    QCOMPARE(cmdOut.type, VrUiCommandType::ScreenPropertyChanged);
+    ev.widgetId = "prop_close";
+    QVERIFY(ui.processEvent(ev, cmdOut));
+    QCOMPARE(cmdOut.type, VrUiCommandType::PropertiesClosed);
+    ev.widgetId = "selection_settings"; ev.boolValue = true;
+    QVERIFY(ui.processEvent(ev, cmdOut));
+    QCOMPARE(cmdOut.type, VrUiCommandType::PropertiesToggled);
+    QCOMPARE(ui.radialPanel().widget("screen_list")->items.size(), 1);
+    QCOMPARE(ui.screenIdAt(0), 5);
+}
+
+void VrInteraction_Test::aimingDragAndGripRotationAllObjects()
+{
+    Preview3DScene scene = baseScene();
+    FixturePlacement fixture;
+    fixture.key = FixturePlacementKey{ 42, 0, 0 };
+    fixture.name = "Par";
+    fixture.typeName = "Par";
+    fixture.modelName = "Model";
+    fixture.placed = true;
+    fixture.visible = true;
+    fixture.pos = QVector3D(3.0f, 1.0f, 3.0f);
+    fixture.size = QVector3D(0.3f, 0.3f, 0.3f);
+    fixture.gelColor = QColor(255, 255, 255);
+    scene.placements << fixture;
+    ScreenDesc screen;
+    screen.id = 5;
+    screen.name = "Wall";
+    screen.placed = true;
+    screen.pos = QVector3D(0.0f, 3.0f, 1.5f);
+    screen.width = 2.0;
+    screen.height = 1.5;
+    screen.yaw = 0.0;
+    scene.screens << screen;
+
+    VrInteraction interaction;
+    interaction.setConfig(VrInteractionConfig{ 0.25, 15, 0.25, true });
+    interaction.setScene(scene);
+    EditRequestMessage req;
+
+    auto pressTrigger = [&](const QVector3D &origin, const QVector3D &dir) {
+        VrInputFrame f;
+        f.trackingValid = true;
+        f.dominant.valid = true;
+        f.dominant.aimOrigin = origin;
+        f.dominant.aimDirection = dir;
+        f.dominant.triggerPressed = true;
+        f.dominant.triggerDown = true;
+        interaction.processInput(f);
+        return f;
+    };
+    auto moveAim = [&](VrInputFrame f, const QVector3D &origin, const QVector3D &dir) {
+        f.dominant.triggerPressed = false;
+        f.dominant.triggerDown = true;
+        f.dominant.aimOrigin = origin;
+        f.dominant.aimDirection = dir;
+        interaction.processInput(f);
+    };
+    auto releaseTrigger = [&](VrInputFrame f, const QVector3D &origin, const QVector3D &dir) {
+        f.dominant.aimOrigin = origin;
+        f.dominant.aimDirection = dir;
+        f.dominant.triggerDown = false;
+        f.dominant.triggerReleased = true;
+        interaction.processInput(f);
+    };
+
+    // Truss: trigger + aiming moves with live preview.
+    VrInputFrame f = pressTrigger(QVector3D(1.0f, 0.5f, 4.0f), QVector3D(0, 0, -1));
+    QCOMPARE(interaction.preview().selected.type, VrObjectType::Truss);
+    QVERIFY(interaction.preview().dragging);
+    moveAim(f, QVector3D(2.0f, 0.75f, 4.0f), QVector3D(0, 0, -1));
+    QVERIFY(interaction.preview().ghost.active);
+    QVERIFY(qAbs(interaction.preview().ghost.pos.x() - 2.0f) < 0.01f);
+    QVERIFY(qAbs(interaction.preview().ghost.pos.y() - 0.75f) < 0.01f);
+    QVERIFY(qAbs(findTruss(interaction.scene(), 1).pos.x() - 1.0f) < 0.001f);
+    releaseTrigger(f, QVector3D(2.0f, 0.75f, 4.0f), QVector3D(0, 0, -1));
+    QVERIFY(interaction.takeRequest(req));
+    QCOMPARE(req.commandType, QString("MoveTruss"));
+    interaction.deliverEditResult(EditResultMessage{ req.transactionId, true, 0, QString(), 8, QVariantMap() });
+
+    // Fixture: trigger + aiming moves with live preview.
+    f = pressTrigger(QVector3D(3.0f, 1.0f, 4.0f), QVector3D(0, 0, -1));
+    QCOMPARE(interaction.preview().selected.type, VrObjectType::Fixture);
+    moveAim(f, QVector3D(3.5f, 1.25f, 4.0f), QVector3D(0, 0, -1));
+    QVERIFY(interaction.preview().ghost.active);
+    QVERIFY(qAbs(interaction.preview().ghost.pos.x() - 3.5f) < 0.01f);
+    QVERIFY(qAbs(interaction.preview().ghost.pos.y() - 1.25f) < 0.01f);
+    releaseTrigger(f, QVector3D(3.5f, 1.25f, 4.0f), QVector3D(0, 0, -1));
+    QVERIFY(interaction.takeRequest(req));
+    QCOMPARE(req.commandType, QString("MoveFixture"));
+    interaction.deliverEditResult(EditResultMessage{ req.transactionId, true, 0, QString(), 9, QVariantMap() });
+
+    // Screen: trigger + aiming moves with live preview.
+    f = pressTrigger(QVector3D(0.0f, 2.0f, 1.5f), QVector3D(0, 1, 0));
+    QCOMPARE(interaction.preview().selected.type, VrObjectType::Screen);
+    moveAim(f, QVector3D(0.5f, 2.0f, 1.75f), QVector3D(0, 1, 0));
+    QVERIFY(interaction.preview().ghost.active);
+    QVERIFY(interaction.preview().ghost.isScreen);
+    QVERIFY(qAbs(interaction.preview().ghost.pos.x() - 0.5f) < 0.01f);
+    QVERIFY(qAbs(interaction.preview().ghost.pos.z() - 1.75f) < 0.01f);
+    releaseTrigger(f, QVector3D(0.5f, 2.0f, 1.75f), QVector3D(0, 1, 0));
+    QVERIFY(interaction.takeRequest(req));
+    QCOMPARE(req.commandType, QString("MoveScreen"));
+    interaction.deliverEditResult(EditResultMessage{ req.transactionId, true, 0, QString(), 10, QVariantMap() });
+
+    // Truss: side trigger + aiming rotates with live preview (90 degree snaps).
+    VrSelection trussSel;
+    trussSel.type = VrObjectType::Truss;
+    trussSel.id = 1;
+    QVERIFY(interaction.select(trussSel));
+    VrInputFrame grip;
+    grip.trackingValid = true;
+    grip.dominant.valid = true;
+    grip.dominant.aimOrigin = QVector3D(1.0f, 0.0f, 3.0f);
+    grip.dominant.aimDirection = QVector3D(0, 1, 0);
+    grip.dominant.gripValid = true;
+    grip.dominant.gripPos = QVector3D(1.0f, 0.5f, 3.5f);
+    grip.dominant.gripPressed = true;
+    grip.dominant.gripDown = true;
+    interaction.processInput(grip);
+    QVERIFY(interaction.preview().dragging);
+    grip.dominant.gripPressed = false;
+    grip.dominant.aimDirection = QVector3D(-1, 0, 0);
+    interaction.processInput(grip);
+    QCOMPARE(interaction.preview().drag, VrDragKind::RotateZ);
+    QVERIFY(qAbs(interaction.preview().ghost.yaw - 90.0) < 0.01);
+    grip.dominant.gripDown = false;
+    grip.dominant.gripReleased = true;
+    interaction.processInput(grip);
+    QVERIFY(interaction.takeRequest(req));
+    QCOMPARE(req.commandType, QString("RotateTruss"));
+    QCOMPARE(req.params.value("yawDeg").toDouble(), 90.0);
+    interaction.deliverEditResult(EditResultMessage{ req.transactionId, true, 0, QString(), 11, QVariantMap() });
+
+    // Fixture: side trigger + aiming rotates and snaps to angleSnap.
+    VrSelection fixtureSel;
+    fixtureSel.type = VrObjectType::Fixture;
+    fixtureSel.id = 42;
+    QVERIFY(interaction.select(fixtureSel));
+    grip = VrInputFrame();
+    grip.trackingValid = true;
+    grip.dominant.valid = true;
+    grip.dominant.aimOrigin = QVector3D(3.0f, 0.0f, 3.0f);
+    grip.dominant.aimDirection = QVector3D(0, 1, 0);
+    grip.dominant.gripValid = true;
+    grip.dominant.gripPos = QVector3D(3.0f, 1.0f, 3.5f);
+    grip.dominant.gripPressed = true;
+    grip.dominant.gripDown = true;
+    interaction.processInput(grip);
+    grip.dominant.gripPressed = false;
+    grip.dominant.aimDirection = QVector3D(1, 1, 0).normalized();
+    interaction.processInput(grip);
+    const double fixtureYaw = interaction.preview().ghost.yaw;
+    QVERIFY(qAbs(fixtureYaw + 45.0) < 0.01);
+    grip.dominant.gripDown = false;
+    grip.dominant.gripReleased = true;
+    interaction.processInput(grip);
+    QVERIFY(interaction.takeRequest(req));
+    QCOMPARE(req.commandType, QString("SetFixture3DProperties"));
+    QVERIFY(qAbs(req.params.value("properties").toMap().value("yaw").toDouble() + 45.0) < 0.01);
+    interaction.deliverEditResult(EditResultMessage{ req.transactionId, true, 0, QString(), 12, QVariantMap() });
+
+    // Screen: side trigger + aiming rotates.
+    VrSelection screenSel;
+    screenSel.type = VrObjectType::Screen;
+    screenSel.id = 5;
+    QVERIFY(interaction.select(screenSel));
+    grip = VrInputFrame();
+    grip.trackingValid = true;
+    grip.dominant.valid = true;
+    grip.dominant.aimOrigin = QVector3D(0.0f, 2.0f, 1.5f);
+    grip.dominant.aimDirection = QVector3D(0, 1, 0);
+    grip.dominant.gripValid = true;
+    grip.dominant.gripPos = QVector3D(0.0f, 3.0f, 2.0f);
+    grip.dominant.gripPressed = true;
+    grip.dominant.gripDown = true;
+    interaction.processInput(grip);
+    grip.dominant.gripPressed = false;
+    grip.dominant.aimDirection = QVector3D(1, 1, 0).normalized();
+    interaction.processInput(grip);
+    QVERIFY(qAbs(interaction.preview().ghost.yaw + 45.0) < 0.01);
+    grip.dominant.gripDown = false;
+    grip.dominant.gripReleased = true;
+    interaction.processInput(grip);
+    QVERIFY(interaction.takeRequest(req));
+    QCOMPARE(req.commandType, QString("RotateScreen"));
+    QCOMPARE(req.params.value("yawDeg").toDouble(), -45.0);
+}
+
+void VrInteraction_Test::trussJunctionAndJointGeometry()
+{
+    // A box junction is a clean connector cube whose faces are the truss
+    // cross-section, with no criss-crossing braces converging on a tiny hub.
+    const double ns = 0.15;
+    QSet<int> allPorts;
+    allPorts << 0 << 1 << 2;
+    const QList<TrussSegmentData> junction = trussSegments(
+                TrussType::Tee, TrussType::Box, 1.0, 0.3, 0.3, 0.5,
+                QQuaternion(), QVector3D(0, 0, 3), allPorts, true);
+    QCOMPARE(junction.size(), 12);
+    for (const TrussSegmentData &seg : junction)
+    {
+        QVERIFY(seg.chord);
+        auto isCorner = [ns](const QVector3D &p) {
+            return qAbs(qAbs(p.x()) - ns) < 1e-4f &&
+                   qAbs(qAbs(p.y()) - ns) < 1e-4f &&
+                   qAbs(qAbs(p.z() - 3.0f) - ns) < 1e-4f;
+        };
+        QVERIFY(isCorner(seg.a));
+        QVERIFY(isCorner(seg.b));
+        QVERIFY(qAbs((seg.b - seg.a).length() - 2.0 * ns) < 1e-4);
+    }
+
+    // Linked straight truss ends no longer draw a duplicate end frame; the
+    // coupler sleeve covers the meeting plane instead.
+    QSet<int> bothEnds;
+    bothEnds << 0 << 1;
+    const QList<TrussSegmentData> straight = trussSegments(
+                TrussType::Box, TrussType::Box, 4.0, 0.3, 0.3, 0.5,
+                QQuaternion(), QVector3D(), bothEnds, true);
+    QVERIFY(straight.size() < 44);
+    for (const TrussSegmentData &seg : straight)
+    {
+        const bool startFrame = qAbs(seg.a.x() + 2.0f) < 1e-4f &&
+                                qAbs(seg.b.x() + 2.0f) < 1e-4f;
+        const bool endFrame = qAbs(seg.a.x() - 2.0f) < 1e-4f &&
+                              qAbs(seg.b.x() - 2.0f) < 1e-4f;
+        QVERIFY(!startFrame && !endFrame);
+    }
+
+    // The VR host builds the same connected pipe/coupler geometry as desktop.
+    Preview3DScene scene;
+    scene.room = RoomBounds{ -3, 3, -3, 3, -0.5, 4.0, 0, 0 };
+    TrussPiece tee;
+    tee.id = 1;
+    tee.type = TrussType::Tee;
+    tee.profile = TrussType::Box;
+    tee.length = 1.0;
+    tee.width = 0.3;
+    tee.height = 0.3;
+    tee.pos = QVector3D(0, 0, 3);
+    scene.trusses << tee;
+    TrussPiece left;
+    left.id = 2;
+    left.length = 2.0;
+    left.width = 0.3;
+    left.height = 0.3;
+    left.pos = QVector3D(-1.15f, 0, 3);
+    scene.trusses << left;
+    TrussPiece right;
+    right.id = 3;
+    right.length = 2.0;
+    right.width = 0.3;
+    right.height = 0.3;
+    right.pos = QVector3D(1.15f, 0, 3);
+    scene.trusses << right;
+    TrussLinkData l1;
+    l1.a = 1; l1.aPort = 0; l1.b = 2; l1.bPort = 1;
+    TrussLinkData l2;
+    l2.a = 1; l2.aPort = 1; l2.b = 3; l2.bPort = 0;
+    scene.links << l1 << l2;
+
+    HostSceneTranslator translator;
+    QString error;
+    QVERIFY2(translator.updateSnapshot(SceneSnapshotCodec::encode(scene), &error),
+             qPrintable(error));
+    const Preview3DSceneFrame frame = translator.buildFrame(
+                QVector3D(0, -4, 2), QVector3D(0, 0, 3), QVector3D(0, 0, 1),
+                1.0, QSize(160, 120), 1.0, VrSettings(), 0.0);
+    QCOMPARE(frame.trussConnectors.size(), 2);
+    const Preview3DTrussConnectorSnapshot &c0 = frame.trussConnectors.at(0);
+    QVERIFY((c0.pos - QVector3D(-0.15f, 0.0f, 3.0f)).length() < 1e-4f);
+    QVERIFY((c0.direction - QVector3D(-1, 0, 0)).length() < 1e-4f);
+    QVERIFY(c0.width > 0.3);
+    QVERIFY(c0.height > 0.3);
+    QVERIFY(c0.rotation.rotatedVector(QVector3D(1, 0, 0)).x() < -0.99f);
+    const Preview3DTrussConnectorSnapshot &c1 = frame.trussConnectors.at(1);
+    QVERIFY((c1.pos - QVector3D(0.15f, 0.0f, 3.0f)).length() < 1e-4f);
+    QVERIFY((c1.direction - QVector3D(1, 0, 0)).length() < 1e-4f);
+
+    // The junction itself contributes only its 12 cube edges; linked truss
+    // ends contribute their remaining 24 segments each.
+    QCOMPARE(frame.trussSegments.size(), 12 + 24 + 24);
+}
+
+void VrInteraction_Test::settingsTabsAndFpsTarget()
+{
+    // Generic VrPanel tabs switch pages, hide inactive widgets from hit
+    // testing/rendering and preserve their selection across rebuilds.
+    VrPanel panel(QStringLiteral("Tabbed"), 360);
+    QCOMPARE(panel.addTab("tab_a", QStringLiteral("A")), 0);
+    panel.addLabel(QStringLiteral("Page A"));
+    panel.addButton("btn_a", QStringLiteral("Button A"));
+    QCOMPARE(panel.addTab("tab_b", QStringLiteral("B")), 1);
+    panel.addLabel(QStringLiteral("Page B"));
+    panel.addButton("btn_b", QStringLiteral("Button B"));
+    QCOMPARE(panel.tabCount(), 2);
+    QCOMPARE(panel.currentTab(), 0);
+    QCOMPARE(panel.currentTabId(), QStringLiteral("tab_a"));
+    QCOMPARE(panel.widget("tab_a")->type, VrWidgetType::TabButton);
+    QVERIFY(panel.widget("tab_a")->boolValue);
+    QVERIFY(!panel.widget("tab_b")->boolValue);
+
+    auto centerOf = [](const VrPanel &p, const QString &id, double &u, double &v) {
+        const QRectF r = p.widgetRect(id);
+        u = (r.left() + r.width() * 0.5) / p.width();
+        v = (r.top() + r.height() * 0.5) / p.height();
+    };
+    double u = 0.0, v = 0.0;
+    centerOf(panel, "tab_b", u, v);
+    QVERIFY(panel.pointerPress(u, v));
+    VrUiEvent tabEvent;
+    QVERIFY(panel.pointerRelease(u, v, tabEvent));
+    QVERIFY(tabEvent.changed);
+    QCOMPARE(tabEvent.widgetId, QString("tab_b"));
+    QCOMPARE(tabEvent.type, VrWidgetType::TabButton);
+    QCOMPARE(panel.currentTab(), 1);
+    QCOMPARE(panel.currentTabId(), QStringLiteral("tab_b"));
+
+    VrPanel rebuilt(QStringLiteral("Tabbed"), 360);
+    QVERIFY(!rebuilt.render().isNull());
+    // Direct activate works too.
+    tabEvent = VrUiEvent();
+    QVERIFY(panel.activate("tab_a", tabEvent));
+    QCOMPARE(panel.currentTab(), 0);
+
+    // VR settings menu is tabbed and includes the FPS target selector.
+    VrSettings settings;
+    QCOMPARE(settings.fpsTarget, 60);
+    VrHostUi ui;
+    const Preview3DScene scene = baseScene();
+    ui.update(settings, false, false, 0.2, VrSelection(), scene,
+              { 42 }, { QStringLiteral("Fixture") }, { true },
+              true, QStringLiteral("blend"));
+    VrPanel &wrist = ui.wristPanel();
+    QVERIFY(wrist.tabCount() >= 2);
+    QCOMPARE(wrist.currentTabId(), QStringLiteral("tab_display"));
+    QVERIFY(wrist.widget("tab_display") != nullptr);
+    QVERIFY(wrist.widget("tab_comfort") != nullptr);
+    QVERIFY(wrist.widget("tab_controls") != nullptr);
+    QCOMPARE(wrist.widget("tab_comfort")->type, VrWidgetType::TabButton);
+    QVERIFY(wrist.widget("fps_target") != nullptr);
+    QCOMPARE(wrist.widget("fps_target")->type, VrWidgetType::Selector);
+    QCOMPARE(wrist.widget("fps_target")->items,
+             QStringList({ QStringLiteral("30"), QStringLiteral("60"),
+                           QStringLiteral("90"), QStringLiteral("120"),
+                           QStringLiteral("Unlimited") }));
+    QCOMPARE(wrist.widget("fps_target")->selected, 1);
+    QVERIFY(!wrist.render().isNull());
+
+    VrUiEvent ev;
+    VrUiCommand cmd;
+    ev.widgetId = "fps_target";
+    ev.type = VrWidgetType::Selector;
+    ev.selected = 3;
+    ev.value = 3;
+    QVERIFY(ui.processEvent(ev, cmd));
+    QCOMPARE(cmd.type, VrUiCommandType::FpsTargetChanged);
+    QCOMPARE(cmd.intValue, 3);
+
+    ev = VrUiEvent();
+    ev.widgetId = "tab_comfort";
+    ev.type = VrWidgetType::TabButton;
+    QVERIFY(ui.processEvent(ev, cmd));
+    QCOMPARE(cmd.type, VrUiCommandType::SettingsTabChanged);
+
+    // A rebuilt UI keeps the selected settings tab.
+    wrist.setCurrentTabById("tab_controls");
+    QCOMPARE(wrist.currentTabId(), QStringLiteral("tab_controls"));
+    ui.update(settings, false, false, 0.2, VrSelection(), scene,
+              { 42 }, { QStringLiteral("Fixture") }, { true },
+              true, QStringLiteral("blend"));
+    QCOMPARE(ui.wristPanel().currentTabId(), QStringLiteral("tab_controls"));
+
+    // All five FPS target options map to the stored setting.
+    VrSettings unlimited = settings;
+    unlimited.fpsTarget = 0;
+    ui.update(unlimited, false, false, 0.2, VrSelection(), scene,
+              {}, {}, {}, true, QStringLiteral("blend"));
+    QCOMPARE(ui.wristPanel().widget("fps_target")->selected, 4);
+    VrSettings fps120 = settings;
+    fps120.fpsTarget = 120;
+    ui.update(fps120, false, false, 0.2, VrSelection(), scene,
+              {}, {}, {}, true, QStringLiteral("blend"));
+    QCOMPARE(ui.wristPanel().widget("fps_target")->selected, 3);
+}
+
+void VrInteraction_Test::handsAndControllerModelsRender()
+{
+    auto makeFrame = []() {
+        VrOverlayFrame frame;
+        // Look down at the hand/controller from above its palm plane so its
+        // silhouette fills the frame deterministically.
+        frame.eye = QVector3D(0, 0.52f, 1.9f);
+        frame.forward = QVector3D(0, 0, -1);
+        frame.right = QVector3D(1, 0, 0);
+        frame.up = QVector3D(0, 1, 0);
+        frame.fovY = qDegreesToRadians(90.0);
+        frame.width = 400;
+        frame.height = 300;
+        return frame;
+    };
+
+    QImage background(400, 300, QImage::Format_RGBA8888);
+    background.fill(QColor(8, 10, 14));
+
+    // Synthetic tracked hand: all 26 OpenXR hand joints with a plausible pose.
+    VrOverlayHand hand;
+    hand.valid = true;
+    hand.active = true;
+    const QVector3D palm(0.0f, 0.52f, 1.6f);
+    const QVector3D wrist(0.0f, 0.40f, 1.6f);
+    const float fingerX[4] = { -0.024f, -0.008f, 0.008f, 0.024f };
+    const float fingerLen[4] = { 0.095f, 0.105f, 0.098f, 0.082f };
+    hand.joints.resize(26);
+    for (int i = 0; i < 26; ++i)
+    {
+        hand.joints[i].valid = true;
+        hand.joints[i].rot = QQuaternion();
+        hand.joints[i].radius = 0.010f;
+    }
+    hand.joints[0].pos = palm;
+    hand.joints[0].radius = 0.021f;
+    hand.joints[1].pos = wrist;
+    hand.joints[1].radius = 0.020f;
+    hand.joints[2].pos = palm + QVector3D(-0.030f, 0.005f, -0.012f);
+    hand.joints[3].pos = palm + QVector3D(-0.050f, 0.030f, -0.018f);
+    hand.joints[4].pos = palm + QVector3D(-0.064f, 0.060f, -0.018f);
+    hand.joints[5].pos = palm + QVector3D(-0.072f, 0.088f, -0.014f);
+    for (int f = 0; f < 4; ++f)
+    {
+        const int base = 6 + f * 5;
+        const float x = fingerX[f];
+        const float len = fingerLen[f];
+        hand.joints[base].pos = palm + QVector3D(x, 0.0f, 0.0f);
+        hand.joints[base + 1].pos = palm + QVector3D(x, len * 0.45f, 0.0f);
+        hand.joints[base + 2].pos = palm + QVector3D(x, len * 0.75f, -0.012f);
+        hand.joints[base + 3].pos = palm + QVector3D(x, len * 0.93f, -0.025f);
+        hand.joints[base + 4].pos = palm + QVector3D(x, len, -0.035f);
+    }
+
+    VrOverlayFrame handFrame = makeFrame();
+    handFrame.hands[1] = hand;
+    QImage handImage = background;
+    paintVrOverlay(handImage, handFrame);
+    int skinPixels = 0, nonBg = 0;
+    for (int y = 0; y < handImage.height(); ++y)
+        for (int x = 0; x < handImage.width(); ++x)
+        {
+            const QColor c = handImage.pixelColor(x, y);
+            if (c != QColor(8, 10, 14)) ++nonBg;
+            if (c.red() > 95 && c.red() > c.green() + 12 &&
+                c.green() > c.blue() + 8)
+                ++skinPixels;
+        }
+    QVERIFY2(skinPixels > 800, qPrintable(QString("skinPixels=%1 nonBg=%2").arg(skinPixels).arg(nonBg)));
+
+    // A tracked hand also renders its pointing ray from the index fingertip.
+    VrOverlayFrame handRayFrame = handFrame;
+    VrOverlayHand &rh = handRayFrame.hands[1];
+    rh.aimValid = true;
+    rh.aimOrigin = palm + QVector3D(0.0f, 0.129f, 0.0f);
+    rh.aimDirection = QVector3D(0, 1, 0);
+    rh.hasRayEnd = true;
+    rh.rayEnd = rh.aimOrigin + QVector3D(0.0f, 0.18f, 0.0f);
+    rh.rayHit = true;
+    rh.rayClickable = true;
+    QImage handRayImage = background;
+    paintVrOverlay(handRayImage, handRayFrame);
+    int rayDiff = 0;
+    for (int y = 0; y < handRayImage.height(); ++y)
+        for (int x = 0; x < handRayImage.width(); ++x)
+            if (handRayImage.pixel(x, y) != handImage.pixel(x, y))
+                ++rayDiff;
+    QVERIFY2(rayDiff > 60, qPrintable(QString("handRayDiff=%1").arg(rayDiff)));
+
+    // Automatic selection: a tracked hand is displayed instead of the
+    // controller model, and the controller is hidden while the hand is valid.
+    VrOverlayFrame bothFrame = handFrame;
+    VrOverlayController ctrl;
+    ctrl.valid = true;
+    ctrl.pos = palm;
+    ctrl.rot = QQuaternion();
+    ctrl.aimValid = true;
+    ctrl.aimOrigin = palm;
+    ctrl.aimDirection = QVector3D(0, 1, 0);
+    bothFrame.controllers[1] = ctrl;
+    QImage bothImage = background;
+    paintVrOverlay(bothImage, bothFrame);
+    QCOMPARE(bothImage, handImage);
+
+    // The improved controller model draws a detailed solid model with
+    // buttons/accents instead of the old blob.
+    VrOverlayFrame controllerFrame = makeFrame();
+    controllerFrame.controllers[1] = ctrl;
+    controllerFrame.controllers[1].triggerDown = true;
+    QImage controllerImage = background;
+    paintVrOverlay(controllerImage, controllerFrame);
+    int modelPixels = 0;
+    int accentPixels = 0;
+    int shellPixels = 0;
+    int faceplatePixels = 0;
+    for (int y = 0; y < controllerImage.height(); ++y)
+        for (int x = 0; x < controllerImage.width(); ++x)
+        {
+            const QColor c = controllerImage.pixelColor(x, y);
+            if (c != QColor(8, 10, 14))
+                ++modelPixels;
+            if (c.blue() > c.red() + 25 && c.blue() > 95)
+                ++accentPixels;
+            if (c.red() > 125 && c.green() > 130 && c.blue() > 135)
+                ++shellPixels;
+            if (c.red() > 16 && c.red() < 65 && c.green() < 70 && c.blue() < 80)
+                ++faceplatePixels;
+        }
+    QVERIFY2(modelPixels > 1200, qPrintable(QString("modelPixels=%1").arg(modelPixels)));
+    QVERIFY2(accentPixels > 20, qPrintable(QString("accentPixels=%1").arg(accentPixels)));
+    QVERIFY2(shellPixels > 80, qPrintable(QString("shellPixels=%1").arg(shellPixels)));
+    QVERIFY2(faceplatePixels > 80,
+             qPrintable(QString("faceplatePixels=%1").arg(faceplatePixels)));
+
+    // The left controller reuses the same scanned mesh mirrored on X, with
+    // X/Y glyphs and the Menu icon instead of the right-hand labels.
+    VrOverlayFrame leftFrame = makeFrame();
+    leftFrame.controllers[0] = ctrl;
+    QImage leftImage = background;
+    paintVrOverlay(leftImage, leftFrame);
+    int leftPixels = 0;
+    int leftShellPixels = 0;
+    int leftFaceplatePixels = 0;
+    for (int y = 0; y < leftImage.height(); ++y)
+        for (int x = 0; x < leftImage.width(); ++x)
+        {
+            const QColor c = leftImage.pixelColor(x, y);
+            if (c != QColor(8, 10, 14))
+                ++leftPixels;
+            if (c.red() > 125 && c.green() > 130 && c.blue() > 135)
+                ++leftShellPixels;
+            if (c.red() > 16 && c.red() < 65 && c.green() < 70 && c.blue() < 80)
+                ++leftFaceplatePixels;
+        }
+    QVERIFY2(leftPixels > 1200, qPrintable(QString("leftPixels=%1").arg(leftPixels)));
+    QVERIFY2(leftShellPixels > 80,
+             qPrintable(QString("leftShellPixels=%1").arg(leftShellPixels)));
+    QVERIFY2(leftFaceplatePixels > 80,
+             qPrintable(QString("leftFaceplatePixels=%1").arg(leftFaceplatePixels)));
+    QVERIFY(leftImage != controllerImage);
+
+    // Controller aim ray is still painted when no hand is tracked.
+    controllerFrame.controllers[1].aimValid = true;
+    QImage rayImage = background;
+    paintVrOverlay(rayImage, controllerFrame);
+    int rayPixels = 0;
+    for (int y = 0; y < rayImage.height(); ++y)
+        for (int x = 0; x < rayImage.width(); ++x)
+        {
+            const QColor c = rayImage.pixelColor(x, y);
+            if (c.green() > c.red() + 35 && c.green() > 130)
+                ++rayPixels;
+        }
+    QVERIFY2(rayPixels > 100, qPrintable(QString("rayPixels=%1").arg(rayPixels)));
+
+    // From the back the white trigger lever and grip button dominate; only
+    // the front faceplate and its controls are dark on a Touch Plus.
+    VrOverlayFrame backFrame = makeFrame();
+    VrOverlayController backCtrl = ctrl;
+    backCtrl.rot = QQuaternion::fromAxisAndAngle(QVector3D(0, 1, 0), 180.0f);
+    backCtrl.triggerDown = false;
+    backFrame.controllers[1] = backCtrl;
+    QImage backImage = background;
+    paintVrOverlay(backImage, backFrame);
+    int backWhitePixels = 0;
+    int backDarkPixels = 0;
+    for (int y = 0; y < backImage.height(); ++y)
+        for (int x = 0; x < backImage.width(); ++x)
+        {
+            const QColor c = backImage.pixelColor(x, y);
+            if (c == QColor(8, 10, 14))
+                continue;
+            if (c.red() > 120 && c.green() > 120 && c.blue() > 120)
+                ++backWhitePixels;
+            else if (c.red() < 80 && c.green() < 80 && c.blue() < 85)
+                ++backDarkPixels;
+        }
+    QVERIFY2(backWhitePixels > 200,
+             qPrintable(QString("backWhitePixels=%1").arg(backWhitePixels)));
+    QVERIFY2(backDarkPixels < backWhitePixels / 4,
+             qPrintable(QString("backDarkPixels=%1").arg(backDarkPixels)));
+}
+
+void VrInteraction_Test::vrSmoothAnimationPass()
+{
+    // Critically damped spring: converges, does not overshoot and settles.
+    VrSmoothValue smooth;
+    smooth.snap(0.0);
+    smooth.setTarget(1.0);
+    QVERIFY(!smooth.settled());
+    double previous = smooth.value;
+    int frames = 0;
+    while (smooth.update(1.0 / 90.0, 0.12) && frames < 300)
+    {
+        QVERIFY(qIsFinite(smooth.value));
+        QVERIFY(smooth.value >= previous - 1e-6);
+        previous = smooth.value;
+        ++frames;
+    }
+    QVERIFY2(frames > 5 && frames < 150, qPrintable(QString("frames=%1").arg(frames)));
+    QVERIFY(qAbs(smooth.value - 1.0) < 1e-3);
+    QVERIFY(smooth.settled());
+    QVERIFY(!smooth.update(1.0 / 90.0, 0.12));
+    smooth.setTarget(0.25);
+    QVERIFY(smooth.update(1.0 / 90.0, 0.12));
+    QVERIFY(smooth.value < 1.0 && smooth.value > 0.25);
+    QCOMPARE(vrEaseOutCubic(0.0), 0.0);
+    QCOMPARE(vrEaseOutCubic(1.0), 1.0);
+    QVERIFY(vrEaseOutCubic(0.5) > 0.5);
+    QCOMPARE(vrEaseInOutCubic(0.0), 0.0);
+    QCOMPARE(vrEaseInOutCubic(1.0), 1.0);
+
+    // Widget hover, press, toggle, slider and tab animations.
+    VrPanel panel(QStringLiteral("Animated panel"), 420);
+    panel.addToggle("toggle", QStringLiteral("Toggle"), false);
+    panel.addSlider("slider", QStringLiteral("Slider"), 0.0, 0.0, 100.0, 10.0);
+    panel.addTab("tab_a", QStringLiteral("A"));
+    panel.addButton("a_button", QStringLiteral("A button"));
+    panel.addTab("tab_b", QStringLiteral("B"));
+    panel.addButton("b_button", QStringLiteral("B button"));
+    QVERIFY(!panel.advanceAnimations(1.0 / 60.0));
+
+    double u = 0.0, v = 0.0;
+    uvOfWidget(panel, "toggle", u, v);
+    panel.pointerMove(u, v);
+    QVERIFY(panel.advanceAnimations(1.0 / 60.0));
+    const double hoverEarly = panel.widget("toggle")->hoverAnim;
+    QVERIFY2(hoverEarly > 0.0 && hoverEarly < 1.0,
+             qPrintable(QString("hoverEarly=%1").arg(hoverEarly)));
+    for (int i = 0; i < 60; ++i)
+        panel.advanceAnimations(1.0 / 60.0);
+    QVERIFY(panel.widget("toggle")->hoverAnim > 0.97);
+
+    QVERIFY(panel.pointerPress(u, v));
+    for (int i = 0; i < 3; ++i)
+        panel.advanceAnimations(1.0 / 60.0);
+    QVERIFY(panel.widget("toggle")->pressAnim > 0.1);
+    VrUiEvent event;
+    QVERIFY(panel.pointerRelease(u, v, event));
+    QVERIFY(event.changed);
+    QVERIFY(panel.widget("toggle")->boolValue);
+    panel.advanceAnimations(1.0 / 60.0);
+    const double toggleEarly = panel.widget("toggle")->toggleAnim;
+    QVERIFY2(toggleEarly > 0.0 && toggleEarly < 1.0,
+             qPrintable(QString("toggleEarly=%1").arg(toggleEarly)));
+    for (int i = 0; i < 60; ++i)
+        panel.advanceAnimations(1.0 / 60.0);
+    QVERIFY(panel.widget("toggle")->toggleAnim > 0.97);
+    QVERIFY(panel.widget("toggle")->pressAnim < 0.01);
+
+    uvOfWidget(panel, "slider", u, v, 0.5, 0.75);
+    QVERIFY(panel.pointerPress(u, v));
+    panel.pointerMove(u, v);
+    panel.advanceAnimations(1.0 / 60.0);
+    const double valueEarly = panel.widget("slider")->valueAnim;
+    QVERIFY2(valueEarly > 0.0 && valueEarly < 1.0,
+             qPrintable(QString("valueEarly=%1").arg(valueEarly)));
+    QVERIFY(panel.pointerRelease(u, v, event));
+    panel.pointerMove(-1.0, -1.0);
+
+    // Tab switching fades/slides the new content and glides the indicator.
+    panel.setCurrentTab(1);
+    QCOMPARE(panel.tabTransitionProgress(), 0.0);
+    QVERIFY(panel.advanceAnimations(0.04));
+    const double progress = panel.tabTransitionProgress();
+    QVERIFY2(progress > 0.0 && progress < 1.0,
+             qPrintable(QString("tabProgress=%1").arg(progress)));
+    const QImage midTransition = panel.render(1.0);
+    QVERIFY(!midTransition.isNull());
+    int settleFrames = 0;
+    while (panel.hasActiveAnimations() && settleFrames < 240)
+    {
+        panel.advanceAnimations(1.0 / 60.0);
+        ++settleFrames;
+    }
+    QVERIFY2(settleFrames < 240, qPrintable(QString("settleFrames=%1").arg(settleFrames)));
+    QCOMPARE(panel.tabTransitionProgress(), 1.0);
+    QVERIFY(!panel.advanceAnimations(1.0 / 60.0));
+
+    // Animation state survives a rebuild so hover/tool glows do not pop.
+    VrPanel rebuild(QStringLiteral("Rebuild"), 320);
+    rebuild.addButton("run", QStringLiteral("Run"));
+    uvOfWidget(rebuild, "run", u, v);
+    rebuild.pointerMove(u, v);
+    for (int i = 0; i < 30; ++i)
+        rebuild.advanceAnimations(1.0 / 60.0);
+    QVERIFY(rebuild.widget("run")->hoverAnim > 0.9);
+    rebuild.clear();
+    rebuild.addButton("run", QStringLiteral("Run"));
+    QVERIFY(rebuild.widget("run")->hoverAnim > 0.85);
+
+    // Overlay: panel opacity blends smoothly and time drives animated accents.
+    VrPanel panelForOverlay(QStringLiteral("Overlay"), 260);
+    panelForOverlay.addButton("ok", QStringLiteral("OK"));
+    VrOverlayFrame frame;
+    frame.eye = QVector3D(0, 0, 1.6f);
+    frame.forward = QVector3D(0, 1, 0);
+    frame.right = QVector3D(-1, 0, 0);
+    frame.up = QVector3D(0, 0, 1);
+    frame.fovY = qDegreesToRadians(90.0);
+    frame.width = 400;
+    frame.height = 300;
+    frame.modeBadge = QStringLiteral("DESIGN");
+    frame.notice = QStringLiteral("Saved");
+    VrOverlayPanel overlayPanel;
+    overlayPanel.image = panelForOverlay.render(1.0);
+    overlayPanel.transform.center = QVector3D(0, 2.0f, 1.6f);
+    overlayPanel.transform.rotation = QQuaternion::fromAxes(
+                QVector3D(1, 0, 0), QVector3D(0, 0, 1), QVector3D(0, -1, 0));
+    overlayPanel.transform.widthMeters = 0.8;
+    overlayPanel.transform.heightMeters = 0.5;
+    overlayPanel.opacity = 1.0;
+    frame.panels << overlayPanel;
+
+    QImage opaque(400, 300, QImage::Format_RGB32);
+    opaque.fill(Qt::black);
+    paintVrOverlay(opaque, frame);
+    frame.panels[0].opacity = 0.45;
+    QImage faded(400, 300, QImage::Format_RGB32);
+    faded.fill(Qt::black);
+    paintVrOverlay(faded, frame);
+    const QColor opaqueCenter = opaque.pixelColor(200, 150);
+    const QColor fadedCenter = faded.pixelColor(200, 150);
+    QVERIFY2(opaqueCenter != QColor(Qt::black), qPrintable(opaqueCenter.name()));
+    QVERIFY2(fadedCenter.red() < opaqueCenter.red() &&
+             fadedCenter.green() < opaqueCenter.green() &&
+             fadedCenter.blue() < opaqueCenter.blue(),
+             qPrintable(QString("opaque=%1 faded=%2")
+                        .arg(opaqueCenter.name(), fadedCenter.name())));
+    int opacityDiff = 0;
+    for (int y = 0; y < opaque.height(); ++y)
+        for (int x = 0; x < opaque.width(); ++x)
+            if (opaque.pixel(x, y) != faded.pixel(x, y))
+                ++opacityDiff;
+    QVERIFY2(opacityDiff > 500, qPrintable(QString("opacityDiff=%1").arg(opacityDiff)));
+
+    // Notice slide/fade and time-based selection/ghost pulse repaint.
+    VrOverlayFrame noticeFrame = frame;
+    noticeFrame.panels.clear();
+    noticeFrame.noticeOpacity = 1.0;
+    noticeFrame.noticeOffset = 0.0;
+    QImage noticeFull(400, 300, QImage::Format_RGB32);
+    noticeFull.fill(Qt::black);
+    paintVrOverlay(noticeFull, noticeFrame);
+    noticeFrame.noticeOpacity = 0.3;
+    noticeFrame.noticeOffset = 14.0;
+    QImage noticeFaded(400, 300, QImage::Format_RGB32);
+    noticeFaded.fill(Qt::black);
+    paintVrOverlay(noticeFaded, noticeFrame);
+    int noticeDiff = 0;
+    for (int y = 0; y < noticeFull.height(); ++y)
+        for (int x = 0; x < noticeFull.width(); ++x)
+            if (noticeFull.pixel(x, y) != noticeFaded.pixel(x, y))
+                ++noticeDiff;
+    QVERIFY2(noticeDiff > 30, qPrintable(QString("noticeDiff=%1").arg(noticeDiff)));
+
+    VrOverlayFrame pulseFrame = noticeFrame;
+    pulseFrame.notice.clear();
+    pulseFrame.preview.ghost.active = true;
+    pulseFrame.preview.ghost.isTruss = true;
+    pulseFrame.preview.ghost.pos = QVector3D(0, 2.0f, 1.6f);
+    pulseFrame.preview.ghost.length = 0.6f;
+    pulseFrame.hasSelectionBounds = true;
+    pulseFrame.selectionCenter = QVector3D(0, 2.0f, 1.6f);
+    pulseFrame.selectionHalfExtents = QVector3D(0.2f, 0.2f, 0.2f);
+    pulseFrame.preview.selected.type = VrObjectType::Truss;
+    pulseFrame.preview.selected.id = 1;
+    pulseFrame.timeSeconds = 0.0;
+    QImage pulseA(400, 300, QImage::Format_RGB32);
+    pulseA.fill(Qt::black);
+    paintVrOverlay(pulseA, pulseFrame);
+    pulseFrame.timeSeconds = 0.35;
+    QImage pulseB(400, 300, QImage::Format_RGB32);
+    pulseB.fill(Qt::black);
+    paintVrOverlay(pulseB, pulseFrame);
+    int pulseDiff = 0;
+    for (int y = 0; y < pulseA.height(); ++y)
+        for (int x = 0; x < pulseA.width(); ++x)
+            if (pulseA.pixel(x, y) != pulseB.pixel(x, y))
+                ++pulseDiff;
+    QVERIFY2(pulseDiff > 40, qPrintable(QString("pulseDiff=%1").arg(pulseDiff)));
+}

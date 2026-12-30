@@ -36,7 +36,13 @@ enum class CommandType : quint16
     RemoveFixture,
     SetEnvironment,
     SetLighting,
-    SetMolleton
+    SetMolleton,
+    AddScreen,
+    RemoveScreen,
+    MoveScreen,
+    RotateScreen,
+    SetScreenProperties,
+    SetScreensEnabled
 };
 
 QString commandTypeName(CommandType type);
@@ -116,6 +122,9 @@ bool placementFromVariant(const QVariantMap &map, FixturePlacement &placement,
 QVariantMap environmentToVariant(const EnvironmentDesc &environment);
 bool environmentFromVariant(const QVariantMap &map, EnvironmentDesc &environment,
                             QString *error = nullptr);
+QVariantMap screenToVariant(const ScreenDesc &screen);
+bool screenFromVariant(const QVariantMap &map, ScreenDesc &screen,
+                       QString *error = nullptr);
 }
 
 class Preview3DEditController : public QObject
@@ -155,7 +164,8 @@ public:
     void notifyExternalChange(const Preview3DScene &scene,
                               const QSet<quint32> &fixtureIds = QSet<quint32>(),
                               const QSet<int> &trussIds = QSet<int>(),
-                              bool clearAll = false);
+                              bool clearAll = false,
+                              const QSet<int> &screenIds = QSet<int>());
 
     /** Exposed for tests and command validation. */
     static bool applyToScene(const EditCommand &command,
@@ -186,6 +196,7 @@ private:
     static bool touchesTruss(const EditCommand &command, int trussId);
     static bool touchesEnvironment(const EditCommand &command);
     static bool touchesLighting(const EditCommand &command);
+    static bool touchesScreen(const EditCommand &command, int screenId);
 
     Preview3DScene m_scene;
     Preview3DEditBackend *m_backend = nullptr;

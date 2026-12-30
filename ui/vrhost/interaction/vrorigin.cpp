@@ -6,6 +6,7 @@
 #include <QtMath>
 
 #include "vrorigin.h"
+#include "ui/vrsmooth.h"
 
 namespace preview3d
 {
@@ -90,6 +91,9 @@ void VrOriginRig::reset()
     m_state.turning = false;
     m_state.tracking = true;
     m_snapLatched = false;
+    m_smoothedMove = QVector2D();
+    m_smoothedTurn = QVector2D();
+    m_smoothedVertical = 0.0;
 }
 
 void VrOriginRig::recenter()
@@ -106,6 +110,9 @@ void VrOriginRig::recenter()
     m_state.turning = false;
     m_state.vignette = 0.0;
     m_snapLatched = false;
+    m_smoothedMove = QVector2D();
+    m_smoothedTurn = QVector2D();
+    m_smoothedVertical = 0.0;
 }
 
 QQuaternion VrOriginRig::rigRotation() const
@@ -149,9 +156,9 @@ void VrOriginRig::update(const QVector2D &leftStick, const QVector2D &rightStick
         m_state.moving = false;
         m_state.turning = false;
         m_state.vignette = 0.0;
-        if (!m_config.seatedMode)
-            m_state.originPos.setZ(m_state.originPos.z() +
-                                   float((m_floorTarget - m_state.originPos.z()) * 0.0));
+        m_smoothedMove = QVector2D();
+        m_smoothedTurn = QVector2D();
+        m_smoothedVertical = 0.0;
         return;
     }
     QVector2D rawLeft = leftStick;
@@ -170,10 +177,36 @@ void VrOriginRig::update(const QVector2D &leftStick, const QVector2D &rightStick
     const QVector2D move(qAbs(moveStick.x()) > dz ? moveStick.x() : 0.0f,
                          qAbs(moveStick.y()) > dz ? moveStick.y() : 0.0f);
     const bool movingInput = move.lengthSquared() > 0.0001f;
+    const bool rawVertical = qAbs(verticalInput) > 0.0001;
+    // Small input smoothing makes starts/stops and free-look feel fluid without
+    // adding perceptible latency (30/s reaches ~95% in 100 ms).
+    const double smoothRate = 30.0;
+    m_smoothedMove = QVector2D(float(vrDamp(m_smoothedMove.x(), move.x(), smoothRate, dtSeconds)),
+                               float(vrDamp(m_smoothedMove.y(), move.y(), smoothRate, dtSeconds)));
+    const QVector2D continuousTurn(qAbs(turnStick.x()) > dz ? turnStick.x() : 0.0f,
+                                   qAbs(turnStick.y()) > dz ? turnStick.y() : 0.0f);
+    m_smoothedTurn = QVector2D(float(vrDamp(m_smoothedTurn.x(), continuousTurn.x(), smoothRate, dtSeconds)),
+                               float(vrDamp(m_smoothedTurn.y(), continuousTurn.y(), smoothRate, dtSeconds)));
+    if (!verticalModifier)
+        m_smoothedVertical = 0.0;
+    m_smoothedVertical = vrDamp(m_smoothedVertical, verticalInput, smoothRate, dtSeconds);
+    if (!verticalModifier)
+        m_smoothedVertical = 0.0;
+    if (qAbs(m_smoothedMove.x()) < 1e-4f && move.x() == 0.0f)
+        m_smoothedMove.setX(0.0f);
+    if (qAbs(m_smoothedMove.y()) < 1e-4f && move.y() == 0.0f)
+        m_smoothedMove.setY(0.0f);
+    if (qAbs(m_smoothedTurn.x()) < 1e-4f && continuousTurn.x() == 0.0f)
+        m_smoothedTurn.setX(0.0f);
+    if (qAbs(m_smoothedTurn.y()) < 1e-4f && continuousTurn.y() == 0.0f)
+        m_smoothedTurn.setY(0.0f);
+    if (qAbs(m_smoothedVertical) < 1e-4 && !rawVertical)
+        m_smoothedVertical = 0.0;
+
     bool verticalMoved = false;
-    if (qAbs(verticalInput) > 0.0001)
+    if (qAbs(m_smoothedVertical) > 0.0001)
     {
-        const float step = float(verticalInput * m_config.movementSpeed * dtSeconds);
+        const float step = float(m_smoothedVertical * m_config.movementSpeed * dtSeconds);
         const float minZ = float(m_room.minZ - 5.0);
         const float maxZ = float(m_room.maxZ + 10.0);
         const float oldZ = m_state.originPos.z();
@@ -189,8 +222,8 @@ void VrOriginRig::update(const QVector2D &leftStick, const QVector2D &rightStick
     bool turning = false;
     if (m_config.freeLook)
     {
-        const double tx = qAbs(turnStick.x()) > dz ? double(turnStick.x()) : 0.0;
-        const double ty = qAbs(turnStick.y()) > dz ? double(turnStick.y()) : 0.0;
+        const double tx = double(m_smoothedTurn.x());
+        const double ty = double(m_smoothedTurn.y());
         const double step = m_config.smoothTurnSpeed * dtSeconds;
         if (qAbs(tx) > 0.0)
         {
@@ -205,7 +238,7 @@ void VrOriginRig::update(const QVector2D &leftStick, const QVector2D &rightStick
     }
     else if (m_config.smoothTurn)
     {
-        const double tx = qAbs(turnStick.x()) > dz ? double(turnStick.x()) : 0.0;
+        const double tx = double(m_smoothedTurn.x());
         if (qAbs(tx) > 0.0)
         {
             rotateYaw(-tx * m_config.smoothTurnSpeed * dtSeconds, headPhysicalPos);
@@ -232,9 +265,10 @@ void VrOriginRig::update(const QVector2D &leftStick, const QVector2D &rightStick
                                                               float(m_state.yawDeg));
     const QVector3D forward = yawRot.rotatedVector(QVector3D(0, 1, 0));
     const QVector3D right = yawRot.rotatedVector(QVector3D(1, 0, 0));
-    QVector3D delta = (right * move.x() + forward * move.y()) * float(m_config.movementSpeed * dtSeconds);
+    QVector3D delta = (right * m_smoothedMove.x() + forward * m_smoothedMove.y()) *
+            float(m_config.movementSpeed * dtSeconds);
     const bool moved = movingInput && delta.lengthSquared() > 1e-10f;
-    if (moved)
+    if (delta.lengthSquared() > 1e-10f)
     {
         // D7: no virtual wall collision; movement is unrestricted horizontally.
         m_state.originPos += delta;
@@ -254,11 +288,13 @@ void VrOriginRig::update(const QVector2D &leftStick, const QVector2D &rightStick
     }
     m_state.floorHeight = m_floorOriginZ - m_config.originZ -
             (m_config.seatedMode ? m_config.seatedOffset : 0.0);
-    m_state.moving = moved || verticalMoved;
+    m_state.moving = moved || verticalMoved || movingInput || rawVertical;
     m_state.turning = turning;
-    const double targetVignette = (moved || verticalMoved || turning) &&
+    const double targetVignette = (movingInput || rawVertical || turning) &&
             m_config.comfortVignette ? 1.0 : 0.0;
-    m_state.vignette += (targetVignette - m_state.vignette) * qBound(0.0, dtSeconds * 8.0, 1.0);
+    m_state.vignette = vrDamp(m_state.vignette, targetVignette, 12.0, dtSeconds);
+    if (targetVignette == 0.0 && m_state.vignette < 0.002)
+        m_state.vignette = 0.0;
 }
 
 QVector3D VrOriginRig::physicalToWorld(const QVector3D &physicalPos) const

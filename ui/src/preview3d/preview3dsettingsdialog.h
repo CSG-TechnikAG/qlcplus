@@ -18,6 +18,7 @@
 class QCheckBox;
 class QComboBox;
 class QDoubleSpinBox;
+class QLabel;
 class QPlainTextEdit;
 
 class Preview3DSettingsDialog final : public QDialog
@@ -33,9 +34,20 @@ public:
                             const QString &passthroughExplanation = QString(),
                             QWidget *parent = NULL);
 
+    Preview3DSettingsDialog(const Preview3DRenderSettings &settings,
+                            bool gpuAvailable, const QString &diagnostics,
+                            const preview3d::vr::VrSettings &vrSettings,
+                            bool vrBuildAvailable,
+                            bool passthroughAvailable,
+                            const QString &passthroughExplanation,
+                            double ambientLevel,
+                            const QString &roomInfo,
+                            QWidget *parent);
+
     /** Settings selected by the user. */
     Preview3DRenderSettings settings() const;
     preview3d::vr::VrSettings vrSettings() const;
+    double ambientLevel() const;
 
 signals:
     /** Ask Preview3D to capture the current preview image. */
@@ -55,6 +67,8 @@ private:
     QComboBox *m_rendererCombo;
     QComboBox *m_qualityCombo;
     QDoubleSpinBox *m_scaleSpin;
+    QDoubleSpinBox *m_ambientSpin = NULL;
+    QLabel *m_roomInfoLabel = NULL;
     QCheckBox *m_shadowsCheck;
     QCheckBox *m_hazeCheck;
     QCheckBox *m_hintsCheck;
@@ -65,6 +79,7 @@ private:
     QCheckBox *m_vrEnabledCheck = NULL;
     QComboBox *m_vrTierCombo = NULL;
     QDoubleSpinBox *m_vrScaleSpin = NULL;
+    QComboBox *m_vrFpsTargetCombo = NULL;
     QDoubleSpinBox *m_passthroughSpin = NULL;
     QComboBox *m_snapTurnCombo = NULL;
     QCheckBox *m_freeLookCheck = NULL;

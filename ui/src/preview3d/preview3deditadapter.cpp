@@ -16,6 +16,7 @@
 #include "trussscene.h"
 #include "monitorproperties.h"
 #include "stagegeometry.h"
+#include "visuals/screenscene.h"
 
 using namespace preview3d;
 
@@ -181,6 +182,73 @@ const FixturePlacement *findPlacementIn(const Preview3DScene &scene,
     return nullptr;
 }
 
+ScreenDesc screenDescFromSurface(const ScreenSurface &s)
+{
+    ScreenDesc d;
+    d.id = s.id;
+    d.name = s.name;
+    d.type = s.type;
+    d.role = s.role;
+    d.enabled = s.enabled;
+    d.placed = s.placed;
+    d.pos = s.pos;
+    d.width = s.width;
+    d.height = s.height;
+    d.yaw = s.yaw;
+    d.pitch = s.pitch;
+    d.minDistance = s.minDistance;
+    d.maxDistance = s.maxDistance;
+    d.pixelPitch = s.pixelPitch;
+    d.peakBrightness = s.peakBrightness;
+    d.blackLevel = s.blackLevel;
+    d.ambientLight = s.ambientLight;
+    d.latencyMs = s.latencyMs;
+    d.maxOutput = s.maxOutput;
+    return d;
+}
+
+ScreenSurface screenSurfaceFromDesc(const ScreenDesc &d, ScreenSurface base = ScreenSurface())
+{
+    base.id = d.id;
+    base.name = d.name;
+    base.type = d.type;
+    base.role = d.role;
+    base.enabled = d.enabled;
+    base.placed = d.placed;
+    base.pos = d.pos;
+    base.width = d.width;
+    base.height = d.height;
+    base.yaw = d.yaw;
+    base.pitch = d.pitch;
+    base.minDistance = d.minDistance;
+    base.maxDistance = d.maxDistance;
+    base.pixelPitch = d.pixelPitch;
+    base.peakBrightness = d.peakBrightness;
+    base.blackLevel = d.blackLevel;
+    base.ambientLight = d.ambientLight;
+    base.latencyMs = d.latencyMs;
+    base.maxOutput = d.maxOutput;
+    return base;
+}
+
+const ScreenDesc *findScreenIn(const Preview3DScene &scene, int id)
+{
+    for (const ScreenDesc &s : scene.screens)
+        if (s.id == id)
+            return &s;
+    return nullptr;
+}
+
+bool screensDiffer(const Preview3DScene &a, const Preview3DScene &b)
+{
+    if (a.screensEnabled != b.screensEnabled || a.screens.size() != b.screens.size())
+        return true;
+    for (int i = 0; i < a.screens.size(); ++i)
+        if (a.screens.at(i) != b.screens.at(i))
+            return true;
+    return false;
+}
+
 } // namespace
 
 Preview3DCommands::Preview3DCommands(Doc *doc, TrussScene *trussScene,
@@ -195,6 +263,35 @@ Preview3DCommands::Preview3DCommands(Doc *doc, TrussScene *trussScene,
     updateOperateMode();
     connect(&m_controller, &Preview3DEditController::historyChanged,
             this, &Preview3DCommands::historyStateChanged);
+}
+
+Preview3DCommands::Preview3DCommands(Doc *doc, TrussScene *trussScene,
+                                     FixtureScene *fixtureScene,
+                                     ScreenScene *screenScene, QObject *parent)
+    : Preview3DCommands(doc, trussScene, fixtureScene, parent)
+{
+    setScreenScene(screenScene);
+}
+
+void Preview3DCommands::setScreenScene(ScreenScene *screenScene)
+{
+    m_screenScene = screenScene;
+    rebuildSceneFromUi(true);
+    updateOperateMode();
+}
+
+void Preview3DCommands::setScreenPicture(const QImage &picture)
+{
+    if (m_applying > 0)
+        return;
+    const QImage normalized = picture.isNull()
+            ? QImage() : picture.convertToFormat(QImage::Format_RGB32);
+    Preview3DScene scene = m_controller.scene();
+    if (scene.screenPicture.cacheKey() == normalized.cacheKey() &&
+        scene.screenPicture.size() == normalized.size())
+        return;
+    scene.screenPicture = normalized;
+    m_controller.setScene(scene);
 }
 
 void Preview3DCommands::updateOperateMode()
@@ -284,6 +381,13 @@ Preview3DScene Preview3DCommands::sceneFromUi() const
         });
         scene.descriptors = descriptors;
     }
+    if (m_screenScene != NULL)
+    {
+        scene.screens.clear();
+        for (const ScreenSurface &s : m_screenScene->screens())
+            scene.screens << screenDescFromSurface(s);
+        scene.screensEnabled = m_screenScene->isEnabled();
+    }
     scene.assetHashes.clear();
     if (scene.environment.mode == EnvironmentMode::Imported &&
         !scene.environment.sourceHash.isEmpty())
@@ -357,7 +461,21 @@ void Preview3DCommands::notifyExternalFromUi(bool clearAll, bool fixturesChanged
         for (const FixturePlacement &p : scene.placements)
             fixtureIds.insert(p.key.fixtureId);
     }
-    m_controller.notifyExternalChange(scene, fixtureIds, trussIds, clearAll);
+    QSet<int> screenIds;
+    if (oldScene.screensEnabled != scene.screensEnabled)
+        screenIds.insert(-1);
+    for (const ScreenDesc &s : oldScene.screens)
+    {
+        const ScreenDesc *ns = findScreenIn(scene, s.id);
+        if (ns == nullptr || *ns != s)
+            screenIds.insert(s.id);
+    }
+    for (const ScreenDesc &s : scene.screens)
+    {
+        if (findScreenIn(oldScene, s.id) == nullptr)
+            screenIds.insert(s.id);
+    }
+    m_controller.notifyExternalChange(scene, fixtureIds, trussIds, clearAll, screenIds);
     emit historyStateChanged();
 }
 
@@ -693,6 +811,61 @@ bool Preview3DCommands::removeFixture(quint32 id)
     return applyResult(m_controller.apply(cmd));
 }
 
+int Preview3DCommands::addScreen(const ScreenDesc &screen)
+{
+    EditCommand cmd;
+    cmd.type = CommandType::AddScreen;
+    cmd.params["screen"] = CommandCodec::screenToVariant(screen);
+    const EditResult result = m_controller.apply(cmd);
+    if (!applyResult(result))
+        return 0;
+    const QList<ScreenDesc> &screens = m_controller.scene().screens;
+    return screens.isEmpty() ? 0 : screens.last().id;
+}
+
+bool Preview3DCommands::moveScreen(int id, const QVector3D &pos)
+{
+    EditCommand cmd;
+    cmd.type = CommandType::MoveScreen;
+    cmd.params["id"] = id;
+    cmd.params["pos"] = pos;
+    return applyResult(m_controller.apply(cmd));
+}
+
+bool Preview3DCommands::rotateScreen(int id, double yawDeg)
+{
+    EditCommand cmd;
+    cmd.type = CommandType::RotateScreen;
+    cmd.params["id"] = id;
+    cmd.params["yawDeg"] = yawDeg;
+    return applyResult(m_controller.apply(cmd));
+}
+
+bool Preview3DCommands::setScreenProperties(int id, const QVariantMap &properties)
+{
+    EditCommand cmd;
+    cmd.type = CommandType::SetScreenProperties;
+    cmd.params["id"] = id;
+    cmd.params["properties"] = properties;
+    return applyResult(m_controller.apply(cmd));
+}
+
+bool Preview3DCommands::setScreensEnabled(bool enabled)
+{
+    EditCommand cmd;
+    cmd.type = CommandType::SetScreensEnabled;
+    cmd.params["enabled"] = enabled;
+    return applyResult(m_controller.apply(cmd));
+}
+
+bool Preview3DCommands::removeScreen(int id)
+{
+    EditCommand cmd;
+    cmd.type = CommandType::RemoveScreen;
+    cmd.params["id"] = id;
+    return applyResult(m_controller.apply(cmd));
+}
+
 bool Preview3DCommands::setAmbientLevel(double level)
 {
     EditCommand cmd;
@@ -838,6 +1011,44 @@ bool Preview3DCommands::applyCommand(const EditCommand &command,
             removed.placed = false;
             removed.visible = false;
             m_fixtureScene->applyCorePlacement(removed, false);
+        }
+    }
+
+    if (m_screenScene != NULL && screensDiffer(before, after))
+    {
+        if (before.screensEnabled != after.screensEnabled &&
+            m_screenScene->isEnabled() != after.screensEnabled)
+            m_screenScene->setEnabled(after.screensEnabled);
+        for (const ScreenDesc &oldScreen : before.screens)
+        {
+            if (findScreenIn(after, oldScreen.id) != nullptr)
+                continue;
+            if (m_screenScene->screen(oldScreen.id) != NULL)
+                m_screenScene->remove(oldScreen.id);
+        }
+        for (const ScreenDesc &screen : after.screens)
+        {
+            const ScreenDesc *oldScreen = findScreenIn(before, screen.id);
+            if (oldScreen == nullptr)
+            {
+                ScreenSurface created = screenSurfaceFromDesc(screen);
+                created.id = screen.id;
+                m_screenScene->add(created);
+            }
+            else if (*oldScreen != screen)
+            {
+                const ScreenSurface *current = m_screenScene->screen(screen.id);
+                if (current == NULL)
+                {
+                    ScreenSurface created = screenSurfaceFromDesc(screen);
+                    created.id = screen.id;
+                    m_screenScene->add(created);
+                }
+                else
+                {
+                    m_screenScene->replace(screenSurfaceFromDesc(screen, *current));
+                }
+            }
         }
     }
 

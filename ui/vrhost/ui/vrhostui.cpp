@@ -39,26 +39,33 @@ bool intersectVrPanel(const VrPanelTransform &transform,
 VrHostUi::VrHostUi()
     : m_wrist(VrPanel::tr("Settings"), 1100)
     , m_radial(VrPanel::tr("Tools"), 580)
-    , m_property(VrPanel::tr("Properties"), 620)
+    , m_property(VrPanel::tr("Properties"), 900)
     , m_bottomBar(QString(), 100)
     , m_modeSwitch(QString(), 310)
+    , m_floatingSettings(QString(), 148)
 {
     m_wrist.setFontScale(1.33);
+    m_property.setFontScale(1.33);
+    m_radial.setFontScale(1.12);
     m_bottomBar.setHorizontal(true);
     m_bottomBar.setHorizontalLayout(132, 124, 14, 8);
     m_modeSwitch.setHorizontal(true);
     m_modeSwitch.setPillBackground(true);
     m_modeSwitch.setHorizontalLayout(150, 54, 4, 2);
+    m_floatingSettings.setHorizontal(true);
+    m_floatingSettings.setHorizontalLayout(132, 124, 8, 8);
 }
 
 QList<VrPanel *> VrHostUi::panels()
 {
-    return QList<VrPanel *>{ &m_wrist, &m_radial, &m_property, &m_bottomBar, &m_modeSwitch };
+    return QList<VrPanel *>{ &m_wrist, &m_radial, &m_property, &m_bottomBar,
+                             &m_modeSwitch, &m_floatingSettings };
 }
 
 QList<const VrPanel *> VrHostUi::panels() const
 {
-    return QList<const VrPanel *>{ &m_wrist, &m_radial, &m_property, &m_bottomBar, &m_modeSwitch };
+    return QList<const VrPanel *>{ &m_wrist, &m_radial, &m_property, &m_bottomBar,
+                                   &m_modeSwitch, &m_floatingSettings };
 }
 
 TrussPiece VrHostUi::currentTrussPrototype() const
@@ -85,7 +92,8 @@ void VrHostUi::buildPropertyPanel(const VrInteractionPreview &preview,
     const VrSelection &sel = preview.selected;
     if (!sel.isValid())
     {
-        m_property.addLabel(VrPanel::tr("Select a truss or fixture to edit its properties."));
+        m_property.setTitle(VrPanel::tr("Properties"));
+        m_property.addLabel(VrPanel::tr("Select a truss, fixture or screen to edit its properties."));
         return;
     }
     const bool isTruss = (sel.type == VrObjectType::Truss ||
@@ -98,14 +106,28 @@ void VrHostUi::buildPropertyPanel(const VrInteractionPreview &preview,
             if (candidate.id == sel.id) { t = &candidate; break; }
         if (t == nullptr)
         {
+            m_property.setTitle(VrPanel::tr("Truss properties"));
             m_property.addLabel(VrPanel::tr("Truss no longer exists."));
+            m_property.addButton("prop_close", VrPanel::tr("Close"));
             return;
         }
+        m_property.setTitle(VrPanel::tr("Truss properties"));
         m_property.addLabel(VrPanel::tr("Truss %1 - %2 / %3")
                             .arg(t->id)
                             .arg(trussTypeName(t->type), trussTypeName(t->profile)));
         const QVector3D fwd = t->rot.rotatedVector(QVector3D(0, 1, 0));
         const double yaw = qRadiansToDegrees(qAtan2(-double(fwd.x()), double(fwd.y())));
+        QStringList typeItems;
+        for (TrussType type : trussTypes())
+            typeItems << trussTypeName(type);
+        const int typeIndex = typeItems.indexOf(trussTypeName(t->type));
+        const QStringList profileItems{ trussTypeName(TrussType::Box),
+                                        trussTypeName(TrussType::Triangle),
+                                        trussTypeName(TrussType::Ladder) };
+        const int profileIndex = t->profile == TrussType::Triangle ? 1 :
+                                 (t->profile == TrussType::Ladder ? 2 : 0);
+        m_property.beginColumns(2, 28);
+        m_property.setColumn(0);
         m_property.addStepper("prop_x", VrPanel::tr("X"), t->pos.x(), -50, 50, 0.25, !operateMode, disabledReason);
         m_property.addStepper("prop_y", VrPanel::tr("Y"), t->pos.y(), -50, 50, 0.25, !operateMode, disabledReason);
         m_property.addStepper("prop_z", VrPanel::tr("Z"), t->pos.z(), -5, 30, 0.25, !operateMode, disabledReason);
@@ -114,12 +136,19 @@ void VrHostUi::buildPropertyPanel(const VrInteractionPreview &preview,
         m_property.addStepper("prop_width", VrPanel::tr("Width"), t->width, 0.1, 2.0, 0.05, !operateMode, disabledReason);
         m_property.addStepper("prop_height", VrPanel::tr("Height"), t->height, 0.1, 2.0, 0.05, !operateMode, disabledReason);
         m_property.addStepper("prop_bay_length", VrPanel::tr("Bay length"), t->bayLength, 0.1, 2.0, 0.05, !operateMode, disabledReason);
+        m_property.setColumn(1);
+        m_property.addSelector("prop_type", VrPanel::tr("Type"), typeItems,
+                               qMax(0, typeIndex), !operateMode, disabledReason);
+        m_property.addSelector("prop_profile", VrPanel::tr("Profile"), profileItems,
+                               profileIndex, !operateMode, disabledReason);
         m_property.addToggle("prop_visible", VrPanel::tr("Visible"), t->visible, !operateMode, disabledReason);
         m_property.addSwatch("prop_color", VrPanel::tr("Color"), t->color, !operateMode);
         m_property.addButton("prop_place_floor", VrPanel::tr("Place on floor"), !operateMode, disabledReason);
         if (sel.type == VrObjectType::TrussPort)
             m_property.addButton("prop_unlink", VrPanel::tr("Unlink port"), !operateMode, disabledReason);
         m_property.addButton("prop_delete", VrPanel::tr("Delete truss"), !operateMode, disabledReason);
+        m_property.addButton("prop_close", VrPanel::tr("Close"));
+        m_property.endColumns();
         return;
     }
     if (sel.type == VrObjectType::Fixture)
@@ -138,25 +167,87 @@ void VrHostUi::buildPropertyPanel(const VrInteractionPreview &preview,
         }
         if (p == nullptr)
         {
+            m_property.setTitle(VrPanel::tr("Fixture properties"));
             m_property.addLabel(VrPanel::tr("Fixture no longer exists."));
+            m_property.addButton("prop_close", VrPanel::tr("Close"));
             return;
         }
+        m_property.setTitle(VrPanel::tr("Fixture properties"));
         m_property.addLabel(VrPanel::tr("Fixture: %1").arg(p->name.isEmpty()
                                                             ? QString::number(p->key.fixtureId)
                                                             : p->name));
         m_property.addLabel(VrPanel::tr("Type: %1   Model: %2   Patch: fixture #%3 (read-only)")
                             .arg(p->typeName, p->modelName).arg(p->key.fixtureId));
+        m_property.beginColumns(2, 28);
+        m_property.setColumn(0);
         m_property.addStepper("prop_x", VrPanel::tr("X"), p->pos.x(), -50, 50, 0.1, !operateMode, disabledReason);
         m_property.addStepper("prop_y", VrPanel::tr("Y"), p->pos.y(), -50, 50, 0.1, !operateMode, disabledReason);
         m_property.addStepper("prop_z", VrPanel::tr("Z"), p->pos.z(), -5, 30, 0.1, !operateMode, disabledReason);
         m_property.addStepper("prop_yaw", VrPanel::tr("Yaw"), p->yaw, -180, 180, 15, !operateMode, disabledReason);
         m_property.addStepper("prop_pitch", VrPanel::tr("Pitch"), p->pitch, -90, 90, 5, !operateMode, disabledReason);
+        m_property.setColumn(1);
         m_property.addToggle("prop_visible", VrPanel::tr("Visible"), p->visible, !operateMode, disabledReason);
+        m_property.addSwatch("prop_color", VrPanel::tr("Gel color"), p->gelColor, !operateMode);
         m_property.addButton("prop_delete", VrPanel::tr("Remove from 3D/Monitor (patch is kept)"),
                              !operateMode, disabledReason);
+        m_property.addButton("prop_close", VrPanel::tr("Close"));
+        m_property.endColumns();
         return;
     }
+    if (sel.type == VrObjectType::Screen)
+    {
+        const ScreenDesc *screen = nullptr;
+        for (const ScreenDesc &candidate : scene.screens)
+            if (candidate.id == sel.id) { screen = &candidate; break; }
+        if (screen == nullptr)
+        {
+            m_property.setTitle(VrPanel::tr("Screen properties"));
+            m_property.addLabel(VrPanel::tr("Screen no longer exists."));
+            m_property.addButton("prop_close", VrPanel::tr("Close"));
+            return;
+        }
+        m_property.setTitle(VrPanel::tr("Screen properties"));
+        m_property.addLabel(VrPanel::tr("Screen: %1").arg(screen->name.isEmpty()
+                                                           ? QString::number(screen->id)
+                                                           : screen->name));
+        const QStringList typeItems{ VrPanel::tr("Projection"), VrPanel::tr("LED wall"),
+                                     VrPanel::tr("TV"), VrPanel::tr("Mapped object"),
+                                     VrPanel::tr("DJ monitor") };
+        const QStringList roleItems{ VrPanel::tr("Main picture"), VrPanel::tr("Side screen"),
+                                     VrPanel::tr("Calm background"), VrPanel::tr("Accents"),
+                                     VrPanel::tr("DJ monitor") };
+        m_property.beginColumns(2, 28);
+        m_property.setColumn(0);
+        m_property.addStepper("prop_x", VrPanel::tr("X"), screen->pos.x(), -100, 100, 0.1, !operateMode, disabledReason);
+        m_property.addStepper("prop_y", VrPanel::tr("Y"), screen->pos.y(), -100, 100, 0.1, !operateMode, disabledReason);
+        m_property.addStepper("prop_z", VrPanel::tr("Height"), screen->pos.z(), -100, 100, 0.1, !operateMode, disabledReason);
+        m_property.addStepper("prop_yaw", VrPanel::tr("Yaw"), screen->yaw, -180, 180, 5, !operateMode, disabledReason);
+        m_property.addStepper("prop_pitch", VrPanel::tr("Pitch"), screen->pitch, -90, 90, 5, !operateMode, disabledReason);
+        m_property.addStepper("prop_width", VrPanel::tr("Width"), screen->width, 0.05, 100, 0.1, !operateMode, disabledReason);
+        m_property.addStepper("prop_height", VrPanel::tr("Height size"), screen->height, 0.05, 100, 0.1, !operateMode, disabledReason);
+        m_property.setColumn(1);
+        m_property.addSelector("prop_type", VrPanel::tr("Kind"), typeItems,
+                               qBound(0, screen->type, typeItems.size() - 1),
+                               !operateMode, disabledReason);
+        m_property.addSelector("prop_role", VrPanel::tr("Task"), roleItems,
+                               qBound(0, screen->role, roleItems.size() - 1),
+                               !operateMode, disabledReason);
+        m_property.addToggle("prop_enabled", VrPanel::tr("Switched on"), screen->enabled,
+                             !operateMode, disabledReason);
+        m_property.addStepper("prop_distance", VrPanel::tr("Farthest viewer"), screen->maxDistance,
+                              0.5, 500, 1.0, !operateMode, disabledReason);
+        m_property.addStepper("prop_latency", VrPanel::tr("Delay"), screen->latencyMs,
+                              0, 500, 5.0, !operateMode, disabledReason);
+        m_property.addStepper("prop_output", VrPanel::tr("Brightness %"), screen->maxOutput * 100.0,
+                              5, 100, 5.0, !operateMode, disabledReason);
+        m_property.addButton("prop_delete", VrPanel::tr("Delete screen"), !operateMode, disabledReason);
+        m_property.addButton("prop_close", VrPanel::tr("Close"));
+        m_property.endColumns();
+        return;
+    }
+    m_property.setTitle(VrPanel::tr("Properties"));
     m_property.addLabel(VrPanel::tr("Unsupported selection."));
+    m_property.addButton("prop_close", VrPanel::tr("Close"));
 }
 
 void VrHostUi::setTrussParam(const QString &param, int index, double value)
@@ -189,6 +280,16 @@ bool VrHostUi::fixtureIsPlaced(int index) const
     return (index >= 0 && index < m_fixturePlaced.size()) ? m_fixturePlaced.at(index) : false;
 }
 
+int VrHostUi::screenIdAt(int index) const
+{
+    return (index >= 0 && index < m_screenIds.size()) ? m_screenIds.at(index) : 0;
+}
+
+bool VrHostUi::screenIsPlaced(int index) const
+{
+    return (index >= 0 && index < m_screenPlaced.size()) ? m_screenPlaced.at(index) : false;
+}
+
 void VrHostUi::update(const VrSettings &settings, bool operateMode, bool livePreview,
                       double ambient, const VrSelection &selection,
                       const Preview3DScene &scene,
@@ -201,6 +302,13 @@ void VrHostUi::update(const VrSettings &settings, bool operateMode, bool livePre
     m_settings = settings;
     m_fixtureIds = fixtureIds;
     m_fixturePlaced = fixturePlaced;
+    m_screenIds.clear();
+    m_screenPlaced.clear();
+    for (const ScreenDesc &screen : scene.screens)
+    {
+        m_screenIds << screen.id;
+        m_screenPlaced << screen.placed;
+    }
     m_scene = scene;
     m_operate = operateMode;
     m_selection = selection;
@@ -208,17 +316,13 @@ void VrHostUi::update(const VrSettings &settings, bool operateMode, bool livePre
                               : (livePreview ? VrPanel::tr("DESIGN - Live preview")
                                              : VrPanel::tr("DESIGN"));
     m_wrist.clear();
+    m_wrist.addTab(QStringLiteral("tab_display"), VrPanel::tr("Display"));
     m_wrist.addLabel(VrPanel::tr("Mode: %1").arg(m_modeBadge));
     if (operateMode)
         m_wrist.addLabel(VrPanel::tr("Operate mode - editing disabled; switch to Design to edit."));
     m_wrist.beginColumns(2, 28);
     m_wrist.setColumn(0);
     m_wrist.addToggle("live_preview", VrPanel::tr("Live preview (Design)"), livePreview, true);
-    m_wrist.addToggle("left_handed", VrPanel::tr("Left-handed controls"), settings.leftHanded);
-    m_wrist.addToggle("vignette", VrPanel::tr("Comfort vignette"), settings.comfortVignette);
-    m_wrist.addToggle("seated", VrPanel::tr("Seated mode"), settings.seatedMode);
-    m_wrist.addToggle("haptics", VrPanel::tr("Controller haptics"), settings.haptics);
-    m_wrist.addToggle("free_look", VrPanel::tr("Free look (yaw + pitch)"), settings.freeLook);
     m_wrist.addToggle("show_beams", VrPanel::tr("Show beams"), settings.showBeams);
     m_wrist.setColumn(1);
     m_wrist.addSlider("ambient", VrPanel::tr("Ambient light"), ambient * 100.0,
@@ -228,12 +332,14 @@ void VrHostUi::update(const VrSettings &settings, bool operateMode, bool livePre
                       passthroughAvailable, passthroughExplanation);
     if (!passthroughAvailable)
         m_wrist.addLabel(passthroughExplanation);
-    QStringList gridItems{ VrPanel::tr("0.1 m"), VrPanel::tr("0.25 m"), VrPanel::tr("0.5 m") };
-    int gridSel = settings.gridSnap < 0.2 ? 0 : (settings.gridSnap < 0.4 ? 1 : 2);
-    m_wrist.addSelector("snap_grid", VrPanel::tr("Grid snap"), gridItems, gridSel);
-    QStringList angleItems{ VrPanel::tr("5°"), VrPanel::tr("15°"), VrPanel::tr("45°") };
-    int angleSel = settings.angleSnap <= 5 ? 0 : (settings.angleSnap <= 15 ? 1 : 2);
-    m_wrist.addSelector("snap_angle", VrPanel::tr("Angle snap"), angleItems, angleSel);
+    QStringList fpsItems{ QStringLiteral("30"), QStringLiteral("60"),
+                          QStringLiteral("90"), QStringLiteral("120"),
+                          VrPanel::tr("Unlimited") };
+    const int fpsSel = settings.fpsTarget == 30 ? 0 :
+                       (settings.fpsTarget == 90 ? 2 :
+                        (settings.fpsTarget == 120 ? 3 :
+                         (settings.fpsTarget == 0 ? 4 : 1)));
+    m_wrist.addSelector("fps_target", VrPanel::tr("FPS target"), fpsItems, fpsSel);
     QStringList tierItems{ VrPanel::tr("Auto"), QStringLiteral("RT-HW"),
                            QStringLiteral("RT-Reduced"), QStringLiteral("Raster") };
     int tierSel = settings.qualityTier == QStringLiteral("rt-hw") ? 1 :
@@ -242,12 +348,40 @@ void VrHostUi::update(const VrSettings &settings, bool operateMode, bool livePre
     m_wrist.addSelector("quality_tier", VrPanel::tr("Quality tier"), tierItems, tierSel);
     m_wrist.endColumns();
 
+    m_wrist.addTab(QStringLiteral("tab_comfort"), VrPanel::tr("Comfort"));
+    m_wrist.beginColumns(2, 28);
+    m_wrist.setColumn(0);
+    m_wrist.addToggle("left_handed", VrPanel::tr("Left-handed controls"), settings.leftHanded);
+    m_wrist.addToggle("vignette", VrPanel::tr("Comfort vignette"), settings.comfortVignette);
+    m_wrist.addToggle("seated", VrPanel::tr("Seated mode"), settings.seatedMode);
+    m_wrist.setColumn(1);
+    m_wrist.addToggle("haptics", VrPanel::tr("Controller haptics"), settings.haptics);
+    m_wrist.addToggle("free_look", VrPanel::tr("Free look (yaw + pitch)"), settings.freeLook);
+    m_wrist.endColumns();
+
+    m_wrist.addTab(QStringLiteral("tab_controls"), VrPanel::tr("Controls"));
+    m_wrist.beginColumns(2, 28);
+    m_wrist.setColumn(0);
+    QStringList gridItems{ VrPanel::tr("0.1 m"), VrPanel::tr("0.25 m"), VrPanel::tr("0.5 m") };
+    int gridSel = settings.gridSnap < 0.2 ? 0 : (settings.gridSnap < 0.4 ? 1 : 2);
+    m_wrist.addSelector("snap_grid", VrPanel::tr("Grid snap"), gridItems, gridSel);
+    m_wrist.setColumn(1);
+    QStringList angleItems{ VrPanel::tr("5°"), VrPanel::tr("15°"), VrPanel::tr("45°") };
+    int angleSel = settings.angleSnap <= 5 ? 0 : (settings.angleSnap <= 15 ? 1 : 2);
+    m_wrist.addSelector("snap_angle", VrPanel::tr("Angle snap"), angleItems, angleSel);
+    m_wrist.endColumns();
+
     int fixtureSelection = 0;
     if (const VrWidget *oldFixtureList = m_radial.widget("fixture_list"))
         fixtureSelection = oldFixtureList->selected;
     if (fixtureSelection < 0 || fixtureSelection >= fixtureIds.size() ||
         fixtureSelection >= fixtureNames.size())
         fixtureSelection = 0;
+    int screenSelection = 0;
+    if (const VrWidget *oldScreenList = m_radial.widget("screen_list"))
+        screenSelection = oldScreenList->selected;
+    if (screenSelection < 0 || screenSelection >= scene.screens.size())
+        screenSelection = 0;
 
     m_radial.clear();
     m_radial.addLabel(VrPanel::tr("Mode: %1").arg(m_modeBadge));
@@ -276,6 +410,22 @@ void VrHostUi::update(const VrSettings &settings, bool operateMode, bool livePre
                        !operateMode && hasFixtures,
                        operateMode ? VrPanel::tr("Editing is disabled in Operate mode")
                                    : VrPanel::tr("No fixtures in project"));
+    const QStringList screenNames = [&scene]() {
+        QStringList names;
+        for (const ScreenDesc &screen : scene.screens)
+            names << (screen.name.isEmpty() ? VrPanel::tr("Screen %1").arg(screen.id)
+                                            : screen.name);
+        return names;
+    }();
+    m_radial.addToggle("screens_enabled", VrPanel::tr("Show visuals on screens"),
+                       scene.screensEnabled, !operateMode,
+                       VrPanel::tr("Editing is disabled in Operate mode"));
+    m_radial.addList("screen_list", VrPanel::tr("Screens"), screenNames,
+                     screenSelection, !operateMode && !screenNames.isEmpty(),
+                     operateMode ? VrPanel::tr("Editing is disabled in Operate mode")
+                                 : VrPanel::tr("No screens yet"));
+    m_radial.addButton("tool_screen", VrPanel::tr("Add / place screen"), !operateMode,
+                       VrPanel::tr("Editing is disabled in Operate mode"));
     const bool hasMolleton = !detectMolletonSurfaces(scene).isEmpty();
     m_radial.addButton("tool_molleton", VrPanel::tr("Molleton walls"),
                        !operateMode && hasMolleton,
@@ -318,6 +468,8 @@ void VrHostUi::update(const VrSettings &settings, bool operateMode, bool livePre
     m_bottomBar.addIconButton("tool_fixture", VrPanel::tr("Fixture"), VrIconType::Fixture,
                               fixturesAvailable, currentTool == VrTool::PlaceFixture,
                               operateMode ? editReason : VrPanel::tr("No fixtures in project"));
+    m_bottomBar.addIconButton("tool_screen", VrPanel::tr("Screens"), VrIconType::Screen,
+                              !operateMode, currentTool == VrTool::Screen, editReason);
     m_bottomBar.addIconButton("tool_molleton", VrPanel::tr("Molleton"), VrIconType::Molleton,
                               !operateMode && hasMolleton,
                               currentTool == VrTool::Molleton,
@@ -328,6 +480,10 @@ void VrHostUi::update(const VrSettings &settings, bool operateMode, bool livePre
                                   !operateMode, currentTool == VrTool::AlignEnvironment, editReason);
     m_bottomBar.addIconButton("toggle_settings", VrPanel::tr("Settings"), VrIconType::Cog,
                               true, settingsOpen);
+
+    m_floatingSettings.clear();
+    m_floatingSettings.addIconButton("selection_settings", VrPanel::tr("Settings"),
+                                     VrIconType::Cog, selection.isValid());
 
     m_modeSwitch.clear();
     m_modeSwitch.addModeButton("mode_design", VrPanel::tr("Design"),
@@ -387,6 +543,11 @@ bool VrHostUi::processEvent(const VrUiEvent &event, VrUiCommand &command) const
         command.type = VrUiCommandType::ToolSelected;
         command.intValue = int(VrTool::Molleton);
     }
+    else if (event.widgetId == "tool_screen" || event.widgetId == "tool_screens")
+    {
+        command.type = VrUiCommandType::ToolSelected;
+        command.intValue = int(VrTool::Screen);
+    }
     else if (event.widgetId == "tool_align")
     {
         command.type = VrUiCommandType::ToolSelected;
@@ -416,14 +577,38 @@ bool VrHostUi::processEvent(const VrUiEvent &event, VrUiCommand &command) const
     }
     else if (event.widgetId == "fixture_list")
         command.type = VrUiCommandType::FixtureSelected;
+    else if (event.widgetId == "screen_list")
+        command.type = VrUiCommandType::ScreenSelected;
+    else if (event.widgetId == "screens_enabled")
+        command.type = VrUiCommandType::ScreensEnabledChanged;
+    else if (event.widgetId == "screen_add")
+        command.type = VrUiCommandType::ScreenAddRequested;
+    else if (event.widgetId == "prop_close" || event.widgetId == "close_properties" ||
+             event.widgetId == "properties_close")
+        command.type = VrUiCommandType::PropertiesClosed;
+    else if (event.widgetId == "selection_settings" ||
+             event.widgetId == "open_properties" ||
+             event.widgetId == "open_property_menu" ||
+             event.widgetId == "prop_open" ||
+             event.widgetId == "prop_settings" ||
+             event.widgetId == "toggle_properties")
+    {
+        command.type = VrUiCommandType::PropertiesToggled;
+        command.boolValue = true;
+    }
     else if (event.widgetId == "prop_place_floor")
         command.type = VrUiCommandType::TrussPlaceOnFloor;
     else if (event.widgetId == "prop_unlink")
         command.type = VrUiCommandType::TrussUnlink;
     else if (event.widgetId.startsWith("prop_"))
-        command.type = (m_selection.type == VrObjectType::Fixture)
-                ? VrUiCommandType::FixturePropertyChanged
-                : VrUiCommandType::TrussPropertyChanged;
+    {
+        if (m_selection.type == VrObjectType::Fixture)
+            command.type = VrUiCommandType::FixturePropertyChanged;
+        else if (m_selection.type == VrObjectType::Screen)
+            command.type = VrUiCommandType::ScreenPropertyChanged;
+        else
+            command.type = VrUiCommandType::TrussPropertyChanged;
+    }
     else if (event.widgetId == "left_handed")
         command.type = VrUiCommandType::LeftHandedToggled;
     else if (event.widgetId == "vignette" || event.widgetId == "seated" || event.widgetId == "haptics")
@@ -434,6 +619,11 @@ bool VrHostUi::processEvent(const VrUiEvent &event, VrUiCommand &command) const
         command.type = VrUiCommandType::SnapChanged;
     else if (event.widgetId == "quality_tier")
         command.type = VrUiCommandType::QualityTierChanged;
+    else if (event.widgetId == "fps_target")
+        command.type = VrUiCommandType::FpsTargetChanged;
+    else if (event.type == VrWidgetType::TabButton ||
+             event.widgetId.startsWith("tab_"))
+        command.type = VrUiCommandType::SettingsTabChanged;
     else if (event.widgetId == "free_look")
         command.type = VrUiCommandType::FreeLookToggled;
     else if (event.widgetId == "env_offset_x" ||

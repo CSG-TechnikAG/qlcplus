@@ -619,23 +619,43 @@ Preview3DSceneFrame Preview3DView::sceneFrame() const
         {
             const Truss *a = m_scene->trussById(link.a);
             const Truss *b = m_scene->trussById(link.b);
-            if (a == NULL || a->visible == false)
+            const Truss *source = NULL;
+            int sourcePort = -1;
+            if (a != NULL && a->visible)
+            {
+                source = a;
+                sourcePort = link.aPort;
+            }
+            else if (b != NULL && b->visible)
+            {
+                source = b;
+                sourcePort = link.bPort;
+            }
+            if (source == NULL)
                 continue;
-            const QList<TrussPort> ports = a->localPorts();
-            if (link.aPort < 0 || link.aPort >= ports.size())
+            const QList<TrussPort> ports = source->localPorts();
+            if (sourcePort < 0 || sourcePort >= ports.size())
                 continue;
-            const TrussXform xf = a->xform();
+            const TrussXform xf = source->xform();
             const bool selected = m_trussInteractive &&
                     (m_selectedId == link.a || m_selectedId == link.b);
+            const QVector3D localDir = ports.at(sourcePort).localDir.normalized();
+            const double jointWidth = qMax(a != NULL ? a->width : 0.0,
+                                           b != NULL ? b->width : source->width);
+            const double jointHeight = qMax(a != NULL ? a->height : 0.0,
+                                            b != NULL ? b->height : source->height);
             Preview3DTrussConnectorSnapshot connector;
-            connector.pos = xf.apply(ports.at(link.aPort).localPos);
-            connector.direction = xf.rot.rotatedVector(ports.at(link.aPort).localDir).normalized();
-            connector.radius = qMax(0.04, qMin(a->width, a->height) * 0.24);
-            connector.length = qMax(0.07, qMin(a->width, a->height) * 0.34);
+            connector.pos = xf.apply(ports.at(sourcePort).localPos);
+            connector.direction = xf.rot.rotatedVector(localDir).normalized();
+            connector.rotation = (xf.rot * QQuaternion::rotationTo(QVector3D(1, 0, 0),
+                                                                   localDir)).normalized();
+            connector.radius = qMax(0.04, qMin(jointWidth, jointHeight) * 0.24);
+            connector.length = qMax(0.10, qMin(jointWidth, jointHeight) * 0.38);
+            connector.width = jointWidth + 0.07;
+            connector.height = jointHeight + 0.07;
             connector.color = selected ? m_selectColor
-                                       : (a->color.darker(120));
+                                       : (source->color.darker(120));
             frame.trussConnectors << connector;
-            Q_UNUSED(b)
         }
     }
 
@@ -1395,18 +1415,40 @@ void Preview3DView::rasterTrusses(SoftwareRaster &r) const
     for (const TrussLink &link : m_scene->links())
     {
         const Truss *a = m_scene->trussById(link.a);
-        if (a == NULL || a->visible == false)
+        const Truss *b = m_scene->trussById(link.b);
+        const Truss *source = NULL;
+        int sourcePort = -1;
+        if (a != NULL && a->visible)
+        {
+            source = a;
+            sourcePort = link.aPort;
+        }
+        else if (b != NULL && b->visible)
+        {
+            source = b;
+            sourcePort = link.bPort;
+        }
+        if (source == NULL)
             continue;
-        const QList<TrussPort> ports = a->localPorts();
-        if (link.aPort < 0 || link.aPort >= ports.size())
+        const QList<TrussPort> ports = source->localPorts();
+        if (sourcePort < 0 || sourcePort >= ports.size())
             continue;
-        const TrussXform xf = a->xform();
-        const QVector3D pos = xf.apply(ports.at(link.aPort).localPos);
-        QVector3D dir = xf.rot.rotatedVector(ports.at(link.aPort).localDir).normalized();
+        const TrussXform xf = source->xform();
+        const QVector3D pos = xf.apply(ports.at(sourcePort).localPos);
+        const QVector3D localDir = ports.at(sourcePort).localDir.normalized();
         const bool selected = m_trussInteractive &&
                 (m_selectedId == link.a || m_selectedId == link.b);
-        const QColor coupler = selected ? m_selectColor : a->color.darker(120);
-        rasterLine(r, pos - dir * 0.065, pos + dir * 0.065, coupler, selected ? 6.0 : 4.0);
+        const double jointWidth = qMax(a != NULL ? a->width : 0.0,
+                                       b != NULL ? b->width : source->width);
+        const double jointHeight = qMax(a != NULL ? a->height : 0.0,
+                                        b != NULL ? b->height : source->height);
+        const double length = qMax(0.10, qMin(jointWidth, jointHeight) * 0.38);
+        const QQuaternion rot = (xf.rot * QQuaternion::rotationTo(QVector3D(1, 0, 0),
+                                                                 localDir)).normalized();
+        const QColor fill = selected ? m_selectColor : source->color.darker(112);
+        const QColor edge = selected ? m_selectColor.darker(130) : source->color.darker(155);
+        rasterBox(r, pos, rot, QVector3D(float(length), float(jointWidth + 0.07),
+                                         float(jointHeight + 0.07)), fill, edge);
     }
 }
 

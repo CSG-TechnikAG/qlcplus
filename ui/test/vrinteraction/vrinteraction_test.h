@@ -26,6 +26,12 @@ private slots:
     void overlayPaintsPanelsControllersAndGhost();
     void hostSceneZeroDmxStaysDarkAndBeamToggle();
     void stageMolletonToolOverlayAndHostFrame();
+    void screensSnapshotToolHostFrameAndMenus();
+    void aimingDragAndGripRotationAllObjects();
+    void trussJunctionAndJointGeometry();
+    void settingsTabsAndFpsTarget();
+    void handsAndControllerModelsRender();
+    void vrSmoothAnimationPass();
 };
 
 #endif

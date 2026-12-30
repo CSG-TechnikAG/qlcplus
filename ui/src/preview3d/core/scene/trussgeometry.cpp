@@ -134,6 +134,29 @@ QList<TrussPortData> trussLocalPorts(TrussType type, double length,
     return ports;
 }
 
+bool trussJointData(TrussType type, double length, double width, double height,
+                    const QQuaternion &rotation, const QVector3D &position,
+                    int port, double otherWidth, double otherHeight,
+                    TrussJointData &joint)
+{
+    const QList<TrussPortData> ports = trussLocalPorts(type, length, width, height);
+    if (port < 0 || port >= ports.size())
+        return false;
+    const TrussPortData &p = ports.at(port);
+    const QVector3D localDir = p.localDir.normalized();
+    const QQuaternion portRot = QQuaternion::rotationTo(QVector3D(1, 0, 0), localDir);
+    joint.position = rotation.rotatedVector(p.localPos) + position;
+    joint.direction = rotation.rotatedVector(localDir).normalized();
+    joint.rotation = (rotation * portRot).normalized();
+    const double jointWidth = qMax(width, otherWidth);
+    const double jointHeight = qMax(height, otherHeight);
+    joint.width = jointWidth + 0.07;
+    joint.height = jointHeight + 0.07;
+    joint.length = qMax(0.10, qMin(jointWidth, jointHeight) * 0.38);
+    joint.radius = qMax(0.04, qMin(jointWidth, jointHeight) * 0.24);
+    return true;
+}
+
 namespace
 {
 
@@ -180,7 +203,9 @@ QList<QPointF> profileChords(TrussType profile, double width, double height)
 }
 
 QList<TrussSegmentData> straightLocal(TrussType type, double length,
-                                      double width, double height, double bayLength)
+                                      double width, double height, double bayLength,
+                                      bool skipStartFrame = false,
+                                      bool skipEndFrame = false)
 {
     QList<TrussSegmentData> segs;
     const double L = qMax(0.1, length);
@@ -213,6 +238,8 @@ QList<TrussSegmentData> straightLocal(TrussType type, double length,
     const int edges = (type == TrussType::Ladder) ? 1 : nc;
     for (int e = 0; e < 2; ++e)
     {
+        if ((e == 0 && skipStartFrame) || (e == 1 && skipEndFrame))
+            continue;
         const double x = (e == 0) ? -halfL : halfL;
         for (int i = 0; i < edges; ++i)
         {
@@ -275,64 +302,47 @@ QList<TrussSegmentData> trussSegments(TrussType type, TrussType profile,
     if (trussIsJunction(type))
     {
         const double ns = qMax(0.08, width * 0.5);
-        const double hub = qMax(0.045, ns * 0.58);
         const QList<TrussPortData> ports = trussLocalPorts(type, length, width, height);
         const QList<QPointF> chords = profileChords(profile, width, height);
 
-        QVector3D hubCorners[8] = {
-            QVector3D(-hub, -hub, -hub), QVector3D( hub, -hub, -hub),
-            QVector3D( hub,  hub, -hub), QVector3D(-hub,  hub, -hub),
-            QVector3D(-hub, -hub,  hub), QVector3D( hub, -hub,  hub),
-            QVector3D( hub,  hub,  hub), QVector3D(-hub,  hub,  hub)
-        };
+        // A junction is a clean connector block whose faces are the truss
+        // cross-section. Each linked truss meets one of the block faces, so
+        // the cube frame itself forms the end rings without a pile of
+        // criss-crossing diagonal braces converging on a tiny hub.
+        addBoxEdges(segs, ns, ns, ns);
 
-        int activePorts = 0;
+        const double w = qMax(0.05, width);
+        const double h = qMax(0.05, height);
+        const bool boxFrameMatches = profile == TrussType::Box &&
+                qAbs(w - 2.0 * ns) < 1e-3 && qAbs(h - 2.0 * ns) < 1e-3;
+        const int n = chords.size();
+        const int edges = profile == TrussType::Ladder ? 1 : n;
         for (int i = 0; i < ports.size(); ++i)
         {
             if (onlyLinkedPorts && !linkedPorts.contains(i))
                 continue;
-            ++activePorts;
-
+            if (boxFrameMatches)
+                continue;
             const TrussPortData &port = ports.at(i);
             const QVector3D dir = port.localDir.normalized();
             const QQuaternion r = QQuaternion::rotationTo(QVector3D(1, 0, 0), dir);
             const QVector3D centre = dir * ns;
-
             QVector3D ring[8];
-            const int n = chords.size();
             for (int c = 0; c < n; ++c)
             {
                 const QPointF &off = chords.at(c);
                 ring[c] = centre + r.rotatedVector(QVector3D(0, off.x(), off.y()));
             }
-
-            for (int c = 0; c < n; ++c)
+            for (int c = 0; c < edges; ++c)
                 segs << TrussSegmentData{ ring[c], ring[(c + 1) % n], true };
-
-            for (int c = 0; c < n; ++c)
-            {
-                int nearest = 0;
-                double best = 1e9;
-                for (int h = 0; h < 8; ++h)
-                {
-                    const double d = (ring[c] - hubCorners[h]).lengthSquared();
-                    if (d < best)
-                    {
-                        best = d;
-                        nearest = h;
-                    }
-                }
-                segs << TrussSegmentData{ ring[c], hubCorners[nearest], false };
-            }
         }
-
-        addBoxEdges(segs, hub, hub, hub);
-        if (activePorts == 0)
-            addBoxEdges(segs, ns * 0.35, ns * 0.35, ns * 0.35);
     }
     else
     {
-        segs = straightLocal(type, length, width, height, bayLength);
+        const bool skipStart = linkedPorts.contains(0);
+        const bool skipEnd = linkedPorts.contains(1);
+        segs = straightLocal(type, length, width, height, bayLength,
+                             skipStart, skipEnd);
     }
 
     for (TrussSegmentData &s : segs)

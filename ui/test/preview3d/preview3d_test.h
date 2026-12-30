@@ -56,6 +56,9 @@ private slots:
     void vrEditRequestAppliesOnceAndSchedulesSnapshot();
     void stageMolletonPersistenceAndRender();
     void vrSettingsProjectRoundTrip();
+    void vrScreenCommandsSyncVisualsAndSnapshot();
+    void trussJointsRenderAcrossViews();
+    void toolbarPanelSelectorAndSettings();
 };
 
 #endif

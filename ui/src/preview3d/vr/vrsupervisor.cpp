@@ -545,6 +545,8 @@ void VrSupervisor::handleFrame(const Frame &frame)
         info.passthroughAlphaBlend = hello.passthroughAlphaBlend;
         info.passthroughFbLayer = hello.passthroughFbLayer;
         info.passthroughReason = hello.passthroughReason;
+        info.handTracking = hello.handTracking;
+        info.controllerTracking = hello.controllerTracking;
         info.hostPid = hello.hostPid;
         info.warnings = hello.warnings;
         m_hostInfo = info;
@@ -989,9 +991,12 @@ void VrSupervisor::slotProbeFinished(int exitCode, QProcess::ExitStatus exitStat
             const bool headset = obj.value("headsetDetected").toBool(false);
             const QJsonObject pt = obj.value("passthroughExtensions").toObject();
             const bool fb = pt.value("XR_FB_passthrough").toBool(false);
-            m_probeSummary = tr("OpenXR runtime: %1 %2\nHeadset detected: %3\nMeta passthrough extension: %4")
+            const bool handTracking = obj.value("handTracking").toBool(false);
+            m_probeSummary = tr("OpenXR runtime: %1 %2\nHeadset detected: %3\n"
+                                "Meta passthrough extension: %4\nHand tracking extension: %5")
                     .arg(runtime, version, headset ? tr("yes") : tr("no"),
-                         fb ? tr("present") : tr("not available"));
+                         fb ? tr("present") : tr("not available"),
+                         handTracking ? tr("present") : tr("not available"));
             ok = true;
         }
     }
@@ -1042,6 +1047,9 @@ QString VrSupervisor::diagnosticsText() const
              .arg(m_hostInfo.passthroughAlphaBlend ? tr("yes") : tr("no"))
              .arg(m_hostInfo.passthroughFbLayer ? tr("yes") : tr("no"))
              .arg(m_hostInfo.passthroughReason.isEmpty() ? tr("none") : m_hostInfo.passthroughReason);
+    lines << tr("Tracking: handTracking=%1 controllerTracking=%2")
+             .arg(m_hostInfo.handTracking ? tr("yes") : tr("no"))
+             .arg(m_hostInfo.controllerTracking ? tr("yes") : tr("no"));
     if (!m_hostInfo.warnings.isEmpty())
         lines << tr("Host warnings: %1").arg(m_hostInfo.warnings.join(QStringLiteral("; ")));
     if (!m_lastDiagnostics.isEmpty())

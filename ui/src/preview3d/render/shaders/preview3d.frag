@@ -58,7 +58,8 @@ float shadowVisibility(vec3 pos, vec3 normal, vec3 lightPos, float enabled)
         rayQueryEXT rq;
         // Static scene casts shadows; fixture geometry is excluded because
         // emitters sit inside/near their own lens and would self-shadow.
-        rayQueryInitializeEXT(rq, sceneTlas, gl_RayFlagsOpaqueEXT, 0x01,
+        rayQueryInitializeEXT(rq, sceneTlas,
+                              gl_RayFlagsOpaqueEXT | gl_RayFlagsTerminateOnFirstHitEXT, 0x01,
                               origin, 0.002, dir, max(dist - 0.02, 0.0));
         while (rayQueryProceedEXT(rq)) {}
         if (rayQueryGetIntersectionTypeEXT(rq, true) != gl_RayQueryCommittedIntersectionNoneEXT)
@@ -86,7 +87,8 @@ float ambientOcclusion(vec3 pos, vec3 normal, vec2 fragCoord)
         vec3 dir = normalize(tangent * cos(a) * r + bitangent * sin(a) * r +
                              normal * (0.35 + 0.65 * hash12(fragCoord + vec2(3.1, float(i)))));
         rayQueryEXT rq;
-        rayQueryInitializeEXT(rq, sceneTlas, gl_RayFlagsOpaqueEXT, 0xFF,
+        rayQueryInitializeEXT(rq, sceneTlas,
+                              gl_RayFlagsOpaqueEXT | gl_RayFlagsTerminateOnFirstHitEXT, 0xFF,
                               pos + normal * 0.012, 0.002, dir, 1.25);
         while (rayQueryProceedEXT(rq)) {}
         if (rayQueryGetIntersectionTypeEXT(rq, true) != gl_RayQueryCommittedIntersectionNoneEXT)
@@ -143,7 +145,11 @@ vec3 shade(vec3 pos, vec3 normal, vec3 albedo, vec3 viewDir, vec2 fragCoord,
 
         float range = max(light.direction.w, 0.01);
         float atten = 1.0 / (1.0 + (dist * dist) / (range * range));
-        float shadow = shadowVisibility(pos, N, light.origin.xyz, light.params.w);
+        float peak = max(light.colorIntensity.r, max(light.colorIntensity.g,
+                                                      light.colorIntensity.b));
+        float contribution = peak * light.colorIntensity.w * ndl * cone * atten;
+        float shadow = shadowVisibility(pos, N, light.origin.xyz,
+                                        (light.params.w > 0.5 && contribution > 0.002) ? 1.0 : 0.0);
         vec3 radiance = light.colorIntensity.rgb * light.colorIntensity.w;
         vec3 H = normalize(L + viewDir);
         float spec;
@@ -174,7 +180,8 @@ vec3 shade(vec3 pos, vec3 normal, vec3 albedo, vec3 viewDir, vec2 fragCoord,
     {
         vec3 R = reflect(-viewDir, N);
         rayQueryEXT rq;
-        rayQueryInitializeEXT(rq, sceneTlas, gl_RayFlagsOpaqueEXT, 0xFF,
+        rayQueryInitializeEXT(rq, sceneTlas,
+                              gl_RayFlagsOpaqueEXT | gl_RayFlagsTerminateOnFirstHitEXT, 0xFF,
                               pos + N * 0.015, 0.002, R, 12.0);
         while (rayQueryProceedEXT(rq)) {}
         float fresnel = pow(1.0 - max(dot(N, viewDir), 0.0), 5.0);

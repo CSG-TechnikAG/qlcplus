@@ -222,6 +222,51 @@ double closestPointOnAxisParameter(const QVector3D &origin, const QVector3D &dir
     return e;
 }
 
+double normalizeDeg(double degrees)
+{
+    while (degrees > 180.0) degrees -= 360.0;
+    while (degrees <= -180.0) degrees += 360.0;
+    return degrees;
+}
+
+double aimAngleDegrees(const QVector3D &origin, const QVector3D &direction,
+                       const QVector3D &center)
+{
+    const QVector3D dir = direction.normalized();
+    const double horizontal = qSqrt(double(dir.x()) * dir.x() +
+                                    double(dir.y()) * dir.y());
+    if (horizontal > 0.15)
+        return qRadiansToDegrees(qAtan2(double(dir.y()), double(dir.x())));
+    if (qAbs(double(dir.z())) > 1e-4)
+    {
+        const double t = (double(center.z()) - double(origin.z())) / double(dir.z());
+        if (t > 0.01)
+        {
+            const QVector3D hit = origin + dir * float(t);
+            const QVector3D rel = hit - center;
+            if (rel.x() * rel.x() + rel.y() * rel.y() > 0.0025f)
+                return qRadiansToDegrees(qAtan2(double(rel.y()), double(rel.x())));
+        }
+    }
+    const QVector3D rel = origin - center;
+    if (rel.x() * rel.x() + rel.y() * rel.y() > 0.0025f)
+        return qRadiansToDegrees(qAtan2(double(rel.y()), double(rel.x())));
+    return 0.0;
+}
+
+double objectYawDegrees(const VrSelection &selection, const TrussPiece *truss,
+                        const FixturePlacement *fixture, const ScreenDesc *screen)
+{
+    if ((selection.type == VrObjectType::Truss ||
+         selection.type == VrObjectType::TrussPort) && truss != nullptr)
+        return trussYawFromQuat(truss->rot);
+    if (selection.type == VrObjectType::Fixture && fixture != nullptr)
+        return fixture->yaw;
+    if (selection.type == VrObjectType::Screen && screen != nullptr)
+        return screen->yaw;
+    return 0.0;
+}
+
 } // namespace
 
 VrInteraction::VrInteraction()
@@ -234,6 +279,10 @@ VrInteraction::VrInteraction()
     m_trussPrototype.bayLength = 0.5;
     m_trussPrototype.visible = true;
     m_trussPrototype.color = QColor(168, 178, 190);
+    m_screenPrototype = ScreenDesc();
+    m_screenPrototype.name = QStringLiteral("Screen");
+    m_screenPrototype.enabled = true;
+    m_screenPrototype.placed = true;
 }
 
 void VrInteraction::reset()
@@ -248,6 +297,12 @@ void VrInteraction::reset()
     m_ghostForDrag = false;
     m_grabWithTrigger = false;
     m_dragHand = 0;
+    m_dragAimValid = false;
+    m_dragAimLastOrigin = QVector3D();
+    m_dragAimLastDir = QVector3D(0, 1, 0);
+    m_gripRotateMode = false;
+    m_gripAimValid = false;
+    m_lastAimValid = false;
     m_createDrawing = false;
     m_createDrawMoved = false;
     m_rotateRayValid = false;
@@ -301,6 +356,8 @@ void VrInteraction::setScene(const Preview3DScene &scene,
                                                             m_selected.subPart & 0xffff,
                                                             (m_selected.subPart >> 16) & 0xffff }) != nullptr ||
                          findFixture(quint32(m_selected.id)) != nullptr;
+        else if (m_selected.type == VrObjectType::Screen)
+            stillThere = findScreen(m_selected.id) != nullptr;
         if (!stillThere)
             m_selected = VrSelection();
     }
@@ -358,6 +415,8 @@ void VrInteraction::setTool(VrTool tool)
         else
             setNotice(tr("Molleton: trigger a highlighted wall to show or hide its curtain."), false);
     }
+    else if (tool == VrTool::Screen)
+        setNotice(tr("Screens: point at a surface and pull the trigger to add a screen."), false);
     else if (tool == VrTool::AlignEnvironment)
     {
         cancelEnvironmentAlignment();
@@ -383,12 +442,17 @@ void VrInteraction::clearSelection()
 
 bool VrInteraction::select(const VrSelection &selection)
 {
-    if (selection.isValid() && !findTruss(selection.id) && !findFixture(quint32(selection.id)))
+    if (selection.isValid())
     {
-        if (selection.type == VrObjectType::Fixture)
+        bool found = false;
+        if (selection.type == VrObjectType::Truss ||
+            selection.type == VrObjectType::TrussPort)
+        {
+            found = findTruss(selection.id) != nullptr;
+        }
+        else if (selection.type == VrObjectType::Fixture)
         {
             /* Fixture selection uses the linked fixture id or its placement key. */
-            bool found = false;
             const int linked = (selection.subPart >> 16) & 0xffff;
             const int head = selection.subPart & 0xffff;
             for (const FixturePlacement &p : m_scene.placements)
@@ -396,12 +460,14 @@ bool VrInteraction::select(const VrSelection &selection)
                     p.key.linkedIndex == linked)
                     found = true;
             if (!found)
-                return false;
+                found = findFixture(quint32(selection.id)) != nullptr;
         }
-        else
+        else if (selection.type == VrObjectType::Screen)
         {
-            return false;
+            found = findScreen(selection.id) != nullptr;
         }
+        if (!found)
+            return false;
     }
     if (m_drag != VrDragKind::None && m_dragSelection != selection)
         cancelDrag();
@@ -430,6 +496,14 @@ const FixturePlacement *VrInteraction::findFixture(quint32 fixtureId) const
     for (const FixturePlacement &p : m_scene.placements)
         if (p.key.fixtureId == fixtureId)
             return &p;
+    return nullptr;
+}
+
+const ScreenDesc *VrInteraction::findScreen(int id) const
+{
+    for (const ScreenDesc &s : m_scene.screens)
+        if (s.id == id)
+            return &s;
     return nullptr;
 }
 
@@ -596,6 +670,39 @@ bool VrInteraction::pickFixture(const QVector3D &origin, const QVector3D &direct
     return found;
 }
 
+bool VrInteraction::pickScreen(const QVector3D &origin, const QVector3D &direction,
+                               VrSelection &out, double &bestScore) const
+{
+    bool found = false;
+    double best = std::numeric_limits<double>::max();
+    const QVector3D dir = direction.normalized();
+    for (const ScreenDesc &screen : m_scene.screens)
+    {
+        if (!screen.placed || screen.width <= 0.0 || screen.height <= 0.0)
+            continue;
+        const QQuaternion rot = screen.rotation();
+        const QVector3D normal = rot.rotatedVector(QVector3D(0, 1, 0)).normalized();
+        const double denom = QVector3D::dotProduct(dir, normal);
+        if (qAbs(denom) < 1e-6)
+            continue;
+        const double t = QVector3D::dotProduct(screen.pos - origin, normal) / denom;
+        if (t <= 0.01 || t >= best)
+            continue;
+        const QVector3D hit = origin + dir * float(t);
+        const QVector3D local = rot.conjugated().rotatedVector(hit - screen.pos);
+        if (qAbs(double(local.x())) > screen.width * 0.5 ||
+            qAbs(double(local.z())) > screen.height * 0.5)
+            continue;
+        best = t;
+        bestScore = t;
+        out.type = VrObjectType::Screen;
+        out.id = screen.id;
+        out.subPart = 0;
+        found = true;
+    }
+    return found;
+}
+
 bool VrInteraction::pick(const QVector3D &origin, const QVector3D &direction,
                          VrSelection &selection, bool includePorts) const
 {
@@ -622,6 +729,12 @@ bool VrInteraction::pick(const QVector3D &origin, const QVector3D &direction,
         selection = candidate;
         found = true;
     }
+    if (pickScreen(origin, direction, candidate, score) && (!found || score < bestScore))
+    {
+        bestScore = score;
+        selection = candidate;
+        found = true;
+    }
     return found;
 }
 
@@ -642,6 +755,11 @@ QVector3D VrInteraction::selectionCenter(const VrSelection &selection) const
             p = findFixture(quint32(selection.id));
         if (p != nullptr)
             return p->pos;
+    }
+    else if (selection.type == VrObjectType::Screen)
+    {
+        if (const ScreenDesc *screen = findScreen(selection.id))
+            return screen->pos;
     }
     return QVector3D();
 }
@@ -712,6 +830,17 @@ void VrInteraction::selectionOutline(const VrSelection &selection, QVector3D &ce
             p = findFixture(quint32(selection.id));
         if (p != nullptr)
             halfExtents = p->size * 0.5f;
+    }
+    else if (selection.type == VrObjectType::Screen)
+    {
+        const ScreenDesc *screen = findScreen(selection.id);
+        if (screen != nullptr)
+        {
+            center = screen->pos;
+            orientation = screen->rotation();
+            halfExtents = QVector3D(float(screen->width * 0.5),
+                                    0.04f, float(screen->height * 0.5));
+        }
     }
 }
 
@@ -925,10 +1054,30 @@ void VrInteraction::beginGrab()
 {
     if (!m_selected.isValid() || m_operateMode || !m_trackingValid)
         return;
+    const FixturePlacement *fixture = nullptr;
+    const ScreenDesc *screen = nullptr;
+    const TrussPiece *truss = nullptr;
     if (m_selected.type == VrObjectType::Fixture)
     {
-        const FixturePlacement *p = findFixture(quint32(m_selected.id));
-        if (p == nullptr || !p->placed)
+        const int linked = (m_selected.subPart >> 16) & 0xffff;
+        const int head = m_selected.subPart & 0xffff;
+        fixture = findPlacement(FixturePlacementKey{ quint32(m_selected.id), head, linked });
+        if (fixture == nullptr)
+            fixture = findFixture(quint32(m_selected.id));
+        if (fixture == nullptr || !fixture->placed)
+            return;
+    }
+    else if (m_selected.type == VrObjectType::Screen)
+    {
+        screen = findScreen(m_selected.id);
+        if (screen == nullptr)
+            return;
+    }
+    else if (m_selected.type == VrObjectType::Truss ||
+             m_selected.type == VrObjectType::TrussPort)
+    {
+        truss = findTruss(m_selected.id);
+        if (truss == nullptr)
             return;
     }
     m_grabWithTrigger = false;
@@ -941,25 +1090,48 @@ void VrInteraction::beginGrab()
     m_dragGripStart = m_lastGripValid ? m_lastGripPos : m_dragStartPos;
     m_dragOffset = m_dragStartPos - m_dragGripStart;
     m_dragTransaction = 0;
+    m_gripRotateMode = false;
+    m_dragStartAngle = objectYawDegrees(m_selected, truss, fixture, screen);
+    m_gripStartYaw = m_dragStartAngle;
+    m_gripAimValid = m_lastAimValid;
+    if (m_lastAimValid)
+    {
+        m_gripAimStartAngle = aimAngleDegrees(m_lastAimOrigin, m_lastAimDir,
+                                              m_dragStartPos);
+        m_gripAimLastOrigin = m_lastAimOrigin;
+        m_gripAimLastDir = m_lastAimDir;
+    }
     m_ghostForDrag = true;
     m_ghost = VrGhostPreview();
     m_ghost.active = true;
     m_ghost.isTruss = (m_selected.type == VrObjectType::Truss ||
                        m_selected.type == VrObjectType::TrussPort);
+    m_ghost.isScreen = (m_selected.type == VrObjectType::Screen);
     m_ghost.trussId = m_ghost.isTruss ? m_selected.id : 0;
-    if (!m_ghost.isTruss)
+    if (truss != nullptr)
     {
-        const FixturePlacement *p = findFixture(quint32(m_selected.id));
-        if (p != nullptr)
-        {
-            m_ghost.fixtureKey = p->key;
-            m_ghost.size = p->size;
-        }
+        m_ghost.length = truss->length;
+        m_ghost.color = truss->color;
+        m_ghost.rot = truss->rot;
+        m_ghost.yaw = m_dragStartAngle;
     }
-    else if (const TrussPiece *t = findTruss(m_selected.id))
+    else if (fixture != nullptr)
     {
-        m_ghost.length = t->length;
-        m_ghost.color = t->color;
+        m_ghost.fixtureKey = fixture->key;
+        m_ghost.size = fixture->size;
+        m_ghost.yaw = fixture->yaw;
+        m_ghost.pitch = fixture->pitch;
+        m_ghost.rot = QQuaternion::fromAxisAndAngle(QVector3D(0, 0, 1), float(fixture->yaw))
+                * QQuaternion::fromAxisAndAngle(QVector3D(1, 0, 0), float(fixture->pitch));
+    }
+    else if (screen != nullptr)
+    {
+        m_ghost.screenId = screen->id;
+        m_ghost.size = QVector3D(float(screen->width), 0.05f, float(screen->height));
+        m_ghost.yaw = screen->yaw;
+        m_ghost.pitch = screen->pitch;
+        m_ghost.rot = screen->rotation();
+        m_ghost.color = QColor(120, 220, 255);
     }
     m_ghost.pos = m_dragPos;
     setNotice(QString(), false);
@@ -968,11 +1140,32 @@ void VrInteraction::beginGrab()
 void VrInteraction::beginGrabWithTrigger()
 {
     if (m_selected.type != VrObjectType::Truss &&
-        m_selected.type != VrObjectType::TrussPort)
+        m_selected.type != VrObjectType::TrussPort &&
+        m_selected.type != VrObjectType::Fixture &&
+        m_selected.type != VrObjectType::Screen)
         return;
     beginGrab();
     if (m_drag == VrDragKind::Grab)
+    {
         m_grabWithTrigger = true;
+        m_dragAimValid = m_lastAimValid;
+        if (m_dragAimValid)
+        {
+            m_dragAimDirStart = m_lastAimDir.normalized();
+            m_dragAimLastOrigin = m_lastAimOrigin;
+            m_dragAimLastDir = m_lastAimDir;
+            double t = 0.0;
+            QVector3D hit;
+            if (rayPlane(m_lastAimOrigin, m_dragAimDirStart, m_dragStartPos,
+                         m_dragAimDirStart, t, hit))
+                m_dragAimOffset = m_dragStartPos - hit;
+            else
+                m_dragAimOffset = QVector3D();
+            m_dragAimDistance = qMax(0.1f, QVector3D::dotProduct(
+                                         m_dragStartPos - m_lastAimOrigin,
+                                         m_dragAimDirStart));
+        }
+    }
 }
 
 void VrInteraction::beginGizmoDrag(VrDragKind kind)
@@ -988,13 +1181,19 @@ void VrInteraction::beginGizmoDrag(VrDragKind kind)
     if (kind == VrDragKind::RotateZ)
     {
         double yaw = 0.0;
-        if (m_selected.type == VrObjectType::Truss)
+        if (m_selected.type == VrObjectType::Truss ||
+            m_selected.type == VrObjectType::TrussPort)
         {
             if (const TrussPiece *t = findTruss(m_selected.id))
             {
                 const QVector3D fwd = t->rot.rotatedVector(QVector3D(0, 1, 0));
                 yaw = qRadiansToDegrees(qAtan2(-double(fwd.x()), double(fwd.y())));
             }
+        }
+        else if (m_selected.type == VrObjectType::Screen)
+        {
+            if (const ScreenDesc *screen = findScreen(m_selected.id))
+                yaw = screen->yaw;
         }
         else
         {
@@ -1018,6 +1217,58 @@ void VrInteraction::updateDragGrip(const QVector3D &gripWorldPos)
         m_ghost.pos = m_dragPos;
         return;
     }
+}
+
+void VrInteraction::updateDragAim(const QVector3D &origin, const QVector3D &direction)
+{
+    if (m_drag != VrDragKind::Grab)
+        return;
+    const QVector3D dir = direction.normalized();
+    if (!m_dragAimValid)
+    {
+        m_dragAimValid = true;
+        m_dragAimDirStart = dir;
+        m_dragAimOffset = QVector3D();
+        m_dragAimDistance = qMax(0.1f, QVector3D::dotProduct(
+                                     m_dragStartPos - origin, dir));
+    }
+    m_dragAimLastOrigin = origin;
+    m_dragAimLastDir = dir;
+    double t = 0.0;
+    QVector3D hit;
+    QVector3D target;
+    if (rayPlane(origin, dir, m_dragStartPos, m_dragAimDirStart, t, hit))
+        target = hit + m_dragAimOffset;
+    else
+        target = origin + dir * m_dragAimDistance + m_dragAimOffset;
+    m_dragPos = snapPosition(target);
+    m_ghost.pos = m_dragPos;
+}
+
+void VrInteraction::updateGripAimRotation(const QVector3D &origin,
+                                          const QVector3D &direction)
+{
+    if (m_drag != VrDragKind::Grab)
+        return;
+    if (!m_gripAimValid)
+    {
+        m_gripAimValid = true;
+        m_gripAimStartAngle = aimAngleDegrees(origin, direction, m_dragStartPos);
+        m_gripAimLastOrigin = origin;
+        m_gripAimLastDir = direction;
+        return;
+    }
+    m_gripAimLastOrigin = origin;
+    m_gripAimLastDir = direction;
+    const double angle = aimAngleDegrees(origin, direction, m_dragStartPos);
+    const double delta = normalizeDeg(angle - m_gripAimStartAngle);
+    const double target = m_gripStartYaw + delta;
+    const bool trussSelection = (m_dragSelection.type == VrObjectType::Truss ||
+                                 m_dragSelection.type == VrObjectType::TrussPort);
+    const double yaw = trussSelection ? snapTrussAngleDeg(target)
+                                      : snapAngleDeg(target);
+    m_ghost.rot = QQuaternion::fromAxisAndAngle(QVector3D(0, 0, 1), float(yaw));
+    m_ghost.yaw = yaw;
 }
 
 void VrInteraction::updateDragRay(const QVector3D &origin, const QVector3D &direction)
@@ -1082,6 +1333,7 @@ void VrInteraction::updateDragRay(const QVector3D &origin, const QVector3D &dire
         const double yaw = trussSelection ? snapTrussAngleDeg(target)
                                           : snapAngleDeg(target);
         m_ghost.rot = QQuaternion::fromAxisAndAngle(QVector3D(0, 0, 1), float(yaw));
+        m_ghost.yaw = yaw;
     }
 }
 
@@ -1096,10 +1348,15 @@ void VrInteraction::commitDrag()
     }
     const VrDragKind kind = m_drag;
     const VrSelection selection = m_dragSelection;
+    const bool gripRotated = m_gripRotateMode;
+    const bool rotated = (kind == VrDragKind::RotateZ) || gripRotated;
     m_drag = VrDragKind::None;
     m_grabWithTrigger = false;
     m_dragHand = 0;
-    if (kind == VrDragKind::Grab &&
+    m_gripRotateMode = false;
+    m_dragAimValid = false;
+    m_gripAimValid = false;
+    if (!rotated && kind == VrDragKind::Grab &&
         (m_dragPos - m_dragStartPos).lengthSquared() < 1e-8f)
     {
         m_ghost = VrGhostPreview();
@@ -1108,9 +1365,15 @@ void VrInteraction::commitDrag()
     }
     if (selection.type == VrObjectType::Truss || selection.type == VrObjectType::TrussPort)
     {
-        if (kind == VrDragKind::RotateZ)
+        if (rotated)
         {
-            const double yaw = trussYawFromQuat(m_ghost.rot);
+            double yaw = m_ghost.yaw;
+            if (const TrussPiece *t = findTruss(selection.id))
+            {
+                if (!gripRotated)
+                    yaw = trussYawFromQuat(m_ghost.rot);
+                Q_UNUSED(t);
+            }
             m_dragTransaction = sendRequest(QStringLiteral("RotateTruss"),
                     QVariantMap{{"id", selection.id}, {"yawDeg", snapTrussAngleDeg(yaw)}});
         }
@@ -1124,25 +1387,50 @@ void VrInteraction::commitDrag()
     }
     else if (selection.type == VrObjectType::Fixture)
     {
-        const FixturePlacement *p = findFixture(quint32(selection.id));
+        const int linked = (selection.subPart >> 16) & 0xffff;
+        const int head = selection.subPart & 0xffff;
+        const FixturePlacement *p = findPlacement(FixturePlacementKey{
+                quint32(selection.id), head, linked });
+        if (p == nullptr)
+            p = findFixture(quint32(selection.id));
         if (p == nullptr)
         {
             cancelDrag();
             return;
         }
-        if (kind == VrDragKind::RotateZ)
+        if (rotated)
         {
-            const QVector3D fwd = m_ghost.rot.rotatedVector(QVector3D(0, 1, 0));
-            const double yaw = qRadiansToDegrees(qAtan2(-double(fwd.x()), double(fwd.y())));
+            const double yaw = snapAngleDeg(m_ghost.yaw);
             m_dragTransaction = sendRequest(QStringLiteral("SetFixture3DProperties"),
                     QVariantMap{{"key", CommandCodec::keyToVariant(p->key)},
-                                {"properties", QVariantMap{{"yaw", snapAngleDeg(yaw)}}}});
+                                {"properties", QVariantMap{{"yaw", yaw}}}});
         }
         else
         {
             m_dragTransaction = sendRequest(QStringLiteral("MoveFixture"),
                     QVariantMap{{"key", CommandCodec::keyToVariant(p->key)},
                                 {"pos", m_dragPos}});
+        }
+        m_ghost.pos = m_dragPos;
+        m_ghostForDrag = true;
+    }
+    else if (selection.type == VrObjectType::Screen)
+    {
+        if (findScreen(selection.id) == nullptr)
+        {
+            cancelDrag();
+            return;
+        }
+        if (rotated)
+        {
+            const double yaw = snapAngleDeg(m_ghost.yaw);
+            m_dragTransaction = sendRequest(QStringLiteral("RotateScreen"),
+                    QVariantMap{{"id", selection.id}, {"yawDeg", yaw}});
+        }
+        else
+        {
+            m_dragTransaction = sendRequest(QStringLiteral("MoveScreen"),
+                    QVariantMap{{"id", selection.id}, {"pos", m_dragPos}});
         }
         m_ghost.pos = m_dragPos;
         m_ghostForDrag = true;
@@ -1160,6 +1448,9 @@ void VrInteraction::cancelDrag(const QString &reason)
     m_grabWithTrigger = false;
     m_dragHand = 0;
     m_dragTransaction = 0;
+    m_dragAimValid = false;
+    m_gripRotateMode = false;
+    m_gripAimValid = false;
     m_ghost = VrGhostPreview();
     m_ghostForDrag = false;
     if (!reason.isEmpty())
@@ -1345,9 +1636,61 @@ void VrInteraction::updatePlaceGhost(const VrInputFrame &frame)
     m_ghost.color = QColor(120, 255, 180);
 }
 
+void VrInteraction::updateScreenGhost(const VrInputFrame &frame)
+{
+    if (m_operateMode || m_tool != VrTool::Screen)
+        return;
+    const VrControllerFrame &ctrl = frame.dominant;
+    if (!ctrl.valid)
+    {
+        m_ghost.active = false;
+        return;
+    }
+    QVector3D hit, normal;
+    if (!raySurfaceHit(ctrl.aimOrigin, ctrl.aimDirection, hit, normal))
+    {
+        m_ghost.active = false;
+        return;
+    }
+    QVector3D facing = ctrl.aimOrigin - hit;
+    facing.setZ(0.0f);
+    if (facing.lengthSquared() < 1e-5f)
+    {
+        facing = -ctrl.aimDirection;
+        facing.setZ(0.0f);
+    }
+    if (facing.lengthSquared() < 1e-5f)
+        facing = QVector3D(0, -1, 0);
+    facing.normalize();
+    const double yaw = qRadiansToDegrees(qAtan2(-double(facing.x()), double(facing.y())));
+    m_ghost.active = true;
+    m_ghost.isTruss = false;
+    m_ghost.isScreen = true;
+    m_ghost.screenId = 0;
+    m_ghost.size = QVector3D(float(m_screenPrototype.width), 0.05f,
+                             float(m_screenPrototype.height));
+    m_ghost.yaw = yaw;
+    m_ghost.pitch = 0.0;
+    m_ghost.rot = QQuaternion::fromAxisAndAngle(QVector3D(0, 0, 1), float(yaw));
+    m_ghost.pos = hit;
+    if (normal.z() > 0.5f)
+        m_ghost.pos.setZ(float(hit.z() + m_screenPrototype.height * 0.5));
+    m_ghost.color = QColor(120, 255, 220);
+}
+
 void VrInteraction::processInput(const VrInputFrame &frame)
 {
     m_trackingValid = frame.trackingValid;
+    if (frame.dominant.valid)
+    {
+        m_lastAimOrigin = frame.dominant.aimOrigin;
+        m_lastAimDir = frame.dominant.aimDirection.normalized();
+        m_lastAimValid = true;
+    }
+    else
+    {
+        m_lastAimValid = false;
+    }
     if (frame.dominant.gripValid && frame.dominant.valid)
     {
         m_lastGripPos = frame.dominant.gripPos;
@@ -1414,9 +1757,18 @@ void VrInteraction::processInput(const VrInputFrame &frame)
             {
                 if (dragCtrl.valid || dragCtrl.gripValid)
                 {
-                    const bool handValid = dragCtrl.gripValid || dragCtrl.valid;
-                    if (handValid)
-                        updateDragGrip(dragCtrl.gripValid ? dragCtrl.gripPos : dragCtrl.aimOrigin);
+                    bool aimChanged = false;
+                    if (dragCtrl.valid && m_dragAimValid)
+                    {
+                        const QVector3D dir = dragCtrl.aimDirection.normalized();
+                        aimChanged = (dragCtrl.aimOrigin - m_dragAimLastOrigin).lengthSquared() > 1e-8f ||
+                                (dir - m_dragAimLastDir).lengthSquared() > 1e-8f;
+                    }
+                    if (dragCtrl.valid && (aimChanged || !dragCtrl.gripValid || !m_dragAimValid))
+                        updateDragAim(dragCtrl.aimOrigin, dragCtrl.aimDirection);
+                    else
+                        updateDragGrip(dragCtrl.gripValid ? dragCtrl.gripPos
+                                                          : dragCtrl.aimOrigin);
                     if (dragCtrl.triggerReleased || !dragCtrl.triggerDown)
                     {
                         commitDrag();
@@ -1425,8 +1777,25 @@ void VrInteraction::processInput(const VrInputFrame &frame)
                 }
                 return;
             }
-            if (dragCtrl.gripValid)
+            bool aimChanged = false;
+            if (dragCtrl.valid && m_gripAimValid)
+            {
+                const QVector3D dir = dragCtrl.aimDirection.normalized();
+                aimChanged = (dragCtrl.aimOrigin - m_gripAimLastOrigin).lengthSquared() > 1e-8f ||
+                        (dir - m_gripAimLastDir).lengthSquared() > 1e-8f;
+            }
+            if (dragCtrl.valid && (aimChanged || m_gripRotateMode))
+            {
+                if (!m_gripRotateMode && !m_gripAimValid)
+                    m_gripRotateMode = false;
+                else
+                    m_gripRotateMode = true;
+                updateGripAimRotation(dragCtrl.aimOrigin, dragCtrl.aimDirection);
+            }
+            else if (dragCtrl.gripValid)
                 updateDragGrip(dragCtrl.gripPos);
+            else if (dragCtrl.valid)
+                updateDragGrip(dragCtrl.aimOrigin);
             if (dragCtrl.gripReleased || (!dragCtrl.gripDown && !m_pending.contains(m_dragTransaction)))
             {
                 commitDrag();
@@ -1496,12 +1865,18 @@ void VrInteraction::processInput(const VrInputFrame &frame)
                      secondaryHit, false))
             {
                 select(secondaryHit);
-                if (secondaryHit.type == VrObjectType::Truss &&
+                if (secondaryHit.type != VrObjectType::None &&
                     m_pending.isEmpty() && !m_operateMode)
                 {
                     m_lastGripPos = frame.secondary.gripValid
                             ? frame.secondary.gripPos : frame.secondary.aimOrigin;
                     m_lastGripValid = true;
+                    if (frame.secondary.valid)
+                    {
+                        m_lastAimOrigin = frame.secondary.aimOrigin;
+                        m_lastAimDir = frame.secondary.aimDirection.normalized();
+                        m_lastAimValid = true;
+                    }
                     beginGrabWithTrigger();
                     if (m_drag == VrDragKind::Grab)
                         m_dragHand = 1;
@@ -1510,7 +1885,7 @@ void VrInteraction::processInput(const VrInputFrame &frame)
             }
         }
         if (primaryValid && ctrl.triggerPressed && m_pending.isEmpty() &&
-            m_hover.isValid() && m_hover.type == VrObjectType::Truss)
+            m_hover.isValid() && m_hover.type != VrObjectType::None)
         {
             select(m_hover);
             beginGrabWithTrigger();
@@ -1746,6 +2121,33 @@ void VrInteraction::processInput(const VrInputFrame &frame)
         }
         return;
     }
+    if (m_tool == VrTool::Screen)
+    {
+        if (!ctrl.valid)
+        {
+            m_ghost.active = false;
+            return;
+        }
+        updateScreenGhost(frame);
+        if (ctrl.cancelPressed)
+        {
+            m_ghost.active = false;
+            setTool(VrTool::Select);
+            return;
+        }
+        if (ctrl.triggerPressed && m_ghost.active && m_pending.isEmpty())
+        {
+            ScreenDesc screen = m_screenPrototype;
+            screen.id = 0;
+            screen.pos = m_ghost.pos;
+            screen.yaw = m_ghost.yaw;
+            screen.pitch = m_ghost.pitch;
+            screen.placed = true;
+            if (requestAddScreen(screen))
+                setNotice(tr("Screen added."), false);
+        }
+        return;
+    }
     if (m_tool == VrTool::AlignEnvironment)
     {
         updateEnvironmentDrag(frame);
@@ -1814,6 +2216,15 @@ bool VrInteraction::requestDeleteSelection()
             return false;
         sendRequest(QStringLiteral("RemoveFixture"),
                     QVariantMap{{"key", CommandCodec::keyToVariant(p->key)}});
+        m_selected = VrSelection();
+        return true;
+    }
+    if (m_selected.type == VrObjectType::Screen)
+    {
+        const int id = m_selected.id;
+        if (findScreen(id) == nullptr)
+            return false;
+        sendRequest(QStringLiteral("RemoveScreen"), QVariantMap{{"id", id}});
         m_selected = VrSelection();
         return true;
     }
@@ -1925,6 +2336,69 @@ bool VrInteraction::requestRemoveFixture(const FixturePlacementKey &key)
         return false;
     sendRequest(QStringLiteral("RemoveFixture"),
                 QVariantMap{{"key", CommandCodec::keyToVariant(key)}});
+    return true;
+}
+
+bool VrInteraction::requestMoveScreen(int screenId, const QVector3D &pos)
+{
+    if (m_operateMode || findScreen(screenId) == nullptr)
+        return false;
+    sendRequest(QStringLiteral("MoveScreen"),
+                QVariantMap{{"id", screenId}, {"pos", snapPosition(pos)}});
+    return true;
+}
+
+bool VrInteraction::requestRotateScreen(int screenId, double yawDeg, double pitchDeg)
+{
+    if (m_operateMode || findScreen(screenId) == nullptr)
+        return false;
+    QVariantMap params{{"id", screenId}};
+    if (qIsFinite(yawDeg))
+        params["yawDeg"] = snapAngleDeg(yawDeg);
+    if (qIsFinite(pitchDeg))
+        params["pitchDeg"] = qBound(-90.0, pitchDeg, 90.0);
+    if (!params.contains("yawDeg") && !params.contains("pitchDeg"))
+        return false;
+    sendRequest(QStringLiteral("RotateScreen"), params);
+    return true;
+}
+
+bool VrInteraction::requestSetScreenProperties(int screenId,
+                                               const QVariantMap &properties)
+{
+    if (m_operateMode || properties.isEmpty() || findScreen(screenId) == nullptr)
+        return false;
+    sendRequest(QStringLiteral("SetScreenProperties"),
+                QVariantMap{{"id", screenId}, {"properties", properties}});
+    return true;
+}
+
+bool VrInteraction::requestAddScreen(const ScreenDesc &screen)
+{
+    if (m_operateMode)
+        return false;
+    ScreenDesc created = screen;
+    created.id = 0;
+    created.placed = true;
+    sendRequest(QStringLiteral("AddScreen"),
+                QVariantMap{{"screen", CommandCodec::screenToVariant(created)}});
+    return true;
+}
+
+bool VrInteraction::requestRemoveScreen(int screenId)
+{
+    if (m_operateMode || findScreen(screenId) == nullptr)
+        return false;
+    sendRequest(QStringLiteral("RemoveScreen"), QVariantMap{{"id", screenId}});
+    return true;
+}
+
+bool VrInteraction::requestSetScreensEnabled(bool enabled)
+{
+    if (m_operateMode)
+        return false;
+    sendRequest(QStringLiteral("SetScreensEnabled"),
+                QVariantMap{{"enabled", enabled}});
     return true;
 }
 
@@ -2245,7 +2719,7 @@ VrInteractionPreview VrInteraction::preview() const
     p.selected = m_selected;
     p.hover = m_hover;
     p.tool = m_tool;
-    p.drag = m_drag;
+    p.drag = (m_drag == VrDragKind::Grab && m_gripRotateMode) ? VrDragKind::RotateZ : m_drag;
     p.dragging = m_drag != VrDragKind::None;
     p.waiting = !m_pending.isEmpty();
     p.operateMode = m_operateMode;

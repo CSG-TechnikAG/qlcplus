@@ -82,6 +82,7 @@ int main(int argc, char **argv)
                 "{\"ok\":true,\"probeVersion\":1,\"platform\":\"Fake\","
                 "\"runtimeName\":\"FakeXR\",\"runtimeVersion\":\"2.0.0\","
                 "\"headsetDetected\":true,"
+                "\"handTracking\":true,"
                 "\"passthroughExtensions\":{\"XR_FB_passthrough\":false}}\n";
         fputs(json, stdout);
         fflush(stdout);

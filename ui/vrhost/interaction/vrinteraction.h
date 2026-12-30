@@ -35,7 +35,8 @@ enum class VrObjectType
     None = 0,
     Truss,
     Fixture,
-    TrussPort
+    TrussPort,
+    Screen
 };
 
 struct VrSelection
@@ -70,7 +71,9 @@ enum class VrTool
     Link,
     PlaceFixture,
     AlignEnvironment,
-    Molleton
+    Molleton,
+    Screen,
+    Screens = Screen
 };
 
 struct VrInteractionConfig
@@ -112,7 +115,9 @@ struct VrGhostPreview
 {
     bool active = false;
     bool isTruss = false;
+    bool isScreen = false;
     int trussId = 0;
+    int screenId = 0;
     FixturePlacementKey fixtureKey;
     QVector3D pos;
     QQuaternion rot;
@@ -173,6 +178,8 @@ public:
     void setTool(VrTool tool);
     VrTool tool() const { return m_tool; }
     void setCreateTrussParams(const TrussPiece &prototype) { m_trussPrototype = prototype; }
+    void setCreateScreenParams(const ScreenDesc &screen) { m_screenPrototype = screen; }
+    const ScreenDesc &createScreenParams() const { return m_screenPrototype; }
     void setPlaceFixtureId(quint32 fixtureId) { m_placeFixtureId = fixtureId; }
     quint32 placeFixtureId() const { return m_placeFixtureId; }
     void setSnap(double gridSize, int angleDegrees);
@@ -221,6 +228,12 @@ public:
     bool requestSetFixtureProperties(const FixturePlacementKey &key,
                                      const QVariantMap &properties);
     bool requestRemoveFixture(const FixturePlacementKey &key);
+    bool requestMoveScreen(int screenId, const QVector3D &pos);
+    bool requestRotateScreen(int screenId, double yawDeg, double pitchDeg = qQNaN());
+    bool requestSetScreenProperties(int screenId, const QVariantMap &properties);
+    bool requestAddScreen(const ScreenDesc &screen);
+    bool requestRemoveScreen(int screenId);
+    bool requestSetScreensEnabled(bool enabled);
     bool requestCreateTruss(const TrussPiece &prototype, const QVector3D &pos,
                             double yaw, int snapTrussId = -1, int snapPort = -1,
                             bool snapToGrid = true);
@@ -253,6 +266,7 @@ private:
     const TrussPiece *findTruss(int id) const;
     const FixturePlacement *findPlacement(const FixturePlacementKey &key) const;
     const FixturePlacement *findFixture(quint32 fixtureId) const;
+    const ScreenDesc *findScreen(int id) const;
     bool pickPort(const QVector3D &origin, const QVector3D &direction,
                   VrSelection &out, double &bestScore, bool includeLinked = false) const;
     bool portIsLinked(const VrSelection &selection) const;
@@ -260,6 +274,8 @@ private:
                    VrSelection &out, double &bestScore) const;
     bool pickFixture(const QVector3D &origin, const QVector3D &direction,
                      VrSelection &out, double &bestScore) const;
+    bool pickScreen(const QVector3D &origin, const QVector3D &direction,
+                    VrSelection &out, double &bestScore) const;
     bool pickGizmo(const QVector3D &origin, const QVector3D &direction,
                    VrDragKind &kind) const;
     int pickMolleton(const QVector3D &origin, const QVector3D &direction) const;
@@ -270,6 +286,9 @@ private:
     void updateCreateDraw(const VrInputFrame &frame);
     void cancelCreateDraw();
     void updatePlaceGhost(const VrInputFrame &frame);
+    void updateScreenGhost(const VrInputFrame &frame);
+    void updateDragAim(const QVector3D &origin, const QVector3D &direction);
+    void updateGripAimRotation(const QVector3D &origin, const QVector3D &direction);
     QString trussTypeNameForRequest(const TrussPiece &prototype) const;
 
     Preview3DScene m_scene;
@@ -279,6 +298,7 @@ private:
     bool m_trackingValid = true;
     VrTool m_tool = VrTool::Select;
     TrussPiece m_trussPrototype;
+    ScreenDesc m_screenPrototype;
     quint32 m_placeFixtureId = 0;
     VrSelection m_selected;
     VrSelection m_hover;
@@ -298,6 +318,21 @@ private:
     double m_rotateRayStartAngle = 0.0;
     bool m_grabWithTrigger = false;
     int m_dragHand = 0;
+    bool m_dragAimValid = false;
+    QVector3D m_dragAimDirStart;
+    QVector3D m_dragAimOffset;
+    float m_dragAimDistance = 0.0f;
+    QVector3D m_dragAimLastOrigin;
+    QVector3D m_dragAimLastDir;
+    bool m_gripRotateMode = false;
+    double m_gripStartYaw = 0.0;
+    double m_gripAimStartAngle = 0.0;
+    bool m_gripAimValid = false;
+    QVector3D m_gripAimLastOrigin;
+    QVector3D m_gripAimLastDir;
+    QVector3D m_lastAimOrigin;
+    QVector3D m_lastAimDir = QVector3D(0, 1, 0);
+    bool m_lastAimValid = false;
     VrGhostPreview m_ghost;
     bool m_ghostForDrag = false;
     bool m_createDrawing = false;

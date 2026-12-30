@@ -95,6 +95,7 @@ void VrLifecycle_Test::settingsDefaultsAndRoundTrip()
     QCOMPARE(s.showBeams, true);
     QCOMPARE(s.renderScale, 1.0);
     QCOMPARE(s.qualityTier, QString("auto"));
+    QCOMPARE(s.fpsTarget, 60);
     QVERIFY(s.panelDistance >= 1.0);
 
     s.enabled = true;
@@ -111,10 +112,12 @@ void VrLifecycle_Test::settingsDefaultsAndRoundTrip()
     s.originY = -0.5;
     s.originYaw = 45.0;
     s.showBeams = false;
+    s.fpsTarget = 120;
     s.save();
     const VrSettings loaded = VrSettings::load();
     QCOMPARE(loaded, s);
     QCOMPARE(loaded.passthroughBlend, 0.65);
+    QCOMPARE(loaded.fpsTarget, 120);
 
     VrSettings bad;
     bad.passthroughBlend = 5.0;
@@ -123,6 +126,7 @@ void VrLifecycle_Test::settingsDefaultsAndRoundTrip()
     bad.movementSpeed = -1.0;
     bad.gridSnap = 0.33;
     bad.angleSnap = 12;
+    bad.fpsTarget = 55;
     bad.normalize();
     QCOMPARE(bad.passthroughBlend, 1.0);
     QCOMPARE(bad.renderScale, 2.0);
@@ -130,6 +134,11 @@ void VrLifecycle_Test::settingsDefaultsAndRoundTrip()
     QCOMPARE(bad.movementSpeed, 0.5);
     QCOMPARE(bad.gridSnap, 0.25);
     QCOMPARE(bad.angleSnap, 15);
+    QCOMPARE(bad.fpsTarget, 60);
+    VrSettings unlimited;
+    unlimited.fpsTarget = 0;
+    unlimited.normalize();
+    QCOMPARE(unlimited.fpsTarget, 0);
 
     const VrSettings mapped = VrSettings::fromVariantMap(loaded.toVariantMap());
     QCOMPARE(mapped, loaded);
@@ -419,6 +428,7 @@ void VrLifecycle_Test::setupProbe()
     const QString summary = spy.first().at(1).toString();
     QVERIFY2(summary.contains("FakeXR"), qPrintable(summary));
     QVERIFY(summary.contains("Headset detected: yes"));
+    QVERIFY(summary.contains("Hand tracking extension: present"));
     qunsetenv("QLC_VR_FAKE_PROBE");
 }
 void VrLifecycle_Test::passthroughCapabilityMatrix()

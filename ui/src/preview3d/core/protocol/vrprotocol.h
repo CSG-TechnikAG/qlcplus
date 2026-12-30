@@ -89,6 +89,8 @@ struct Hello
     bool passthroughAlphaBlend = false;
     bool passthroughFbLayer = false;
     QString passthroughReason;
+    bool handTracking = false;
+    bool controllerTracking = false;
     QString tier;
     QString gpu;
     int hostPid = 0;

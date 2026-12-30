@@ -11,6 +11,7 @@
 #include <QByteArray>
 #include <QColor>
 #include <QHash>
+#include <QImage>
 #include <QList>
 #include <QStringList>
 #include <QQuaternion>
@@ -136,6 +137,61 @@ inline uint qHash(const FixturePlacementKey &k, uint seed = 0)
            (::qHash(k.linkedIndex, seed + 31) << 2);
 }
 
+
+/** A display/visual screen in the 3D Preview world (mirrors the fields of the
+ *  Music Mode screens that are relevant to presentation and navigation). */
+struct ScreenDesc
+{
+    int id = 0;
+    QString name;
+    int type = 0;                       //!< ScreenSurface::Type
+    int role = 0;                       //!< ScreenSurface::Role
+    bool enabled = true;
+    bool placed = true;
+    QVector3D pos = QVector3D(2.0f, 0.0f, 2.5f);
+    double width = 3.2;
+    double height = 1.8;
+    double yaw = 0.0;                   //!< degrees, 0 = facing +Y
+    double pitch = 0.0;                 //!< degrees, 90 = up
+    double minDistance = 2.0;
+    double maxDistance = 12.0;
+    double pixelPitch = 0.0;
+    double peakBrightness = 1.0;
+    double blackLevel = 0.0;
+    double ambientLight = 0.0;
+    double latencyMs = 30.0;
+    double maxOutput = 1.0;
+
+    QQuaternion rotation() const
+    {
+        return QQuaternion::fromAxisAndAngle(QVector3D(0, 0, 1), float(yaw))
+                * QQuaternion::fromAxisAndAngle(QVector3D(1, 0, 0), float(pitch));
+    }
+
+    bool operator==(const ScreenDesc &o) const
+    {
+        return id == o.id && name == o.name && type == o.type && role == o.role &&
+                enabled == o.enabled && placed == o.placed && pos == o.pos &&
+                qFuzzyCompare(width + 1.0, o.width + 1.0) &&
+                qFuzzyCompare(height + 1.0, o.height + 1.0) &&
+                qFuzzyCompare(yaw + 1.0, o.yaw + 1.0) &&
+                qFuzzyCompare(pitch + 1.0, o.pitch + 1.0) &&
+                qFuzzyCompare(minDistance + 1.0, o.minDistance + 1.0) &&
+                qFuzzyCompare(maxDistance + 1.0, o.maxDistance + 1.0) &&
+                qFuzzyCompare(pixelPitch + 1.0, o.pixelPitch + 1.0) &&
+                qFuzzyCompare(peakBrightness + 1.0, o.peakBrightness + 1.0) &&
+                qFuzzyCompare(blackLevel + 1.0, o.blackLevel + 1.0) &&
+                qFuzzyCompare(ambientLight + 1.0, o.ambientLight + 1.0) &&
+                qFuzzyCompare(latencyMs + 1.0, o.latencyMs + 1.0) &&
+                qFuzzyCompare(maxOutput + 1.0, o.maxOutput + 1.0);
+    }
+    bool operator!=(const ScreenDesc &o) const { return !(*this == o); }
+};
+
+// Common alternative names used by integrations.
+using ScreenSurfaceDesc = ScreenDesc;
+using Preview3DScreen = ScreenDesc;
+
 struct FixturePlacement
 {
     FixturePlacementKey key;
@@ -185,6 +241,9 @@ struct Preview3DScene
     QList<TrussLinkData> links;
     QList<FixturePlacement> placements;
     QList<FixtureDescriptor> descriptors;
+    QList<ScreenDesc> screens;
+    bool screensEnabled = false;
+    QImage screenPicture;               //!< picture shown on the screens (Format_RGB32)
     QStringList assetHashes;
     bool gridVisible = true;
     bool beamPreview = false;

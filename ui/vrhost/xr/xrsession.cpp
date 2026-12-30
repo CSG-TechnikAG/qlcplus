@@ -104,6 +104,11 @@ struct XrHostSession::Impl
     bool pendingPassthroughEvent = false;
     bool pendingPassthroughEnabled = false;
     QString pendingPassthroughReason;
+    bool imagesAcquired = false;
+    uint32_t acquiredImageIndex[2] = { 0, 0 };
+    bool vkAccelerationStructure = false;
+    bool vkRayQuery = false;
+    bool vkBufferDeviceAddress = false;
     XrSessionCaps caps;
 
     XrInstance instance = XR_NULL_HANDLE;
@@ -111,7 +116,8 @@ struct XrHostSession::Impl
     XrSession session = XR_NULL_HANDLE;
     XrSpace playSpace = XR_NULL_HANDLE;
     XrSpace viewSpace = XR_NULL_HANDLE;
-    XrSpace controllerSpaces[2][2] = {}; // [hand][0=grip(p alm),1=aim]
+    XrSpace controllerSpaces[2][2] = {};
+    XrTime lastControllerRawTime[2] = { 0, 0 }; // [hand][0=grip(p alm),1=aim]
     XrActionSet actionSet = XR_NULL_HANDLE;
     XrAction gripAction = XR_NULL_HANDLE;
     XrAction aimAction = XR_NULL_HANDLE;
@@ -123,6 +129,13 @@ struct XrHostSession::Impl
     XrAction menuAction[2] = {};
     XrAction hapticAction[2] = {};
     XrPath handPaths[2] = {};
+#if defined(XR_EXT_hand_tracking)
+    XrHandTrackerEXT handTrackers[2] = {};
+    PFN_xrCreateHandTrackerEXT pCreateHandTracker = nullptr;
+    PFN_xrDestroyHandTrackerEXT pDestroyHandTracker = nullptr;
+    PFN_xrLocateHandJointsEXT pLocateHandJoints = nullptr;
+    bool handTrackingExtension = false;
+#endif
 
     XrSessionState sessionState = XR_SESSION_STATE_IDLE;
     XrViewConfigurationType viewConfig = XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO;
@@ -171,6 +184,7 @@ struct XrHostSession::Impl
     VkBuffer stagingBuffer = VK_NULL_HANDLE;
     VkDeviceMemory stagingMemory = VK_NULL_HANDLE;
     size_t stagingSize = 0;
+    void *stagingMapped = nullptr;
 
     struct FrameState
     {
@@ -200,8 +214,13 @@ struct XrHostSession::Impl
     bool endSession();
     bool createPassthroughFb();
     void destroyPassthroughFb();
+    void refreshControllerTracking();
     void syncInput(XrTime predictedDisplayTime);
-    bool copyImageToSwapchain(int eye, const QImage &image, QString *code, QString *message);
+    bool copyImagesToSwapchains(const QImage &left, const QImage &right,
+                                QString *code, QString *message);
+    bool composeEndFrame(bool projected, float passthroughBlend,
+                         QString *code, QString *message);
+    void releaseAcquiredImages();
     bool setPassthroughBlend(float blend);
     bool transitionImage(VkCommandBuffer cmd, VkImage image, VkImageLayout oldLayout,
                          VkImageLayout newLayout, VkPipelineStageFlags srcStage,
@@ -255,6 +274,13 @@ bool XrHostSession::Impl::createInstance(QString *code, QString *message)
     add(XR_FB_PASSTHROUGH_EXTENSION_NAME);
     add(XR_META_TOUCH_CONTROLLER_PLUS_EXTENSION_NAME);
     add(XR_KHR_GENERIC_CONTROLLER_EXTENSION_NAME);
+#if defined(XR_EXT_hand_tracking)
+    if (hasExt(XR_EXT_HAND_TRACKING_EXTENSION_NAME))
+    {
+        handTrackingExtension = true;
+        add(XR_EXT_HAND_TRACKING_EXTENSION_NAME);
+    }
+#endif
 #if defined(Q_OS_WIN)
     add(XR_KHR_WIN32_CONVERT_PERFORMANCE_COUNTER_TIME_EXTENSION_NAME);
 #else
@@ -414,6 +440,23 @@ bool XrHostSession::Impl::createInstance(QString *code, QString *message)
         caps.passthroughReason = QStringLiteral("metaDeveloperRequired");
     else
         caps.passthroughReason = QStringLiteral("runtimeUnsupported");
+#if defined(XR_EXT_hand_tracking)
+    if (handTrackingExtension)
+    {
+        xrGetInstanceProcAddr(instance, "xrCreateHandTrackerEXT",
+                              reinterpret_cast<PFN_xrVoidFunction *>(&pCreateHandTracker));
+        xrGetInstanceProcAddr(instance, "xrDestroyHandTrackerEXT",
+                              reinterpret_cast<PFN_xrVoidFunction *>(&pDestroyHandTracker));
+        xrGetInstanceProcAddr(instance, "xrLocateHandJointsEXT",
+                              reinterpret_cast<PFN_xrVoidFunction *>(&pLocateHandJoints));
+        if (pCreateHandTracker == nullptr || pDestroyHandTracker == nullptr ||
+            pLocateHandJoints == nullptr)
+        {
+            handTrackingExtension = false;
+            caps.warnings << QStringLiteral("XR_EXT_hand_tracking could not be loaded.");
+        }
+    }
+#endif
     return true;
 }
 
@@ -523,10 +566,68 @@ bool XrHostSession::Impl::createVulkanPresenter(QString *code, QString *message)
     queueInfo.queueFamilyIndex = vkQueueFamily;
     queueInfo.queueCount = 1;
     queueInfo.pQueuePriorities = &priority;
+
+    // Enable the same optional ray tracing features the Preview3D renderer can
+    // use, so it can render directly on the OpenXR device without readbacks.
+    uint32_t devExtCount = 0;
+    vkEnumerateDeviceExtensionProperties(vkPhysicalDevice, nullptr, &devExtCount, nullptr);
+    std::vector<VkExtensionProperties> devExtensions(devExtCount);
+    vkEnumerateDeviceExtensionProperties(vkPhysicalDevice, nullptr, &devExtCount,
+                                         devExtensions.data());
+    auto hasDevExt = [&](const char *name) {
+        for (const VkExtensionProperties &ep : devExtensions)
+            if (std::strcmp(ep.extensionName, name) == 0)
+                return true;
+        return false;
+    };
+    const bool canRayTrace = hasDevExt(VK_KHR_ACCELERATION_STRUCTURE_EXTENSION_NAME) &&
+            hasDevExt(VK_KHR_RAY_QUERY_EXTENSION_NAME) &&
+            hasDevExt(VK_KHR_DEFERRED_HOST_OPERATIONS_EXTENSION_NAME);
+    VkPhysicalDeviceVulkan12Features avail12{};
+    avail12.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES;
+    VkPhysicalDeviceAccelerationStructureFeaturesKHR availAs{};
+    availAs.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_FEATURES_KHR;
+    VkPhysicalDeviceRayQueryFeaturesKHR availRq{};
+    availRq.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_QUERY_FEATURES_KHR;
+    VkPhysicalDeviceFeatures2 availFeatures{};
+    availFeatures.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
+    availFeatures.pNext = &avail12;
+    avail12.pNext = &availAs;
+    availAs.pNext = &availRq;
+    vkGetPhysicalDeviceFeatures2(vkPhysicalDevice, &availFeatures);
+
+    VkPhysicalDeviceVulkan12Features enable12{};
+    enable12.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES;
+    enable12.bufferDeviceAddress = avail12.bufferDeviceAddress;
+    enable12.descriptorIndexing = avail12.descriptorIndexing;
+    VkPhysicalDeviceAccelerationStructureFeaturesKHR enableAs{};
+    enableAs.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_FEATURES_KHR;
+    VkPhysicalDeviceRayQueryFeaturesKHR enableRq{};
+    enableRq.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_QUERY_FEATURES_KHR;
+    VkPhysicalDeviceFeatures2 enableFeatures{};
+    enableFeatures.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
+    enableFeatures.pNext = &enable12;
+    enable12.pNext = &enableAs;
+    enableAs.pNext = &enableRq;
+
+    std::vector<const char *> deviceExtensions;
+    bool useRayTrace = canRayTrace && availAs.accelerationStructure &&
+            availRq.rayQuery && avail12.bufferDeviceAddress;
+    if (useRayTrace)
+    {
+        deviceExtensions.push_back(VK_KHR_ACCELERATION_STRUCTURE_EXTENSION_NAME);
+        deviceExtensions.push_back(VK_KHR_RAY_QUERY_EXTENSION_NAME);
+        deviceExtensions.push_back(VK_KHR_DEFERRED_HOST_OPERATIONS_EXTENSION_NAME);
+        enableAs.accelerationStructure = VK_TRUE;
+        enableRq.rayQuery = VK_TRUE;
+    }
     VkDeviceCreateInfo deviceCreateInfo{};
     deviceCreateInfo.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO;
+    deviceCreateInfo.pNext = useRayTrace ? &enableFeatures : nullptr;
     deviceCreateInfo.queueCreateInfoCount = 1;
     deviceCreateInfo.pQueueCreateInfos = &queueInfo;
+    deviceCreateInfo.enabledExtensionCount = uint32_t(deviceExtensions.size());
+    deviceCreateInfo.ppEnabledExtensionNames = deviceExtensions.empty() ? nullptr : deviceExtensions.data();
     XrVulkanDeviceCreateInfoKHR xrDeviceInfo{};
     xrDeviceInfo.type = XR_TYPE_VULKAN_DEVICE_CREATE_INFO_KHR;
     xrDeviceInfo.systemId = systemId;
@@ -534,10 +635,25 @@ bool XrHostSession::Impl::createVulkanPresenter(QString *code, QString *message)
     xrDeviceInfo.vulkanPhysicalDevice = vkPhysicalDevice;
     xrDeviceInfo.vulkanCreateInfo = &deviceCreateInfo;
     res = pCreateVulkanDevice(instance, &xrDeviceInfo, &vkDevice, &vkResult);
+    if ((XR_FAILED(res) || vkResult != VK_SUCCESS || vkDevice == VK_NULL_HANDLE) && useRayTrace)
+    {
+        // Some runtimes reject optional extensions; retry with a plain device.
+        vkDevice = VK_NULL_HANDLE;
+        useRayTrace = false;
+        enableAs.accelerationStructure = VK_FALSE;
+        enableRq.rayQuery = VK_FALSE;
+        deviceCreateInfo.pNext = nullptr;
+        deviceCreateInfo.enabledExtensionCount = 0;
+        deviceCreateInfo.ppEnabledExtensionNames = nullptr;
+        res = pCreateVulkanDevice(instance, &xrDeviceInfo, &vkDevice, &vkResult);
+    }
     if (XR_FAILED(res) || vkResult != VK_SUCCESS || vkDevice == VK_NULL_HANDLE)
         return setError(code, message, QStringLiteral("vulkanInitFailed"),
                         QStringLiteral("Could not create the OpenXR Vulkan device: %1 / VkResult %2")
                         .arg(xrResultName(res)).arg(int(vkResult)));
+    vkAccelerationStructure = useRayTrace;
+    vkRayQuery = useRayTrace;
+    vkBufferDeviceAddress = useRayTrace && enable12.bufferDeviceAddress == VK_TRUE;
     vkGetDeviceQueue(vkDevice, vkQueueFamily, 0, &vkQueue);
 
     VkCommandPoolCreateInfo poolInfo{};
@@ -555,6 +671,7 @@ bool XrHostSession::Impl::createVulkanPresenter(QString *code, QString *message)
     if (vkAllocateCommandBuffers(vkDevice, &allocInfo, &vkCmd) != VK_SUCCESS)
         return setError(code, message, QStringLiteral("vulkanInitFailed"),
                         QStringLiteral("Could not allocate the OpenXR presenter command buffer."));
+    imagesAcquired = false;
     return true;
 }
 
@@ -620,6 +737,29 @@ bool XrHostSession::Impl::createSession(QString *code, QString *message)
         return false;
     if (!createSwapchains(code, message))
         return false;
+#if defined(XR_EXT_hand_tracking)
+    if (handTrackingExtension && pCreateHandTracker != nullptr)
+    {
+        bool anyTracker = false;
+        for (int hand = 0; hand < 2; ++hand)
+        {
+            XrHandTrackerCreateInfoEXT info{};
+            info.type = XR_TYPE_HAND_TRACKER_CREATE_INFO_EXT;
+            info.hand = hand == 0 ? XR_HAND_LEFT_EXT : XR_HAND_RIGHT_EXT;
+            info.handJointSet = XR_HAND_JOINT_SET_DEFAULT_EXT;
+            XrResult handRes = pCreateHandTracker(session, &info, &handTrackers[hand]);
+            if (XR_SUCCEEDED(handRes))
+                anyTracker = true;
+            else
+            {
+                handTrackers[hand] = XR_NULL_HANDLE;
+                caps.warnings << QStringLiteral("Hand tracker creation failed: %1")
+                                 .arg(xrResultName(handRes));
+            }
+        }
+        caps.handTracking = anyTracker;
+    }
+#endif
     return true;
 }
 
@@ -812,6 +952,9 @@ bool XrHostSession::Impl::createActions(QString *code, QString *message)
             controllerSpaces[hand][1] = XR_NULL_HANDLE;
     }
     Q_UNUSED(getProc);
+    // Controller action bindings are ready; the live interaction profile is
+    // refreshed once the session begins and on profile-change events.
+    caps.controllerTracking = true;
     return true;
 }
 
@@ -884,6 +1027,11 @@ void XrHostSession::Impl::destroyVulkanPresenter()
     if (vkDevice != VK_NULL_HANDLE)
     {
         vkDeviceWaitIdle(vkDevice);
+        if (stagingMapped != nullptr)
+        {
+            vkUnmapMemory(vkDevice, stagingMemory);
+            stagingMapped = nullptr;
+        }
         if (stagingBuffer != VK_NULL_HANDLE)
             vkDestroyBuffer(vkDevice, stagingBuffer, nullptr);
         if (stagingMemory != VK_NULL_HANDLE)
@@ -972,6 +1120,9 @@ bool XrHostSession::Impl::beginSession()
         caps.warnings << QStringLiteral("xrBeginSession failed: %1").arg(xrResultName(res));
         return false;
     }
+    lastControllerRawTime[0] = 0;
+    lastControllerRawTime[1] = 0;
+    refreshControllerTracking();
     return true;
 }
 
@@ -1004,45 +1155,75 @@ bool XrHostSession::Impl::transitionImage(VkCommandBuffer cmd, VkImage image,
     return true;
 }
 
-bool XrHostSession::Impl::copyImageToSwapchain(int eye, const QImage &source, QString *code,
-                                           QString *message)
+bool XrHostSession::Impl::copyImagesToSwapchains(const QImage &left, const QImage &right,
+                                                 QString *code, QString *message)
 {
-    Swapchain &sc = swapchains[eye];
-    if (sc.handle == XR_NULL_HANDLE || vkDevice == VK_NULL_HANDLE)
+    if (vkDevice == VK_NULL_HANDLE || vkQueue == VK_NULL_HANDLE ||
+        swapchains[0].handle == XR_NULL_HANDLE || swapchains[1].handle == XR_NULL_HANDLE)
         return setError(code, message, QStringLiteral("swapchainFailed"),
                         QStringLiteral("Swapchain is not initialized."));
-    uint32_t imageIndex = 0;
+
+    uint32_t imageIndex[2] = { 0, 0 };
     XrSwapchainImageAcquireInfo acquire{};
     acquire.type = XR_TYPE_SWAPCHAIN_IMAGE_ACQUIRE_INFO;
-    XrResult res = xrAcquireSwapchainImage(sc.handle, &acquire, &imageIndex);
-    if (XR_FAILED(res))
-        return setError(code, message, QStringLiteral("swapchainFailed"),
-                        QStringLiteral("xrAcquireSwapchainImage failed: %1").arg(xrResultName(res)));
     XrSwapchainImageWaitInfo waitInfo{};
     waitInfo.type = XR_TYPE_SWAPCHAIN_IMAGE_WAIT_INFO;
     waitInfo.timeout = XR_INFINITE_DURATION;
-    res = xrWaitSwapchainImage(sc.handle, &waitInfo);
-    if (XR_FAILED(res))
-        return setError(code, message, QStringLiteral("swapchainFailed"),
-                        QStringLiteral("xrWaitSwapchainImage failed: %1").arg(xrResultName(res)));
-    QImage rgba = source.convertToFormat(QImage::Format_RGBA8888);
-    if (rgba.width() != sc.width || rgba.height() != sc.height)
-        rgba = rgba.scaled(sc.width, sc.height, Qt::IgnoreAspectRatio, Qt::SmoothTransformation)
-                .convertToFormat(QImage::Format_RGBA8888);
+    for (int eye = 0; eye < 2; ++eye)
+    {
+        XrResult res = xrAcquireSwapchainImage(swapchains[eye].handle, &acquire, &imageIndex[eye]);
+        if (XR_FAILED(res))
+        {
+            for (int released = 0; released < eye; ++released)
+            {
+                XrSwapchainImageReleaseInfo rel{};
+                rel.type = XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO;
+                xrReleaseSwapchainImage(swapchains[released].handle, &rel);
+            }
+            return setError(code, message, QStringLiteral("swapchainFailed"),
+                            QStringLiteral("xrAcquireSwapchainImage failed: %1")
+                            .arg(xrResultName(res)));
+        }
+        res = xrWaitSwapchainImage(swapchains[eye].handle, &waitInfo);
+        if (XR_FAILED(res))
+        {
+            XrSwapchainImageReleaseInfo rel{};
+            rel.type = XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO;
+            xrReleaseSwapchainImage(swapchains[eye].handle, &rel);
+            for (int released = 0; released < eye; ++released)
+                xrReleaseSwapchainImage(swapchains[released].handle, &rel);
+            return setError(code, message, QStringLiteral("swapchainFailed"),
+                            QStringLiteral("xrWaitSwapchainImage failed: %1")
+                            .arg(xrResultName(res)));
+        }
+    }
+
     const bool bgra = (swapchainFormat == VK_FORMAT_B8G8R8A8_UNORM ||
                        swapchainFormat == VK_FORMAT_B8G8R8A8_SRGB);
-    if (bgra)
-        rgba = rgba.rgbSwapped();
-    const size_t bytes = size_t(sc.width) * size_t(sc.height) * 4;
-    if (bytes > stagingSize || stagingBuffer == VK_NULL_HANDLE)
+    const size_t eyeBytes[2] = {
+        size_t(swapchains[0].width) * size_t(swapchains[0].height) * 4,
+        size_t(swapchains[1].width) * size_t(swapchains[1].height) * 4
+    };
+    const size_t offset[2] = { 0, (eyeBytes[0] + 63) & ~size_t(63) };
+    const size_t totalBytes = offset[1] + eyeBytes[1];
+
+    if (totalBytes > stagingSize || stagingBuffer == VK_NULL_HANDLE)
     {
+        if (stagingMapped != nullptr)
+        {
+            vkUnmapMemory(vkDevice, stagingMemory);
+            stagingMapped = nullptr;
+        }
         if (stagingBuffer != VK_NULL_HANDLE)
             vkDestroyBuffer(vkDevice, stagingBuffer, nullptr);
         if (stagingMemory != VK_NULL_HANDLE)
             vkFreeMemory(vkDevice, stagingMemory, nullptr);
+        stagingBuffer = VK_NULL_HANDLE;
+        stagingMemory = VK_NULL_HANDLE;
+        stagingSize = 0;
         VkBufferCreateInfo bufInfo{};
         bufInfo.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
-        bufInfo.size = bytes;
+        bufInfo.size = totalBytes;
         bufInfo.usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
         bufInfo.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
         if (vkCreateBuffer(vkDevice, &bufInfo, nullptr, &stagingBuffer) != VK_SUCCESS)
@@ -1084,16 +1265,58 @@ bool XrHostSession::Impl::copyImageToSwapchain(int eye, const QImage &source, QS
             vkBindBufferMemory(vkDevice, stagingBuffer, stagingMemory, 0) != VK_SUCCESS)
             return setError(code, message, QStringLiteral("swapchainFailed"),
                             QStringLiteral("Could not allocate swapchain staging memory."));
-        stagingSize = bytes;
+        stagingSize = req.size;
+        if (vkMapMemory(vkDevice, stagingMemory, 0, stagingSize, 0, &stagingMapped) != VK_SUCCESS ||
+            stagingMapped == nullptr)
+            return setError(code, message, QStringLiteral("swapchainFailed"),
+                            QStringLiteral("Could not map swapchain staging memory."));
     }
-    void *mapped = nullptr;
-    if (vkMapMemory(vkDevice, stagingMemory, 0, bytes, 0, &mapped) != VK_SUCCESS)
-        return setError(code, message, QStringLiteral("swapchainFailed"),
-                        QStringLiteral("Could not map swapchain staging memory."));
-    for (int y = 0; y < rgba.height(); ++y)
-        std::memcpy(static_cast<uchar *>(mapped) + size_t(y) * size_t(sc.width) * 4,
-                    rgba.constScanLine(y), size_t(sc.width) * 4);
-    vkUnmapMemory(vkDevice, stagingMemory);
+
+    const QImage *sources[2] = { &left, &right };
+    for (int eye = 0; eye < 2; ++eye)
+    {
+        const Swapchain &sc = swapchains[eye];
+        QImage rgba = *sources[eye];
+        if (rgba.format() != QImage::Format_RGBA8888)
+            rgba = rgba.convertToFormat(QImage::Format_RGBA8888);
+        if (rgba.width() != sc.width || rgba.height() != sc.height)
+            rgba = rgba.scaled(sc.width, sc.height, Qt::IgnoreAspectRatio,
+                               Qt::SmoothTransformation).convertToFormat(QImage::Format_RGBA8888);
+        if (rgba.isNull())
+            return setError(code, message, QStringLiteral("swapchainFailed"),
+                            QStringLiteral("Empty eye image."));
+        uchar *dstBase = static_cast<uchar *>(stagingMapped) + offset[eye];
+        const int rowBytes = sc.width * 4;
+        if (!bgra)
+        {
+            if (rgba.bytesPerLine() == rowBytes)
+            {
+                memcpy(dstBase, rgba.constBits(), size_t(rowBytes) * size_t(sc.height));
+            }
+            else
+            {
+                for (int y = 0; y < sc.height; ++y)
+                    memcpy(dstBase + size_t(y) * size_t(rowBytes), rgba.constScanLine(y), rowBytes);
+            }
+        }
+        else
+        {
+            for (int y = 0; y < sc.height; ++y)
+            {
+                const uchar *src = rgba.constScanLine(y);
+                uchar *dst = dstBase + size_t(y) * size_t(rowBytes);
+                for (int x = 0; x < sc.width; ++x)
+                {
+                    dst[0] = src[2];
+                    dst[1] = src[1];
+                    dst[2] = src[0];
+                    dst[3] = src[3];
+                    src += 4;
+                    dst += 4;
+                }
+            }
+        }
+    }
 
     VkCommandBuffer cmd = vkCmd;
     vkResetCommandBuffer(cmd, 0);
@@ -1103,21 +1326,26 @@ bool XrHostSession::Impl::copyImageToSwapchain(int eye, const QImage &source, QS
     if (vkBeginCommandBuffer(cmd, &beginInfo) != VK_SUCCESS)
         return setError(code, message, QStringLiteral("swapchainFailed"),
                         QStringLiteral("Could not begin swapchain copy command buffer."));
-    VkImage image = sc.images[imageIndex];
-    transitionImage(cmd, image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-                    VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
-                    0, VK_ACCESS_TRANSFER_WRITE_BIT);
-    VkBufferImageCopy copy{};
-    copy.imageSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 };
-    copy.imageExtent = { uint32_t(sc.width), uint32_t(sc.height), 1 };
-    vkCmdCopyBufferToImage(cmd, stagingBuffer, image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-                           1, &copy);
-    transitionImage(cmd, image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-                    VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-                    VK_PIPELINE_STAGE_TRANSFER_BIT,
-                    VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
-                    VK_ACCESS_TRANSFER_WRITE_BIT,
-                    VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT);
+    for (int eye = 0; eye < 2; ++eye)
+    {
+        Swapchain &sc = swapchains[eye];
+        VkImage image = sc.images[imageIndex[eye]];
+        transitionImage(cmd, image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                        VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                        0, VK_ACCESS_TRANSFER_WRITE_BIT);
+        VkBufferImageCopy copy{};
+        copy.bufferOffset = VkDeviceSize(offset[eye]);
+        copy.imageSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 };
+        copy.imageExtent = { uint32_t(sc.width), uint32_t(sc.height), 1 };
+        vkCmdCopyBufferToImage(cmd, stagingBuffer, image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                               1, &copy);
+        transitionImage(cmd, image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                        VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                        VK_PIPELINE_STAGE_TRANSFER_BIT,
+                        VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+                        VK_ACCESS_TRANSFER_WRITE_BIT,
+                        VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT);
+    }
     vkEndCommandBuffer(cmd);
     VkSubmitInfo submit{};
     submit.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
@@ -1125,12 +1353,17 @@ bool XrHostSession::Impl::copyImageToSwapchain(int eye, const QImage &source, QS
     submit.pCommandBuffers = &cmd;
     vkQueueSubmit(vkQueue, 1, &submit, VK_NULL_HANDLE);
     vkQueueWaitIdle(vkQueue);
-    XrSwapchainImageReleaseInfo release{};
-    release.type = XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO;
-    res = xrReleaseSwapchainImage(sc.handle, &release);
-    if (XR_FAILED(res))
-        return setError(code, message, QStringLiteral("swapchainFailed"),
-                        QStringLiteral("xrReleaseSwapchainImage failed: %1").arg(xrResultName(res)));
+
+    for (int eye = 0; eye < 2; ++eye)
+    {
+        XrSwapchainImageReleaseInfo release{};
+        release.type = XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO;
+        XrResult res = xrReleaseSwapchainImage(swapchains[eye].handle, &release);
+        if (XR_FAILED(res))
+            return setError(code, message, QStringLiteral("swapchainFailed"),
+                            QStringLiteral("xrReleaseSwapchainImage failed: %1")
+                            .arg(xrResultName(res)));
+    }
     return true;
 }
 
@@ -1158,6 +1391,33 @@ qint64 XrHostSession::Impl::toXrTimeNow() const
     }
 #endif
     return 0;
+}
+
+void XrHostSession::Impl::refreshControllerTracking()
+{
+    bool anyProfile = false;
+    if (session != XR_NULL_HANDLE && instance != XR_NULL_HANDLE)
+    {
+        for (int hand = 0; hand < 2 && !anyProfile; ++hand)
+        {
+            if (handPaths[hand] == XR_NULL_PATH)
+                continue;
+            XrInteractionProfileState state{};
+            state.type = XR_TYPE_INTERACTION_PROFILE_STATE;
+            if (XR_FAILED(xrGetCurrentInteractionProfile(session, handPaths[hand], &state)) ||
+                state.interactionProfile == XR_NULL_PATH)
+                continue;
+            char buffer[XR_MAX_PATH_LENGTH + 1] = {};
+            uint32_t length = 0;
+            if (XR_FAILED(xrPathToString(instance, state.interactionProfile,
+                                         uint32_t(sizeof(buffer)), &length, buffer)))
+                continue;
+            const QString profile = QString::fromUtf8(buffer).trimmed();
+            if (!profile.isEmpty() && profile != QStringLiteral("/none"))
+                anyProfile = true;
+        }
+    }
+    caps.controllerTracking = anyProfile;
 }
 
 void XrHostSession::Impl::syncInput(XrTime predictedDisplayTime)
@@ -1227,28 +1487,47 @@ void XrHostSession::Impl::syncInput(XrTime predictedDisplayTime)
         bool aimPosValid = false, aimOriValid = false;
         readPoseSpace(controllerSpaces[hand][0], predictedDisplayTime,
                       c.posePos, c.poseRot, posePosValid, poseOriValid);
-        if (!posePosValid && prev.poseValid)
-        {
-            c.posePos = prev.posePos;
-            posePosValid = true;
-        }
-        if (!poseOriValid && prev.poseValid)
-        {
-            c.poseRot = prev.poseRot;
-            poseOriValid = true;
-        }
+        const bool rawPoseValid = posePosValid && poseOriValid;
         readPoseSpace(controllerSpaces[hand][1], predictedDisplayTime,
                       c.aimPos, c.aimRot, aimPosValid, aimOriValid);
-        if (!aimPosValid && prev.aimValid)
+        const bool rawAimValid = aimPosValid && aimOriValid;
+        const bool rawTracked = rawPoseValid || rawAimValid;
+        if (rawTracked)
         {
-            c.aimPos = prev.aimPos;
-            aimPosValid = true;
+            lastControllerRawTime[hand] = predictedDisplayTime;
         }
-        if (!aimOriValid && prev.aimValid)
+        // Keep the last valid pose for a short grace period to bridge single
+        // dropped frames; after that, report tracking as lost so hand tracking
+        // can take over automatically and stale controllers are hidden.
+        const qint64 graceNs = 300000000LL;
+        const bool withinGrace = rawTracked ||
+                (lastControllerRawTime[hand] != 0 &&
+                 predictedDisplayTime >= lastControllerRawTime[hand] &&
+                 predictedDisplayTime - lastControllerRawTime[hand] <= graceNs);
+        if (withinGrace)
         {
-            c.aimRot = prev.aimRot;
-            aimOriValid = true;
+            if (!posePosValid && prev.poseValid)
+            {
+                c.posePos = prev.posePos;
+                posePosValid = true;
+            }
+            if (!poseOriValid && prev.poseValid)
+            {
+                c.poseRot = prev.poseRot;
+                poseOriValid = true;
+            }
+            if (!aimPosValid && prev.aimValid)
+            {
+                c.aimPos = prev.aimPos;
+                aimPosValid = true;
+            }
+            if (!aimOriValid && prev.aimValid)
+            {
+                c.aimRot = prev.aimRot;
+                aimOriValid = true;
+            }
         }
+        c.tracked = rawTracked;
         c.poseValid = posePosValid && poseOriValid;
         c.aimValid = aimPosValid && aimOriValid;
         if (!c.aimValid && c.poseValid)
@@ -1309,6 +1588,64 @@ void XrHostSession::Impl::syncInput(XrTime predictedDisplayTime)
         c.secondary = readBool(secondaryAction[hand]);
         c.menu = readBool(menuAction[hand]);
     }
+#if defined(XR_EXT_hand_tracking)
+    if (playSpace != XR_NULL_HANDLE && pLocateHandJoints != nullptr)
+    {
+        for (int hand = 0; hand < 2; ++hand)
+        {
+            XrHandState &out = inputState.hands[hand];
+            if (handTrackers[hand] == XR_NULL_HANDLE)
+                continue;
+            XrHandJointLocationEXT locations[XR_HAND_JOINT_COUNT_EXT];
+            for (int j = 0; j < XR_HAND_JOINT_COUNT_EXT; ++j)
+            {
+                locations[j].locationFlags = 0;
+                locations[j].pose.position = { 0.0f, 0.0f, 0.0f };
+                locations[j].pose.orientation = { 0.0f, 0.0f, 0.0f, 1.0f };
+                locations[j].radius = 0.0f;
+            }
+            XrHandJointsLocateInfoEXT locate{};
+            locate.type = XR_TYPE_HAND_JOINTS_LOCATE_INFO_EXT;
+            locate.baseSpace = playSpace;
+            locate.time = predictedDisplayTime;
+            XrHandJointLocationsEXT located{};
+            located.type = XR_TYPE_HAND_JOINT_LOCATIONS_EXT;
+            located.jointCount = XR_HAND_JOINT_COUNT_EXT;
+            located.jointLocations = locations;
+            const XrResult handRes = pLocateHandJoints(handTrackers[hand], &locate, &located);
+            if (XR_FAILED(handRes) || !located.isActive)
+                continue;
+            out.active = true;
+            out.joints.resize(XR_HAND_JOINT_COUNT_EXT);
+            const XrHandState &prev = previous.hands[hand];
+            int validJoints = 0;
+            const XrSpaceLocationFlags validFlags = XR_SPACE_LOCATION_POSITION_VALID_BIT |
+                    XR_SPACE_LOCATION_ORIENTATION_VALID_BIT;
+            for (int j = 0; j < XR_HAND_JOINT_COUNT_EXT; ++j)
+            {
+                XrHandJointState &joint = out.joints[j];
+                const bool valid = (locations[j].locationFlags & validFlags) == validFlags;
+                if (valid)
+                {
+                    joint.valid = true;
+                    joint.pos = toQlcPos(locations[j].pose.position);
+                    joint.rot = toQlcOri(locations[j].pose.orientation);
+                    joint.radius = qMax(0.002f, locations[j].radius);
+                    ++validJoints;
+                }
+                else if (prev.joints.size() == XR_HAND_JOINT_COUNT_EXT &&
+                         prev.joints.at(j).valid)
+                {
+                    joint = prev.joints.at(j);
+                    ++validJoints;
+                }
+            }
+            out.valid = validJoints > 0;
+        }
+    }
+#endif
+    if (!caps.controllerTracking)
+        refreshControllerTracking();
 }
 
 void XrHostSession::Impl::shutdown()
@@ -1330,6 +1667,14 @@ void XrHostSession::Impl::shutdown()
                 xrDestroySpace(controllerSpaces[h][s]);
             controllerSpaces[h][s] = XR_NULL_HANDLE;
         }
+#if defined(XR_EXT_hand_tracking)
+    for (int hand = 0; hand < 2; ++hand)
+    {
+        if (handTrackers[hand] != XR_NULL_HANDLE && pDestroyHandTracker != nullptr)
+            pDestroyHandTracker(handTrackers[hand]);
+        handTrackers[hand] = XR_NULL_HANDLE;
+    }
+#endif
     if (actionSet != XR_NULL_HANDLE)
     {
         xrDestroyActionSet(actionSet);
@@ -1340,6 +1685,7 @@ void XrHostSession::Impl::shutdown()
         xrDestroySession(session);
         session = XR_NULL_HANDLE;
     }
+    imagesAcquired = false;
     sessionCreated = false;
     destroyVulkanPresenter();
     if (instance != XR_NULL_HANDLE)
@@ -1474,8 +1820,10 @@ bool XrHostSession::pollEvents(QString *errorCode, QString *errorMessage, bool &
             }
             break;
         }
-        case XR_TYPE_EVENT_DATA_VISIBILITY_MASK_CHANGED_KHR:
         case XR_TYPE_EVENT_DATA_INTERACTION_PROFILE_CHANGED:
+            m_impl->refreshControllerTracking();
+            break;
+        case XR_TYPE_EVENT_DATA_VISIBILITY_MASK_CHANGED_KHR:
         case XR_TYPE_EVENT_DATA_REFERENCE_SPACE_CHANGE_PENDING:
         default:
             break;
@@ -1568,6 +1916,74 @@ bool XrHostSession::beginFrame(XrFrameInfo &info, QString *errorCode, QString *e
     return true;
 }
 
+void XrHostSession::Impl::releaseAcquiredImages()
+{
+    if (!imagesAcquired)
+        return;
+    for (int eye = 0; eye < 2; ++eye)
+    {
+        XrSwapchainImageReleaseInfo release{};
+        release.type = XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO;
+        xrReleaseSwapchainImage(swapchains[eye].handle, &release);
+    }
+    imagesAcquired = false;
+}
+
+bool XrHostSession::Impl::composeEndFrame(bool projected, float passthroughBlend,
+                                         QString *code, QString *message)
+{
+    setPassthroughBlend(passthroughBlend);
+    XrCompositionLayerProjection projection{};
+    projection.type = XR_TYPE_COMPOSITION_LAYER_PROJECTION;
+    std::vector<XrCompositionLayerProjectionView> layerViews;
+    const bool alphaBlendLayer = alphaBlendSupported && passthroughBlend > 0.0001f &&
+            !passthroughActive;
+    if (alphaBlendLayer)
+        projection.layerFlags |= XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT;
+    if (projected)
+    {
+        layerViews.resize(2);
+        for (int eye = 0; eye < 2; ++eye)
+        {
+            XrCompositionLayerProjectionView &lv = layerViews[size_t(eye)];
+            lv.type = XR_TYPE_COMPOSITION_LAYER_PROJECTION_VIEW;
+            lv.pose = frame.views[size_t(eye)].pose;
+            lv.fov = frame.views[size_t(eye)].fov;
+            lv.subImage.swapchain = swapchains[eye].handle;
+            lv.subImage.imageRect.offset = { 0, 0 };
+            lv.subImage.imageRect.extent = { swapchains[eye].width,
+                                             swapchains[eye].height };
+            lv.subImage.imageArrayIndex = 0;
+        }
+        projection.space = playSpace;
+        projection.viewCount = 2;
+        projection.views = layerViews.data();
+    }
+    XrCompositionLayerPassthroughFB ptLayer{};
+    std::vector<const XrCompositionLayerBaseHeader *> layers;
+    if (passthroughActive && passthroughBlend > 0.0001f)
+    {
+        ptLayer.type = XR_TYPE_COMPOSITION_LAYER_PASSTHROUGH_FB;
+        ptLayer.flags = XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT;
+        ptLayer.space = playSpace;
+        ptLayer.layerHandle = passthroughLayer;
+        layers.push_back(reinterpret_cast<const XrCompositionLayerBaseHeader *>(&ptLayer));
+    }
+    if (projected)
+        layers.push_back(reinterpret_cast<const XrCompositionLayerBaseHeader *>(&projection));
+    XrFrameEndInfo endInfo{};
+    endInfo.type = XR_TYPE_FRAME_END_INFO;
+    endInfo.displayTime = frame.state.predictedDisplayTime;
+    endInfo.environmentBlendMode = activeBlendMode;
+    endInfo.layerCount = uint32_t(layers.size());
+    endInfo.layers = layers.empty() ? nullptr : layers.data();
+    XrResult res = xrEndFrame(session, &endInfo);
+    if (XR_FAILED(res) && res != XR_ERROR_SESSION_NOT_RUNNING)
+        return setError(code, message, QStringLiteral("frameFailed"),
+                        QStringLiteral("xrEndFrame failed: %1").arg(xrResultName(res)));
+    return true;
+}
+
 bool XrHostSession::endFrame(const XrFrameInfo &frame, const QImage &left, const QImage &right,
                          float passthroughBlend, QString *errorCode, QString *errorMessage)
 {
@@ -1579,64 +1995,99 @@ bool XrHostSession::endFrame(const XrFrameInfo &frame, const QImage &left, const
     if (m_impl->frame.shouldRender && m_impl->frame.views.size() >= 2 &&
         !left.isNull() && !right.isNull())
     {
-        if (!m_impl->copyImageToSwapchain(0, left, errorCode, errorMessage) ||
-            !m_impl->copyImageToSwapchain(1, right, errorCode, errorMessage))
+        if (!m_impl->copyImagesToSwapchains(left, right, errorCode, errorMessage))
         {
             xrEndFrame(m_impl->session, nullptr);
             return false;
         }
         projected = true;
     }
-    m_impl->setPassthroughBlend(passthroughBlend);
-    XrCompositionLayerProjection projection{};
-    projection.type = XR_TYPE_COMPOSITION_LAYER_PROJECTION;
-    std::vector<XrCompositionLayerProjectionView> layerViews;
-    const bool alphaBlendLayer = m_impl->alphaBlendSupported && m_impl->passthroughBlend > 0.0001f &&
-            !m_impl->passthroughActive;
-    if (alphaBlendLayer)
-        projection.layerFlags |= XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT;
-    if (projected)
+    return m_impl->composeEndFrame(projected, passthroughBlend, errorCode, errorMessage);
+}
+
+const XrVulkanContext &XrHostSession::vulkanContext() const
+{
+    static XrVulkanContext context;
+    context = XrVulkanContext();
+    context.instance = m_impl->vkInstance;
+    context.physicalDevice = m_impl->vkPhysicalDevice;
+    context.device = m_impl->vkDevice;
+    context.queue = m_impl->vkQueue;
+    context.queueFamily = m_impl->vkQueueFamily;
+    context.accelerationStructure = m_impl->vkAccelerationStructure;
+    context.rayQuery = m_impl->vkRayQuery;
+    context.bufferDeviceAddress = m_impl->vkBufferDeviceAddress;
+    context.swapchainFormat = int(m_impl->swapchainFormat);
+    for (int eye = 0; eye < 2; ++eye)
     {
-        layerViews.resize(2);
-        for (int eye = 0; eye < 2; ++eye)
+        context.swapchainWidth[eye] = m_impl->swapchains[eye].width;
+        context.swapchainHeight[eye] = m_impl->swapchains[eye].height;
+    }
+    return context;
+}
+
+bool XrHostSession::acquireFrameTargets(XrFrameTarget &left, XrFrameTarget &right,
+                                        QString *errorCode, QString *errorMessage)
+{
+    if (!m_impl->frame.begun || !m_impl->frame.shouldRender ||
+        m_impl->frame.views.size() < 2 || m_impl->session == XR_NULL_HANDLE ||
+        m_impl->imagesAcquired)
+        return false;
+    XrSwapchainImageAcquireInfo acquire{};
+    acquire.type = XR_TYPE_SWAPCHAIN_IMAGE_ACQUIRE_INFO;
+    XrSwapchainImageWaitInfo waitInfo{};
+    waitInfo.type = XR_TYPE_SWAPCHAIN_IMAGE_WAIT_INFO;
+    waitInfo.timeout = XR_INFINITE_DURATION;
+    int acquiredCount = 0;
+    auto releasePartial = [&]() {
+        XrSwapchainImageReleaseInfo rel{};
+        rel.type = XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO;
+        for (int eye = 0; eye < acquiredCount; ++eye)
+            xrReleaseSwapchainImage(m_impl->swapchains[eye].handle, &rel);
+    };
+    for (int eye = 0; eye < 2; ++eye)
+    {
+        XrResult res = xrAcquireSwapchainImage(m_impl->swapchains[eye].handle, &acquire,
+                                               &m_impl->acquiredImageIndex[eye]);
+        if (XR_FAILED(res))
         {
-            XrCompositionLayerProjectionView &lv = layerViews[size_t(eye)];
-            lv.type = XR_TYPE_COMPOSITION_LAYER_PROJECTION_VIEW;
-            lv.pose = m_impl->frame.views[size_t(eye)].pose;
-            lv.fov = m_impl->frame.views[size_t(eye)].fov;
-            lv.subImage.swapchain = m_impl->swapchains[eye].handle;
-            lv.subImage.imageRect.offset = { 0, 0 };
-            lv.subImage.imageRect.extent = { m_impl->swapchains[eye].width,
-                                             m_impl->swapchains[eye].height };
-            lv.subImage.imageArrayIndex = 0;
+            releasePartial();
+            setError(errorCode, errorMessage, QStringLiteral("swapchainFailed"),
+                     QStringLiteral("xrAcquireSwapchainImage failed: %1").arg(xrResultName(res)));
+            return false;
         }
-        projection.space = m_impl->playSpace;
-        projection.viewCount = 2;
-        projection.views = layerViews.data();
+        ++acquiredCount;
+        res = xrWaitSwapchainImage(m_impl->swapchains[eye].handle, &waitInfo);
+        if (XR_FAILED(res))
+        {
+            releasePartial();
+            setError(errorCode, errorMessage, QStringLiteral("swapchainFailed"),
+                     QStringLiteral("xrWaitSwapchainImage failed: %1").arg(xrResultName(res)));
+            return false;
+        }
     }
-    XrCompositionLayerPassthroughFB ptLayer{};
-    std::vector<const XrCompositionLayerBaseHeader *> layers;
-    if (m_impl->passthroughActive && m_impl->passthroughBlend > 0.0001f)
+    m_impl->imagesAcquired = true;
+    XrFrameTarget *targets[2] = { &left, &right };
+    for (int eye = 0; eye < 2; ++eye)
     {
-        ptLayer.type = XR_TYPE_COMPOSITION_LAYER_PASSTHROUGH_FB;
-        ptLayer.flags = XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT;
-        ptLayer.space = m_impl->playSpace;
-        ptLayer.layerHandle = m_impl->passthroughLayer;
-        layers.push_back(reinterpret_cast<const XrCompositionLayerBaseHeader *>(&ptLayer));
+        targets[eye]->image = m_impl->swapchains[eye].images[m_impl->acquiredImageIndex[eye]];
+        targets[eye]->width = m_impl->swapchains[eye].width;
+        targets[eye]->height = m_impl->swapchains[eye].height;
+        targets[eye]->format = int(m_impl->swapchainFormat);
     }
-    if (projected)
-        layers.push_back(reinterpret_cast<const XrCompositionLayerBaseHeader *>(&projection));
-    XrFrameEndInfo endInfo{};
-    endInfo.type = XR_TYPE_FRAME_END_INFO;
-    endInfo.displayTime = m_impl->frame.state.predictedDisplayTime;
-    endInfo.environmentBlendMode = m_impl->activeBlendMode;
-    endInfo.layerCount = uint32_t(layers.size());
-    endInfo.layers = layers.empty() ? nullptr : layers.data();
-    XrResult res = xrEndFrame(m_impl->session, &endInfo);
-    if (XR_FAILED(res) && res != XR_ERROR_SESSION_NOT_RUNNING)
-        return setError(errorCode, errorMessage, QStringLiteral("frameFailed"),
-                        QStringLiteral("xrEndFrame failed: %1").arg(xrResultName(res)));
     return true;
+}
+
+bool XrHostSession::endFrameRendered(const XrFrameInfo &frame, float passthroughBlend,
+                                     QString *errorCode, QString *errorMessage)
+{
+    Q_UNUSED(frame);
+    if (!m_impl->frame.begun || m_impl->session == XR_NULL_HANDLE)
+        return true;
+    m_impl->frame.begun = false;
+    const bool projected = m_impl->imagesAcquired;
+    m_impl->releaseAcquiredImages();
+    return m_impl->composeEndFrame(projected, passthroughBlend, errorCode, errorMessage);
 }
 
 bool XrHostSession::Impl::setPassthroughBlend(float blend)

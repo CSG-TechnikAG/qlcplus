@@ -184,14 +184,19 @@ int main(int argc, char **argv)
             // an active session. Record the extension-level passthrough signals
             // here; the host performs the session-backed probe at startup.
             bool hasFbPassthrough = false;
+            bool hasHandTracking = false;
             for (const QJsonValue &value : extensionArray)
             {
-                if (value.toObject().value("name").toString() == "XR_FB_passthrough")
+                const QString name = value.toObject().value("name").toString();
+                if (name == "XR_FB_passthrough")
                     hasFbPassthrough = true;
+                else if (name == "XR_EXT_hand_tracking")
+                    hasHandTracking = true;
             }
             report["passthroughExtensions"] = QJsonObject{
                 { "XR_FB_passthrough", hasFbPassthrough }
             };
+            report["handTracking"] = hasHandTracking;
         }
         else
         {

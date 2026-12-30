@@ -11,6 +11,7 @@
 #define VRPANEL_H
 
 #include <QColor>
+#include <QHash>
 #include <QImage>
 #include <QList>
 #include <QRectF>
@@ -34,7 +35,8 @@ enum class VrWidgetType
     ColorSwatch,
     IconButton,
     ModeButton,
-    Selector
+    Selector,
+    TabButton
 };
 
 enum class VrIconType
@@ -45,10 +47,12 @@ enum class VrIconType
     Link,
     Fixture,
     Molleton,
+    Screen,
     Align,
     Cog,
     Design,
-    Operate
+    Operate,
+    Close
 };
 
 struct VrWidget
@@ -69,6 +73,15 @@ struct VrWidget
     bool hovered = false;
     bool pressed = false;
     VrIconType icon = VrIconType::None;
+    int tab = -1;                 // panel tab page, -1 = always visible (tab bar)
+
+    // Smoothed presentation state advanced by VrPanel::advanceAnimations().
+    double hoverAnim = 0.0;
+    double pressAnim = 0.0;
+    double toggleAnim = 0.0;
+    double valueAnim = 0.0;
+    double selectedAnim = 0.0;
+    double rippleAnim = 0.0;
 };
 
 struct VrUiEvent
@@ -122,6 +135,14 @@ public:
                     int selected, bool enabled = true,
                     const QString &disabledReason = QString());
 
+    int addTab(const QString &id, const QString &label);
+    int tabCount() const { return m_tabs.size(); }
+    int currentTab() const { return m_currentTab; }
+    void setCurrentTab(int index);
+    void setCurrentTabById(const QString &id);
+    QString currentTabId() const;
+    QStringList tabIds() const;
+
     void setHorizontal(bool horizontal);
     void setHorizontalLayout(int cellWidth, int cellHeight, int pad, int gap);
     void setFontScale(double scale);
@@ -152,10 +173,43 @@ public:
 
     QImage render(double scale = 1.0) const;
 
+    /** Advance widget, tab and panel smooth animations by dt seconds.
+     *  Returns true when another frame should be rendered. */
+    bool advanceAnimations(double dtSeconds);
+    bool hasActiveAnimations() const;
+    /** Current tab content fade progress (1.0 = fully settled). */
+    double tabTransitionProgress() const { return m_tabContentAnim; }
+
 private:
     int addWidget(const VrWidget &widget);
     void setLastWidgetHeight(int index, int height);
     QRectF layoutRect();
+    void recomputeTabRects();
+    void updateActiveHeight();
+    void prepareWidgetAnimations(VrWidget &widget) const;
+    struct WidgetAnim
+    {
+        double hoverAnim = 0.0;
+        double pressAnim = 0.0;
+        double toggleAnim = 0.0;
+        double valueAnim = 0.0;
+        double selectedAnim = 0.0;
+        double rippleAnim = 0.0;
+    };
+
+    struct VrTab
+    {
+        QString id;
+        QString label;
+    };
+    QList<VrTab> m_tabs;
+    QList<int> m_tabWidgets;
+    QList<int> m_tabBottom;
+    int m_currentTab = -1;
+    int m_buildTab = -1;
+    int m_tabTop = 0;
+    int m_tabContentTop = 0;
+    QString m_preferredTabId;
 
     QString m_title;
     int m_width = 620;
@@ -181,6 +235,9 @@ private:
     int m_currentColumn = 0;
     int m_lastColumn = 0;
     QList<int> m_columnY;
+    QHash<QString, WidgetAnim> m_animCache;
+    double m_tabContentAnim = 1.0;
+    double m_tabIndicatorPos = 0.0;
 };
 
 } // namespace vr

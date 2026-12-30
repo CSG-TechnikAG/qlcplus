@@ -325,7 +325,14 @@ const ScreenSurface *ScreenScene::screen(int id) const
 
 int ScreenScene::add(ScreenSurface screen)
 {
-    screen.id = m_nextId++;
+    if (screen.id > 0 && this->screen(screen.id) == NULL)
+    {
+        m_nextId = qMax(m_nextId, screen.id + 1);
+    }
+    else
+    {
+        screen.id = m_nextId++;
+    }
     if (screen.name.isEmpty())
         screen.name = tr("Screen %1").arg(screen.id);
     m_screens << screen;

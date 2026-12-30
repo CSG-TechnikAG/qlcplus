@@ -45,6 +45,7 @@ struct VrSettings
     int angleSnap = 15;                // 5/15/45
     bool selectionSync = false;
     double desktopFpsWhileVr = 15.0;
+    int fpsTarget = 60;                // 30 / 60 / 90 / 120 / 0 = unlimited
     double originX = 0.0;
     double originY = 0.0;
     double originZ = 0.0;

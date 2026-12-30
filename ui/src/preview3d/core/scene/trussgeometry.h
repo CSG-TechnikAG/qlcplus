@@ -43,6 +43,17 @@ struct TrussPortData
     QVector3D localDir;
 };
 
+struct TrussJointData
+{
+    QVector3D position;
+    QVector3D direction = QVector3D(1, 0, 0);
+    QQuaternion rotation;
+    double width = 0.3;
+    double height = 0.3;
+    double length = 0.1;
+    double radius = 0.07;
+};
+
 struct TrussXformData
 {
     QQuaternion rot;
@@ -61,6 +72,12 @@ TrussType trussTypeFromId(const QString &id);
 
 QList<TrussPortData> trussLocalPorts(TrussType type, double length,
                                      double width, double height);
+
+/** World-space coupler/joint at a truss port. */
+bool trussJointData(TrussType type, double length, double width, double height,
+                    const QQuaternion &rotation, const QVector3D &position,
+                    int port, double otherWidth, double otherHeight,
+                    TrussJointData &joint);
 
 QList<TrussSegmentData> trussSegments(TrussType type, TrussType profile,
                                       double length, double width,

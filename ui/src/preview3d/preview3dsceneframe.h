@@ -51,13 +51,18 @@ struct Preview3DSmokeSnapshot
     bool haze = false;
 };
 
-/** A coupler/collar where two truss ports meet. */
+/** A coupler/collar where two truss ports meet. When width/height are set the
+ *  coupler is rendered as a rectangular sleeve around the truss cross-section
+ *  (rotation maps local X to direction); otherwise as a round collar. */
 struct Preview3DTrussConnectorSnapshot
 {
     QVector3D pos;
     QVector3D direction = QVector3D(1, 0, 0);
+    QQuaternion rotation;
     double radius = 0.05;
     double length = 0.09;
+    double width = 0.0;
+    double height = 0.0;
     QColor color = QColor(110, 120, 132);
 };
 
@@ -238,6 +243,7 @@ struct Preview3DSceneFrame
     int msaaSamples = 0;
     double ambient = 0.15;
     double environmentOpacity = 1.0;   // passthrough fades environment surfaces only
+    double vignette = 0.0;             // comfort vignette applied in the tone map pass
     bool transparentBackground = false;
     double hazeDensity = 0.018;
     preview3d::EnvironmentDesc environment;

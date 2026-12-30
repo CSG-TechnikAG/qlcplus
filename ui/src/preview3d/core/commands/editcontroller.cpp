@@ -35,13 +35,19 @@ QString commandTypeName(CommandType type)
     case CommandType::SetEnvironment: return QStringLiteral("SetEnvironment");
     case CommandType::SetLighting: return QStringLiteral("SetLighting");
     case CommandType::SetMolleton: return QStringLiteral("SetMolleton");
+    case CommandType::AddScreen: return QStringLiteral("AddScreen");
+    case CommandType::RemoveScreen: return QStringLiteral("RemoveScreen");
+    case CommandType::MoveScreen: return QStringLiteral("MoveScreen");
+    case CommandType::RotateScreen: return QStringLiteral("RotateScreen");
+    case CommandType::SetScreenProperties: return QStringLiteral("SetScreenProperties");
+    case CommandType::SetScreensEnabled: return QStringLiteral("SetScreensEnabled");
     }
     return QStringLiteral("Unknown");
 }
 
 bool commandTypeFromName(const QString &name, CommandType &type)
 {
-    for (int i = int(CommandType::MoveTruss); i <= int(CommandType::SetMolleton); ++i)
+    for (int i = int(CommandType::MoveTruss); i <= int(CommandType::SetScreensEnabled); ++i)
     {
         const CommandType candidate = CommandType(i);
         if (commandTypeName(candidate) == name)
@@ -318,6 +324,76 @@ bool environmentFromVariant(const QVariantMap &m, EnvironmentDesc &e, QString *e
     return true;
 }
 
+QVariantMap screenToVariant(const ScreenDesc &s)
+{
+    QVariantMap m;
+    m["id"] = s.id;
+    m["name"] = s.name;
+    m["type"] = s.type;
+    m["role"] = s.role;
+    m["enabled"] = s.enabled;
+    m["placed"] = s.placed;
+    m["pos"] = s.pos;
+    m["width"] = s.width;
+    m["height"] = s.height;
+    m["yaw"] = s.yaw;
+    m["pitch"] = s.pitch;
+    m["minDistance"] = s.minDistance;
+    m["maxDistance"] = s.maxDistance;
+    m["pixelPitch"] = s.pixelPitch;
+    m["peakBrightness"] = s.peakBrightness;
+    m["blackLevel"] = s.blackLevel;
+    m["ambientLight"] = s.ambientLight;
+    m["latencyMs"] = s.latencyMs;
+    m["maxOutput"] = s.maxOutput;
+    return m;
+}
+
+bool screenFromVariant(const QVariantMap &m, ScreenDesc &screen, QString *error)
+{
+    auto fail = [error](const QString &text) {
+        if (error) *error = text;
+        return false;
+    };
+    ScreenDesc out;
+    out.id = m.value("id", 0).toInt();
+    out.name = m.value("name", out.name).toString();
+    out.type = m.value("type", out.type).toInt();
+    out.role = m.value("role", out.role).toInt();
+    out.enabled = m.value("enabled", out.enabled).toBool();
+    out.placed = m.value("placed", out.placed).toBool();
+    out.pos = m.value("pos", out.pos).value<QVector3D>();
+    out.width = m.value("width", out.width).toDouble();
+    out.height = m.value("height", out.height).toDouble();
+    out.yaw = m.value("yaw", out.yaw).toDouble();
+    out.pitch = m.value("pitch", out.pitch).toDouble();
+    out.minDistance = m.value("minDistance", out.minDistance).toDouble();
+    out.maxDistance = m.value("maxDistance", out.maxDistance).toDouble();
+    out.pixelPitch = m.value("pixelPitch", out.pixelPitch).toDouble();
+    out.peakBrightness = m.value("peakBrightness", out.peakBrightness).toDouble();
+    out.blackLevel = m.value("blackLevel", out.blackLevel).toDouble();
+    out.ambientLight = m.value("ambientLight", out.ambientLight).toDouble();
+    out.latencyMs = m.value("latencyMs", out.latencyMs).toDouble();
+    out.maxOutput = m.value("maxOutput", out.maxOutput).toDouble();
+    if (out.id < 0 || out.type < 0 || out.type > 4 || out.role < 0 || out.role > 4 ||
+        !qIsFinite(out.pos.x()) || !qIsFinite(out.pos.y()) || !qIsFinite(out.pos.z()) ||
+        !qIsFinite(out.width) || out.width < 0.05 || out.width > 100.0 ||
+        !qIsFinite(out.height) || out.height < 0.05 || out.height > 100.0 ||
+        !qIsFinite(out.yaw) || out.yaw < -360.0 || out.yaw > 360.0 ||
+        !qIsFinite(out.pitch) || out.pitch < -90.0 || out.pitch > 90.0 ||
+        !qIsFinite(out.minDistance) || out.minDistance < 0.0 || out.minDistance > 500.0 ||
+        !qIsFinite(out.maxDistance) || out.maxDistance < 0.5 || out.maxDistance > 500.0 ||
+        !qIsFinite(out.pixelPitch) || out.pixelPitch < 0.0 || out.pixelPitch > 100.0 ||
+        !qIsFinite(out.peakBrightness) || out.peakBrightness < 0.0 || out.peakBrightness > 1.0 ||
+        !qIsFinite(out.blackLevel) || out.blackLevel < 0.0 || out.blackLevel > 1.0 ||
+        !qIsFinite(out.ambientLight) || out.ambientLight < 0.0 || out.ambientLight > 1.0 ||
+        !qIsFinite(out.latencyMs) || out.latencyMs < 0.0 || out.latencyMs > 500.0 ||
+        !qIsFinite(out.maxOutput) || out.maxOutput < 0.0 || out.maxOutput > 1.0)
+        return fail(QStringLiteral("invalid screen values"));
+    screen = out;
+    return true;
+}
+
 } // namespace CommandCodec
 
 namespace
@@ -348,6 +424,152 @@ int findPlacement(const Preview3DScene &scene, const FixturePlacementKey &key)
         if (scene.placements.at(i).key == key)
             return i;
     return -1;
+}
+
+int findScreen(const Preview3DScene &scene, int id)
+{
+    for (int i = 0; i < scene.screens.size(); ++i)
+        if (scene.screens.at(i).id == id)
+            return i;
+    return -1;
+}
+
+bool applyScreenProps(ScreenDesc &s, const QVariantMap &props, QString &reason)
+{
+    static const QStringList allowed = {
+        "name", "type", "role", "enabled", "placed", "pos", "width", "height",
+        "yaw", "pitch", "minDistance", "maxDistance", "pixelPitch",
+        "peakBrightness", "blackLevel", "ambientLight", "latencyMs", "maxOutput"
+    };
+    for (auto it = props.constBegin(); it != props.constEnd(); ++it)
+    {
+        if (!allowed.contains(it.key()))
+        {
+            reason = QStringLiteral("unknown screen property %1").arg(it.key());
+            return false;
+        }
+        if (it.key() == "name")
+            s.name = it.value().toString();
+        else if (it.key() == "type")
+        {
+            const int v = it.value().toInt();
+            if (v < 0 || v > 4) { reason = QStringLiteral("invalid screen type"); return false; }
+            s.type = v;
+        }
+        else if (it.key() == "role")
+        {
+            const int v = it.value().toInt();
+            if (v < 0 || v > 4) { reason = QStringLiteral("invalid screen role"); return false; }
+            s.role = v;
+        }
+        else if (it.key() == "enabled")
+            s.enabled = it.value().toBool();
+        else if (it.key() == "placed")
+            s.placed = it.value().toBool();
+        else if (it.key() == "pos")
+        {
+            const QVector3D v = it.value().value<QVector3D>();
+            if (!finiteVec3(v)) { reason = QStringLiteral("invalid screen position"); return false; }
+            s.pos = v;
+        }
+        else if (it.key() == "width" || it.key() == "height")
+        {
+            const double v = it.value().toDouble();
+            if (!qIsFinite(v) || v < 0.05 || v > 100.0)
+            {
+                reason = QStringLiteral("invalid screen size");
+                return false;
+            }
+            if (it.key() == "width") s.width = v; else s.height = v;
+        }
+        else if (it.key() == "yaw")
+        {
+            const double v = it.value().toDouble();
+            if (!qIsFinite(v) || v < -360.0 || v > 360.0)
+            {
+                reason = QStringLiteral("invalid screen yaw");
+                return false;
+            }
+            s.yaw = v;
+        }
+        else if (it.key() == "pitch")
+        {
+            const double v = it.value().toDouble();
+            if (!qIsFinite(v) || v < -90.0 || v > 90.0)
+            {
+                reason = QStringLiteral("invalid screen pitch");
+                return false;
+            }
+            s.pitch = v;
+        }
+        else if (it.key() == "minDistance")
+        {
+            const double v = it.value().toDouble();
+            if (!qIsFinite(v) || v < 0.0 || v > 500.0)
+            { reason = QStringLiteral("invalid screen min distance"); return false; }
+            s.minDistance = v;
+        }
+        else if (it.key() == "maxDistance")
+        {
+            const double v = it.value().toDouble();
+            if (!qIsFinite(v) || v < 0.5 || v > 500.0)
+            { reason = QStringLiteral("invalid screen max distance"); return false; }
+            s.maxDistance = v;
+        }
+        else if (it.key() == "pixelPitch")
+        {
+            const double v = it.value().toDouble();
+            if (!qIsFinite(v) || v < 0.0 || v > 100.0)
+            { reason = QStringLiteral("invalid screen pixel pitch"); return false; }
+            s.pixelPitch = v;
+        }
+        else if (it.key() == "peakBrightness" || it.key() == "blackLevel" ||
+                 it.key() == "ambientLight" || it.key() == "maxOutput")
+        {
+            const double v = it.value().toDouble();
+            if (!qIsFinite(v) || v < 0.0 || v > 1.0)
+            { reason = QStringLiteral("invalid screen level"); return false; }
+            if (it.key() == "peakBrightness") s.peakBrightness = v;
+            else if (it.key() == "blackLevel") s.blackLevel = v;
+            else if (it.key() == "ambientLight") s.ambientLight = v;
+            else s.maxOutput = v;
+        }
+        else if (it.key() == "latencyMs")
+        {
+            const double v = it.value().toDouble();
+            if (!qIsFinite(v) || v < 0.0 || v > 500.0)
+            { reason = QStringLiteral("invalid screen latency"); return false; }
+            s.latencyMs = v;
+        }
+    }
+    return true;
+}
+
+QVariantMap captureScreenProps(const ScreenDesc &s, const QVariantMap &requested)
+{
+    QVariantMap old;
+    for (auto it = requested.constBegin(); it != requested.constEnd(); ++it)
+    {
+        if (it.key() == "name") old["name"] = s.name;
+        else if (it.key() == "type") old["type"] = s.type;
+        else if (it.key() == "role") old["role"] = s.role;
+        else if (it.key() == "enabled") old["enabled"] = s.enabled;
+        else if (it.key() == "placed") old["placed"] = s.placed;
+        else if (it.key() == "pos") old["pos"] = s.pos;
+        else if (it.key() == "width") old["width"] = s.width;
+        else if (it.key() == "height") old["height"] = s.height;
+        else if (it.key() == "yaw") old["yaw"] = s.yaw;
+        else if (it.key() == "pitch") old["pitch"] = s.pitch;
+        else if (it.key() == "minDistance") old["minDistance"] = s.minDistance;
+        else if (it.key() == "maxDistance") old["maxDistance"] = s.maxDistance;
+        else if (it.key() == "pixelPitch") old["pixelPitch"] = s.pixelPitch;
+        else if (it.key() == "peakBrightness") old["peakBrightness"] = s.peakBrightness;
+        else if (it.key() == "blackLevel") old["blackLevel"] = s.blackLevel;
+        else if (it.key() == "ambientLight") old["ambientLight"] = s.ambientLight;
+        else if (it.key() == "latencyMs") old["latencyMs"] = s.latencyMs;
+        else if (it.key() == "maxOutput") old["maxOutput"] = s.maxOutput;
+    }
+    return old;
 }
 
 QList<int> connectedGroup(const Preview3DScene &scene, int rootId)
@@ -716,6 +938,26 @@ bool Preview3DEditController::touchesEnvironment(const EditCommand &command)
 bool Preview3DEditController::touchesLighting(const EditCommand &command)
 {
     return command.type == CommandType::SetLighting;
+}
+
+bool Preview3DEditController::touchesScreen(const EditCommand &command, int screenId)
+{
+    if (command.type == CommandType::SetScreensEnabled)
+        return true;
+    const QVariantMap &p = command.params;
+    if (p.contains("id") &&
+        (command.type == CommandType::MoveScreen ||
+         command.type == CommandType::RotateScreen ||
+         command.type == CommandType::SetScreenProperties ||
+         command.type == CommandType::RemoveScreen))
+        return p.value("id").toInt() == screenId;
+    if (p.contains("screen"))
+    {
+        ScreenDesc s;
+        if (CommandCodec::screenFromVariant(p.value("screen").toMap(), s) && s.id == screenId)
+            return true;
+    }
+    return false;
 }
 
 bool Preview3DEditController::applyToScene(const EditCommand &command,
@@ -1459,6 +1701,173 @@ bool Preview3DEditController::applyToScene(const EditCommand &command,
             after.assetHashes << env.sourceHash;
         return true;
     }
+    case CommandType::AddScreen:
+    {
+        if (!command.params.contains("screen"))
+        {
+            reason = QStringLiteral("AddScreen requires a screen");
+            return false;
+        }
+        ScreenDesc screen;
+        if (!CommandCodec::screenFromVariant(command.params.value("screen").toMap(),
+                                             screen, &reason))
+            return false;
+        if (screen.id == 0)
+        {
+            int nextId = 1;
+            for (const ScreenDesc &s : after.screens)
+                nextId = qMax(nextId, s.id + 1);
+            screen.id = nextId;
+        }
+        if (findScreen(after, screen.id) >= 0)
+        {
+            reason = QStringLiteral("screen id %1 already exists").arg(screen.id);
+            return false;
+        }
+        if (screen.name.trimmed().isEmpty())
+            screen.name = QStringLiteral("Screen %1").arg(screen.id);
+        const int insertIndex = command.params.value("insertIndex", -1).toInt();
+        if (insertIndex >= 0 && insertIndex <= after.screens.size())
+            after.screens.insert(insertIndex, screen);
+        else
+            after.screens << screen;
+        inverse.type = CommandType::RemoveScreen;
+        inverse.params["id"] = screen.id;
+        return true;
+    }
+    case CommandType::RemoveScreen:
+    {
+        const int id = command.params.value("id", 0).toInt();
+        const int idx = findScreen(after, id);
+        if (idx < 0)
+        {
+            reason = QStringLiteral("screen %1 not found").arg(id);
+            return false;
+        }
+        const ScreenDesc removed = after.screens.takeAt(idx);
+        inverse.type = CommandType::AddScreen;
+        inverse.params["screen"] = CommandCodec::screenToVariant(removed);
+        inverse.params["insertIndex"] = idx;
+        return true;
+    }
+    case CommandType::MoveScreen:
+    {
+        const int id = command.params.value("id", 0).toInt();
+        const int idx = findScreen(after, id);
+        if (idx < 0)
+        {
+            reason = QStringLiteral("screen %1 not found").arg(id);
+            return false;
+        }
+        inverse.type = CommandType::MoveScreen;
+        inverse.params["id"] = id;
+        inverse.params["pos"] = after.screens.at(idx).pos;
+        if (command.params.contains("pos"))
+        {
+            const QVector3D pos = command.params.value("pos").value<QVector3D>();
+            if (!finiteVec3(pos))
+            {
+                reason = QStringLiteral("invalid screen position");
+                return false;
+            }
+            after.screens[idx].pos = pos;
+        }
+        else if (command.params.contains("delta"))
+        {
+            const QVector3D delta = command.params.value("delta").value<QVector3D>();
+            if (!finiteVec3(delta))
+            {
+                reason = QStringLiteral("invalid screen move delta");
+                return false;
+            }
+            after.screens[idx].pos += delta;
+        }
+        else
+        {
+            reason = QStringLiteral("MoveScreen requires pos or delta");
+            return false;
+        }
+        after.screens[idx].placed = true;
+        return true;
+    }
+    case CommandType::RotateScreen:
+    {
+        const int id = command.params.value("id", 0).toInt();
+        const int idx = findScreen(after, id);
+        if (idx < 0)
+        {
+            reason = QStringLiteral("screen %1 not found").arg(id);
+            return false;
+        }
+        if (!command.params.contains("yawDeg") && !command.params.contains("pitchDeg"))
+        {
+            reason = QStringLiteral("RotateScreen requires yawDeg or pitchDeg");
+            return false;
+        }
+        QVariantMap old;
+        if (command.params.contains("yawDeg"))
+        {
+            const double yaw = command.params.value("yawDeg").toDouble();
+            if (!qIsFinite(yaw) || yaw < -360.0 || yaw > 360.0)
+            {
+                reason = QStringLiteral("invalid screen yaw");
+                return false;
+            }
+            old["yaw"] = after.screens.at(idx).yaw;
+            after.screens[idx].yaw = yaw;
+        }
+        if (command.params.contains("pitchDeg"))
+        {
+            const double pitch = command.params.value("pitchDeg").toDouble();
+            if (!qIsFinite(pitch) || pitch < -90.0 || pitch > 90.0)
+            {
+                reason = QStringLiteral("invalid screen pitch");
+                return false;
+            }
+            old["pitch"] = after.screens.at(idx).pitch;
+            after.screens[idx].pitch = pitch;
+        }
+        inverse.type = CommandType::RotateScreen;
+        inverse.params["id"] = id;
+        if (old.contains("yaw")) inverse.params["yawDeg"] = old["yaw"];
+        if (old.contains("pitch")) inverse.params["pitchDeg"] = old["pitch"];
+        return true;
+    }
+    case CommandType::SetScreenProperties:
+    {
+        const int id = command.params.value("id", 0).toInt();
+        const int idx = findScreen(after, id);
+        if (idx < 0)
+        {
+            reason = QStringLiteral("screen %1 not found").arg(id);
+            return false;
+        }
+        const QVariantMap props = command.params.value("properties").toMap();
+        if (props.isEmpty())
+        {
+            reason = QStringLiteral("SetScreenProperties requires properties");
+            return false;
+        }
+        const QVariantMap old = captureScreenProps(after.screens.at(idx), props);
+        if (!applyScreenProps(after.screens[idx], props, reason))
+            return false;
+        inverse.type = CommandType::SetScreenProperties;
+        inverse.params["id"] = id;
+        inverse.params["properties"] = old;
+        return true;
+    }
+    case CommandType::SetScreensEnabled:
+    {
+        if (!command.params.contains("enabled"))
+        {
+            reason = QStringLiteral("SetScreensEnabled requires enabled");
+            return false;
+        }
+        inverse.type = CommandType::SetScreensEnabled;
+        inverse.params["enabled"] = after.screensEnabled;
+        after.screensEnabled = command.params.value("enabled").toBool();
+        return true;
+    }
     default:
         reason = QStringLiteral("unsupported command type");
         return false;
@@ -1791,7 +2200,8 @@ void Preview3DEditController::cancelGesture()
 void Preview3DEditController::notifyExternalChange(const Preview3DScene &scene,
                                                    const QSet<quint32> &fixtureIds,
                                                    const QSet<int> &trussIds,
-                                                   bool clearAll)
+                                                   bool clearAll,
+                                                   const QSet<int> &screenIds)
 {
     if (m_gestureActive)
     {
@@ -1818,6 +2228,9 @@ void Preview3DEditController::notifyExternalChange(const Preview3DScene &scene,
                     drop = true;
             for (int tid : trussIds)
                 if (touchesTruss(e.forward, tid) || touchesTruss(e.inverse, tid))
+                    drop = true;
+            for (int sid : screenIds)
+                if (touchesScreen(e.forward, sid) || touchesScreen(e.inverse, sid))
                     drop = true;
             if (touchesEnvironment(e.forward) || touchesLighting(e.forward))
                 drop = true;

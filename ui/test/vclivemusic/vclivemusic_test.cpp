@@ -1895,6 +1895,9 @@ void VCLiveMusic_Test::djBooth()
     live->addPreset(makePreset(2, "Wedding"));
     live->setCurrentPresetIndex(0);
     live->slotTick();
+    // The panel/tool selector starts at None, which hides all panels and the booth.
+    QVERIFY(view->hasBooth() == false);
+    preview.m_boothAction->setChecked(true);
     QVERIFY(view->hasBooth());
     QCOMPARE(view->booth(), QPointF(2.0, 4.0));         // middle of the front edge, audience at +y
 

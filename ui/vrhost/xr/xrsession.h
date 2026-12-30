@@ -46,10 +46,59 @@ struct XrFrameInfo
     QList<XrEyeView> eyes;
 };
 
+constexpr int kXrHandJointCount = 26;
+
+/** Joint indices of XR_EXT_hand_tracking (XR_HAND_JOINT_*_EXT). */
+enum class XrHandJoint : int
+{
+    Palm = 0,
+    Wrist = 1,
+    ThumbMetacarpal = 2,
+    ThumbProximal = 3,
+    ThumbDistal = 4,
+    ThumbTip = 5,
+    IndexMetacarpal = 6,
+    IndexProximal = 7,
+    IndexIntermediate = 8,
+    IndexDistal = 9,
+    IndexTip = 10,
+    MiddleMetacarpal = 11,
+    MiddleProximal = 12,
+    MiddleIntermediate = 13,
+    MiddleDistal = 14,
+    MiddleTip = 15,
+    RingMetacarpal = 16,
+    RingProximal = 17,
+    RingIntermediate = 18,
+    RingDistal = 19,
+    RingTip = 20,
+    LittleMetacarpal = 21,
+    LittleProximal = 22,
+    LittleIntermediate = 23,
+    LittleDistal = 24,
+    LittleTip = 25
+};
+
+struct XrHandJointState
+{
+    bool valid = false;
+    QVector3D pos;
+    QQuaternion rot;
+    float radius = 0.01f;
+};
+
+struct XrHandState
+{
+    bool valid = false;
+    bool active = false;       //!< runtime reports the hand as tracked/active
+    QList<XrHandJointState> joints;   //!< 26 joints when active
+};
+
 struct XrControllerState
 {
     bool poseValid = false;
     bool aimValid = false;
+    bool tracked = false;      //!< pose reported by the runtime this frame (no fallback)
     QVector3D posePos;
     QQuaternion poseRot;
     QVector3D aimPos;
@@ -68,6 +117,7 @@ struct XrInputSnapshot
     QVector3D headPos;
     QQuaternion headRot;
     XrControllerState controllers[2];
+    XrHandState hands[2];
     bool focused = false;
     bool inputActive = false;
 };
@@ -86,6 +136,33 @@ struct XrSessionCaps
     QString passthroughReason;
     bool depthLayerSupported = false;
     bool multiview = false;
+    bool handTracking = false;     //!< XR_EXT_hand_tracking detected and tracker created
+    bool controllerTracking = false; //!< interaction profile bound for at least one hand
+};
+
+/** Vulkan objects and capabilities of the active OpenXR presenter device. */
+struct XrVulkanContext
+{
+    void *instance = nullptr;
+    void *physicalDevice = nullptr;
+    void *device = nullptr;
+    void *queue = nullptr;
+    unsigned int queueFamily = 0;
+    bool accelerationStructure = false;
+    bool rayQuery = false;
+    bool bufferDeviceAddress = false;
+    int swapchainFormat = 0;
+    int swapchainWidth[2] = { 0, 0 };
+    int swapchainHeight[2] = { 0, 0 };
+};
+
+/** Swapchain image acquired for direct rendering into the OpenXR target. */
+struct XrFrameTarget
+{
+    void *image = nullptr;
+    int width = 0;
+    int height = 0;
+    int format = 0;
 };
 
 class XrHostSession
@@ -105,6 +182,16 @@ public:
     bool beginFrame(XrFrameInfo &info, QString *errorCode, QString *errorMessage);
     bool endFrame(const XrFrameInfo &frame, const QImage &left, const QImage &right,
                   float passthroughBlend, QString *errorCode, QString *errorMessage);
+
+    /** Direct-to-swapchain path: acquire both eye images, render into them with
+     *  the shared Vulkan device, then submit with endFrameRendered(). */
+    const XrVulkanContext &vulkanContext() const;
+    bool acquireFrameTargets(XrFrameTarget &left, XrFrameTarget &right,
+                             QString *errorCode = nullptr,
+                             QString *errorMessage = nullptr);
+    bool endFrameRendered(const XrFrameInfo &frame, float passthroughBlend,
+                          QString *errorCode = nullptr,
+                          QString *errorMessage = nullptr);
 
     bool setPassthroughBlend(float blend);
     bool applyHaptics(int hand, float durationSeconds, float amplitude);

@@ -40,6 +40,8 @@ struct RenderCaps
     bool passthroughAlphaBlend = false;
     bool passthroughFbLayer = false;
     QString passthroughReason;
+    bool handTracking = false;
+    bool controllerTracking = false;
 };
 
 class HostRenderThread final : public QThread

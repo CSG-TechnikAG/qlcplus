@@ -23,6 +23,8 @@ if(QLC_BUILD_VR)
         ui/vrpanel.cpp ui/vrpanel.h
         ui/vrhostui.cpp ui/vrhostui.h
         ui/vroverlay.cpp ui/vroverlay.h
+        ui/quest3_controllermesh.h
+        ui/vrsmooth.h
         interaction/vrorigin.cpp interaction/vrorigin.h
         interaction/vrinteraction.cpp interaction/vrinteraction.h
     )
@@ -55,6 +57,8 @@ if(QLC_BUILD_VR)
         FILES
             ui/icons/lucide/crosshair.svg
             ui/icons/lucide/frame.svg
+            ui/icons/lucide/monitor.svg
+            ui/icons/lucide/x.svg
             ui/icons/lucide/settings-2.svg
             ui/icons/lucide/pencil-ruler.svg
             ui/icons/lucide/play.svg

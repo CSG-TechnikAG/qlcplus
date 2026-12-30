@@ -56,6 +56,7 @@ HostMain::HostMain(const QString &endpoint, const QString &token,
         m_tier = QStringLiteral("Raster");
         m_extensions << QStringLiteral("XR_KHR_vulkan_enable2")
                      << QStringLiteral("XR_EXT_local_floor");
+        m_controllerTracking = true;
     }
     else
     {
@@ -151,6 +152,8 @@ void HostMain::sendHello()
     hello.gpu = m_gpuName;
     hello.tier = m_tier;
     hello.hostPid = int(QCoreApplication::applicationPid());
+    hello.handTracking = m_handTracking;
+    hello.controllerTracking = m_controllerTracking;
     if (m_mockMode)
     {
         if (m_mockFailure == QStringLiteral("runtime"))
@@ -207,6 +210,8 @@ void HostMain::sendHello()
         hello.passthroughAlphaBlend = m_passthroughAlphaBlend;
         hello.passthroughFbLayer = m_passthroughFbLayer;
         hello.passthroughReason = m_passthroughReason;
+        hello.handTracking = m_handTracking;
+        hello.controllerTracking = m_controllerTracking;
         hello.warnings = m_warnings;
     }
     m_ipc->send(MessageType::Hello, encodeHello(hello));
@@ -301,6 +306,8 @@ void HostMain::startRenderThread()
         m_passthroughAlphaBlend = caps.passthroughAlphaBlend;
         m_passthroughFbLayer = caps.passthroughFbLayer;
         m_passthroughReason = caps.passthroughReason;
+        m_handTracking = caps.handTracking;
+        m_controllerTracking = caps.controllerTracking;
         if (!m_helloSent && !m_mockMode)
             sendHello();
         if (m_welcomeReceived && mock)

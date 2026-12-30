@@ -66,6 +66,7 @@ void HostSceneTranslator::clear()
     m_smokeTime = 0.0;
     m_smokeLastTime.clear();
     m_collision.clear();
+    m_molletonSurfaces.clear();
     m_collisionValid = false;
     m_warnings.clear();
     m_stats = HostSceneStats();
@@ -108,6 +109,21 @@ bool HostSceneTranslator::updateSnapshot(const QByteArray &sceneBytes, QString *
         }
     }
     m_live = SceneLiveState();
+    m_molletonSurfaces.clear();
+    for (const MolletonSurface &surface : detectMolletonSurfaces(m_scene))
+    {
+        Preview3DMolletonSurfaceSnapshot snap;
+        snap.side = surface.side;
+        snap.center = surface.center;
+        snap.normal = surface.normal;
+        snap.tangent = surface.tangent;
+        snap.width = surface.width;
+        snap.height = surface.height;
+        snap.topZ = surface.topZ;
+        snap.bottomZ = surface.bottomZ;
+        snap.enabled = molletonSideEnabled(m_scene.molletonSides, int(surface.side));
+        m_molletonSurfaces << snap;
+    }
     m_collisionValid = false;
     rebuildCollisionWorld();
     return true;
@@ -158,9 +174,9 @@ void HostSceneTranslator::rebuildCollisionWorld()
         if (it != m_descriptors.constEnd())
             m_collision.addFixture(it.value(), placement);
     }
-    for (const MolletonSurface &surface : detectMolletonSurfaces(m_scene))
+    for (const Preview3DMolletonSurfaceSnapshot &surface : m_molletonSurfaces)
     {
-        if (!molletonSideEnabled(m_scene.molletonSides, int(surface.side)))
+        if (!surface.enabled)
             continue;
         const QVector3D halfT = surface.tangent * float(surface.width * 0.5);
         const QVector3D c0 = QVector3D(surface.center.x(), surface.center.y(),
@@ -276,18 +292,34 @@ bool HostSceneTranslator::raycastMolleton(const QVector3D &origin,
                                           const QVector3D &direction,
                                           int &side, double &t) const
 {
-    return molletonSurfaceHit(detectMolletonSurfaces(m_scene), origin, direction, side, t);
+    QList<MolletonSurface> surfaces;
+    surfaces.reserve(m_molletonSurfaces.size());
+    for (const Preview3DMolletonSurfaceSnapshot &cached : m_molletonSurfaces)
+    {
+        MolletonSurface surface;
+        surface.side = cached.side;
+        surface.center = cached.center;
+        surface.normal = cached.normal;
+        surface.tangent = cached.tangent;
+        surface.width = cached.width;
+        surface.height = cached.height;
+        surface.topZ = cached.topZ;
+        surface.bottomZ = cached.bottomZ;
+        surface.valid = true;
+        surfaces << surface;
+    }
+    return molletonSurfaceHit(surfaces, origin, direction, side, t);
 }
 
-Preview3DSceneFrame HostSceneTranslator::buildFrame(
-        const QVector3D &eye, const QVector3D &target, const QVector3D &up,
-        double fovY, const QSize &viewport, double devicePixelRatio,
-        const VrSettings &settings, double timeSeconds, const QVector3D &eyeOffset)
+void HostSceneTranslator::setFrameView(
+        Preview3DSceneFrame &frame, const QVector3D &eye, const QVector3D &target,
+        const QVector3D &up, double fovY, const QSize &viewport,
+        double devicePixelRatio, double resolutionScale) const
 {
-    Preview3DSceneFrame frame;
     frame.viewport = viewport;
     frame.devicePixelRatio = devicePixelRatio;
-    const QVector3D viewEye = eye + eyeOffset;
+    frame.resolutionScale = resolutionScale;
+    const QVector3D viewEye = eye;
     QVector3D viewUp = up.normalized();
     if (viewUp.lengthSquared() < 1e-6f)
         viewUp = QVector3D(0, 0, 1);
@@ -305,6 +337,21 @@ Preview3DSceneFrame HostSceneTranslator::buildFrame(
     frame.forward = fwd;
     frame.fovY = fovY;
     frame.nearPlane = 0.05;
+    frame.asymmetricFov = false;
+    frame.fovLeft = -0.5;
+    frame.fovRight = 0.5;
+    frame.fovUp = 0.5;
+    frame.fovDown = -0.5;
+}
+
+Preview3DSceneFrame HostSceneTranslator::buildFrame(
+        const QVector3D &eye, const QVector3D &target, const QVector3D &up,
+        double fovY, const QSize &viewport, double devicePixelRatio,
+        const VrSettings &settings, double timeSeconds, const QVector3D &eyeOffset)
+{
+    Preview3DSceneFrame frame;
+    setFrameView(frame, eye + eyeOffset, target, up, fovY, viewport,
+                 devicePixelRatio, settings.renderScale);
     frame.roomX0 = m_scene.room.minX;
     frame.roomX1 = m_scene.room.maxX;
     frame.roomY0 = m_scene.room.minY;
@@ -323,32 +370,70 @@ Preview3DSceneFrame HostSceneTranslator::buildFrame(
     frame.environmentLod = (settings.qualityTier == QStringLiteral("raster") &&
                             !m_environmentAsset.isNull()) ? 1 : 0;
     frame.hazeColor = QColor(0, 0, 0);
-    frame.resolutionScale = settings.renderScale;
 
-    for (const MolletonSurface &surface : detectMolletonSurfaces(m_scene))
+    const QImage screenPicture = m_scene.screenPicture.isNull()
+            ? QImage() : m_scene.screenPicture.convertToFormat(QImage::Format_RGB32);
+    frame.screenPicture = screenPicture;
+    for (const ScreenDesc &screen : m_scene.screens)
     {
-        Preview3DMolletonSurfaceSnapshot snap;
-        snap.side = surface.side;
-        snap.center = surface.center;
-        snap.normal = surface.normal;
-        snap.tangent = surface.tangent;
-        snap.width = surface.width;
-        snap.height = surface.height;
-        snap.topZ = surface.topZ;
-        snap.bottomZ = surface.bottomZ;
-        snap.enabled = molletonSideEnabled(m_scene.molletonSides, int(surface.side));
-        frame.molletonSurfaces << snap;
+        if (!screen.placed || screen.width <= 0.0 || screen.height <= 0.0)
+            continue;
+        const QQuaternion rot = screen.rotation();
+        auto addProp = [&](double x, double y, double z,
+                           double w, double d, double h, const QColor &color) {
+            Preview3DPropSnapshot prop;
+            prop.pos = screen.pos + rot.rotatedVector(QVector3D(float(x), float(y), float(z)));
+            prop.rotation = rot;
+            prop.size = QVector3D(float(w), float(d), float(h));
+            prop.color = color;
+            frame.props << prop;
+        };
+        // Frame behind/around the display and a dark panel when no picture is shown.
+        addProp(0.0, -0.03, 0.0, screen.width + 0.06, 0.05, screen.height + 0.06,
+                QColor(44, 48, 56));
+        if (screenPicture.isNull() || !screen.enabled)
+            addProp(0.0, 0.0, 0.0, screen.width, 0.02, screen.height,
+                    QColor(16, 18, 24));
+        if (screenPicture.isNull() || !screen.enabled)
+            continue;
+        Preview3DScreenSnapshot snap;
+        // The screen faces local +Y; seen from the front +X is on the left.
+        for (int i = 0; i < 4; ++i)
+        {
+            snap.corners[i] = screen.pos + rot.rotatedVector(
+                        QVector3D(float((i == 0 || i == 3 ? 0.5 : -0.5) * screen.width),
+                                  0.012f,
+                                  float((i < 2 ? 0.5 : -0.5) * screen.height)));
+        }
+        const double shape = screen.width / screen.height *
+                double(screenPicture.height()) / double(screenPicture.width());
+        if (shape > 1.0)
+            snap.part = QRectF(0.0, 0.5 - 0.5 / shape, 1.0, 1.0 / shape);
+        else
+            snap.part = QRectF(0.5 - 0.5 * shape, 0.0, shape, 1.0);
+        frame.screens << snap;
     }
+
+    frame.molletonSurfaces = m_molletonSurfaces;
+    for (Preview3DMolletonSurfaceSnapshot &snap : frame.molletonSurfaces)
+        snap.enabled = molletonSideEnabled(m_scene.molletonSides, int(snap.side));
 
     m_stats = HostSceneStats();
     m_stats.triangles = 0;
 
+    QHash<int, QSet<int> > linkedPortsByTruss;
+    for (const TrussLinkData &link : m_scene.links)
+    {
+        linkedPortsByTruss[link.a].insert(link.aPort);
+        linkedPortsByTruss[link.b].insert(link.bPort);
+    }
     for (const TrussPiece &t : m_scene.trusses)
     {
         if (!t.visible)
             continue;
         const QList<TrussSegmentData> segs = trussSegments(
-                    t.type, t.profile, t.length, t.width, t.height, t.bayLength, t.rot, t.pos);
+                    t.type, t.profile, t.length, t.width, t.height, t.bayLength,
+                    t.rot, t.pos, linkedPortsByTruss.value(t.id), true);
         for (const TrussSegmentData &s : segs)
         {
             Preview3DTrussSegmentSnapshot snap;
@@ -365,14 +450,41 @@ Preview3DSceneFrame HostSceneTranslator::buildFrame(
     for (const TrussLinkData &link : m_scene.links)
     {
         const TrussPiece *a = nullptr;
+        const TrussPiece *b = nullptr;
         for (const TrussPiece &t : m_scene.trusses)
-            if (t.id == link.a) { a = &t; break; }
-        if (a == nullptr || !a->visible)
+        {
+            if (t.id == link.a) a = &t;
+            if (t.id == link.b) b = &t;
+        }
+        const TrussPiece *source = nullptr;
+        int sourcePort = -1;
+        if (a != nullptr && a->visible)
+        {
+            source = a;
+            sourcePort = link.aPort;
+        }
+        else if (b != nullptr && b->visible)
+        {
+            source = b;
+            sourcePort = link.bPort;
+        }
+        if (source == nullptr)
+            continue;
+        TrussJointData joint;
+        if (!trussJointData(source->type, source->length, source->width, source->height,
+                            source->rot, source->pos, sourcePort,
+                            a != nullptr ? a->width : source->width,
+                            a != nullptr ? a->height : source->height, joint))
             continue;
         Preview3DTrussConnectorSnapshot connector;
-        connector.pos = link.relT + a->pos;
-        connector.direction = a->rot.rotatedVector(QVector3D(1, 0, 0));
-        connector.color = a->color.darker(120);
+        connector.pos = joint.position;
+        connector.direction = joint.direction;
+        connector.rotation = joint.rotation;
+        connector.radius = joint.radius;
+        connector.length = joint.length;
+        connector.width = joint.width;
+        connector.height = joint.height;
+        connector.color = source->color.darker(120);
         frame.trussConnectors << connector;
     }
 
@@ -590,7 +702,6 @@ Preview3DSceneFrame HostSceneTranslator::buildFrame(
             ++m_stats.smokeParticles;
         }
     }
-    Q_UNUSED(viewUp);
     return frame;
 }
 

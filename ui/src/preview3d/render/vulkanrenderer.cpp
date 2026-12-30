@@ -102,6 +102,12 @@ struct P3DUniforms
     float params[4];
 };
 
+struct P3DToneUniforms
+{
+    float params[4];
+    float vignette[4];
+};
+
 struct P3DLight
 {
     float origin[4];
@@ -412,6 +418,8 @@ struct Preview3DVulkanRenderer::Impl
 {
     QSize widthHeight;
     bool initialized = false;
+    bool ownsInstance = true;
+    bool ownsDevice = true;
     bool deviceLost = false;
     bool rayQuery = false;
     bool accelerationStructure = false;
@@ -428,6 +436,8 @@ struct Preview3DVulkanRenderer::Impl
     QString lastError;
     int staticUploads = 0;
     int shadowRenders = 0;
+    bool autoFallbackToRaster = false;
+    int autoSlowFrames = 0;
     double lastGpuMs = 0.0;
 
     VkInstance instance = VK_NULL_HANDLE;
@@ -466,8 +476,10 @@ struct Preview3DVulkanRenderer::Impl
     VkBuffer stagingBuffer = VK_NULL_HANDLE;
     VkDeviceMemory stagingMemory = VK_NULL_HANDLE;
     VkDeviceSize stagingSize = 0;
+    void *stagingMapped = nullptr;
 
     VkSampler hdrSampler = VK_NULL_HANDLE;
+    VkSampler overlaySampler = VK_NULL_HANDLE;
     VkDescriptorSetLayout tonemapSetLayout = VK_NULL_HANDLE;
     VkDescriptorPool descriptorPool = VK_NULL_HANDLE;
     VkDescriptorSet tonemapSet = VK_NULL_HANDLE;
@@ -498,15 +510,26 @@ struct Preview3DVulkanRenderer::Impl
     VkBuffer uboBuffer = VK_NULL_HANDLE;
     VkDeviceMemory uboMemory = VK_NULL_HANDLE;
     void *uboMapped = nullptr;
+    VkBuffer uboBuffer2 = VK_NULL_HANDLE;
+    VkDeviceMemory uboMemory2 = VK_NULL_HANDLE;
+    void *uboMapped2 = nullptr;
+    VkDescriptorSet sceneSet2 = VK_NULL_HANDLE;
+    VkDescriptorSet sceneRtSet2 = VK_NULL_HANDLE;
+    VkDescriptorSet screenSet2 = VK_NULL_HANDLE;
     VkBuffer lightsBuffer = VK_NULL_HANDLE;
     VkDeviceMemory lightsMemory = VK_NULL_HANDLE;
     void *lightsMapped = nullptr;
+    int sceneLightCount = 0;
     VkDescriptorSetLayout volumeSetLayout = VK_NULL_HANDLE;
     VkPipelineLayout volumePipelineLayout = VK_NULL_HANDLE;
     VkDescriptorSet volumeSet = VK_NULL_HANDLE;
     VkBuffer volumeUniformBuffer = VK_NULL_HANDLE;
     VkDeviceMemory volumeUniformMemory = VK_NULL_HANDLE;
     void *volumeUniformMapped = nullptr;
+    VkBuffer volumeUniformBuffer2 = VK_NULL_HANDLE;
+    VkDeviceMemory volumeUniformMemory2 = VK_NULL_HANDLE;
+    void *volumeUniformMapped2 = nullptr;
+    VkDescriptorSet volumeSet2 = VK_NULL_HANDLE;
     VkSampler volumeSampler = VK_NULL_HANDLE;
     VkSampler volumeNoiseSampler = VK_NULL_HANDLE;
     VkSampler volumeDepthSampler = VK_NULL_HANDLE;
@@ -602,6 +625,34 @@ struct Preview3DVulkanRenderer::Impl
         bool valid = false;
     };
     EnvironmentTextures envTextures;
+    EnvTexture defaultOverlay;
+
+    // Direct-to-OpenXR target rendering (second eye + external images/overlay).
+    VkDescriptorSet directToneSet[2] = { VK_NULL_HANDLE, VK_NULL_HANDLE };
+    VkFormat externalFormat = VK_FORMAT_UNDEFINED;
+    VkRenderPass externalRenderPass = VK_NULL_HANDLE;
+    VkPipeline externalTonemapPipeline = VK_NULL_HANDLE;
+    struct TargetView
+    {
+        VkImage image = VK_NULL_HANDLE;
+        VkImageView view = VK_NULL_HANDLE;
+        VkFramebuffer framebuffer = VK_NULL_HANDLE;
+    };
+    std::vector<TargetView> targetViews;
+    struct OverlaySlot
+    {
+        VkImage image = VK_NULL_HANDLE;
+        VkDeviceMemory memory = VK_NULL_HANDLE;
+        VkImageView view = VK_NULL_HANDLE;
+        VkBuffer staging = VK_NULL_HANDLE;
+        VkDeviceMemory stagingMemory = VK_NULL_HANDLE;
+        void *stagingMapped = nullptr;
+        VkDeviceSize stagingCapacity = 0;
+        VkFormat format = VK_FORMAT_UNDEFINED;
+        int width = 0;
+        int height = 0;
+    };
+    OverlaySlot overlaySlots[2];
 
     // The displays: all of them show parts of one picture that changes all the time
     VkPipeline screenPipeline = VK_NULL_HANDLE;
@@ -861,6 +912,7 @@ struct Preview3DVulkanRenderer::Impl
         if (outputMemory) { vkFreeMemory(device, outputMemory, nullptr); outputMemory = VK_NULL_HANDLE; }
         if (depthMemory) { vkFreeMemory(device, depthMemory, nullptr); depthMemory = VK_NULL_HANDLE; }
         if (volumeMemory) { vkFreeMemory(device, volumeMemory, nullptr); volumeMemory = VK_NULL_HANDLE; }
+        if (stagingMapped) { vkUnmapMemory(device, stagingMemory); stagingMapped = nullptr; }
         if (stagingBuffer) { vkDestroyBuffer(device, stagingBuffer, nullptr); stagingBuffer = VK_NULL_HANDLE; }
         if (stagingMemory) { vkFreeMemory(device, stagingMemory, nullptr); stagingMemory = VK_NULL_HANDLE; }
         stagingSize = 0;
@@ -1073,7 +1125,7 @@ struct Preview3DVulkanRenderer::Impl
 
     bool createTonemapResources()
     {
-        VkDescriptorSetLayoutBinding bindings[3]{};
+        VkDescriptorSetLayoutBinding bindings[4]{};
         bindings[0].binding = 0;
         bindings[0].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
         bindings[0].descriptorCount = 1;
@@ -1086,10 +1138,14 @@ struct Preview3DVulkanRenderer::Impl
         bindings[2].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
         bindings[2].descriptorCount = 1;
         bindings[2].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
+        bindings[3].binding = 3;
+        bindings[3].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+        bindings[3].descriptorCount = 1;
+        bindings[3].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
 
         VkDescriptorSetLayoutCreateInfo dsl{};
         dsl.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
-        dsl.bindingCount = 3;
+        dsl.bindingCount = 4;
         dsl.pBindings = bindings;
         if (vkCreateDescriptorSetLayout(device, &dsl, nullptr, &tonemapSetLayout) != VK_SUCCESS)
             return false;
@@ -1113,12 +1169,15 @@ struct Preview3DVulkanRenderer::Impl
         si.maxLod = 1.0f;
         if (vkCreateSampler(device, &si, nullptr, &hdrSampler) != VK_SUCCESS)
             return false;
+        if (vkCreateSampler(device, &si, nullptr, &overlaySampler) != VK_SUCCESS)
+            return false;
 
-        if (!createBuffer(16, VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT,
+        if (!createBuffer(sizeof(P3DToneUniforms), VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT,
                           VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
                           toneUniformBuffer, toneUniformMemory))
             return false;
-        vkMapMemory(device, toneUniformMemory, 0, 16, 0, &toneUniformMapped);
+        vkMapMemory(device, toneUniformMemory, 0, sizeof(P3DToneUniforms), 0, &toneUniformMapped);
+        memset(toneUniformMapped, 0, sizeof(P3DToneUniforms));
 
         VkShaderModule vert = createShaderModule(p3d_fullscreen_vert,
                                                   sizeof(p3d_fullscreen_vert) / sizeof(uint32_t));
@@ -1223,9 +1282,16 @@ struct Preview3DVulkanRenderer::Impl
         VkMemoryRequirements req{};
         vkGetBufferMemoryRequirements(device, stagingBuffer, &req);
         stagingSize = req.size;
+        if (vkMapMemory(device, stagingMemory, 0, stagingSize, 0, &stagingMapped) != VK_SUCCESS)
+        {
+            if (error) *error = QStringLiteral("failed to map Vulkan staging buffer");
+            return false;
+        }
 
         updateTonemapDescriptor();
         updateVolumeDepthDescriptor();
+        updateDirectTonemapDescriptor(0);
+        updateDirectTonemapDescriptor(1);
 
         targetWidth = width;
         targetHeight = height;
@@ -1237,6 +1303,7 @@ struct Preview3DVulkanRenderer::Impl
         if (device == VK_NULL_HANDLE)
             return;
         vkDeviceWaitIdle(device);
+        destroyDirectResources();
         destroyTarget();
         destroyAccelerationStructures();
         if (opaquePipeline) { vkDestroyPipeline(device, opaquePipeline, nullptr); opaquePipeline = VK_NULL_HANDLE; }
@@ -1272,10 +1339,14 @@ struct Preview3DVulkanRenderer::Impl
         if (smokeMemory) { vkFreeMemory(device, smokeMemory, nullptr); smokeMemory = VK_NULL_HANDLE; }
         if (uboBuffer) { vkDestroyBuffer(device, uboBuffer, nullptr); uboBuffer = VK_NULL_HANDLE; }
         if (uboMemory) { vkFreeMemory(device, uboMemory, nullptr); uboMemory = VK_NULL_HANDLE; }
+        if (uboBuffer2) { vkDestroyBuffer(device, uboBuffer2, nullptr); uboBuffer2 = VK_NULL_HANDLE; }
+        if (uboMemory2) { vkFreeMemory(device, uboMemory2, nullptr); uboMemory2 = VK_NULL_HANDLE; }
         if (lightsBuffer) { vkDestroyBuffer(device, lightsBuffer, nullptr); lightsBuffer = VK_NULL_HANDLE; }
         if (lightsMemory) { vkFreeMemory(device, lightsMemory, nullptr); lightsMemory = VK_NULL_HANDLE; }
         if (volumeUniformBuffer) { vkDestroyBuffer(device, volumeUniformBuffer, nullptr); volumeUniformBuffer = VK_NULL_HANDLE; }
         if (volumeUniformMemory) { vkFreeMemory(device, volumeUniformMemory, nullptr); volumeUniformMemory = VK_NULL_HANDLE; }
+        if (volumeUniformBuffer2) { vkDestroyBuffer(device, volumeUniformBuffer2, nullptr); volumeUniformBuffer2 = VK_NULL_HANDLE; }
+        if (volumeUniformMemory2) { vkFreeMemory(device, volumeUniformMemory2, nullptr); volumeUniformMemory2 = VK_NULL_HANDLE; }
         if (densityStagingBuffer) { vkDestroyBuffer(device, densityStagingBuffer, nullptr); densityStagingBuffer = VK_NULL_HANDLE; }
         if (densityStagingMemory) { vkFreeMemory(device, densityStagingMemory, nullptr); densityStagingMemory = VK_NULL_HANDLE; }
         if (densityView) { vkDestroyImageView(device, densityView, nullptr); densityView = VK_NULL_HANDLE; }
@@ -1289,6 +1360,11 @@ struct Preview3DVulkanRenderer::Impl
         if (volumeDepthSampler) { vkDestroySampler(device, volumeDepthSampler, nullptr); volumeDepthSampler = VK_NULL_HANDLE; }
         if (volumePipelineLayout) { vkDestroyPipelineLayout(device, volumePipelineLayout, nullptr); volumePipelineLayout = VK_NULL_HANDLE; }
         if (volumeSetLayout) { vkDestroyDescriptorSetLayout(device, volumeSetLayout, nullptr); volumeSetLayout = VK_NULL_HANDLE; }
+        if (defaultOverlay.view) { vkDestroyImageView(device, defaultOverlay.view, nullptr); defaultOverlay.view = VK_NULL_HANDLE; }
+        if (defaultOverlay.image) { vkDestroyImage(device, defaultOverlay.image, nullptr); defaultOverlay.image = VK_NULL_HANDLE; }
+        if (defaultOverlay.memory) { vkFreeMemory(device, defaultOverlay.memory, nullptr); defaultOverlay.memory = VK_NULL_HANDLE; }
+        defaultOverlay.valid = false;
+        if (overlaySampler) { vkDestroySampler(device, overlaySampler, nullptr); overlaySampler = VK_NULL_HANDLE; }
         if (tonemapPipeline) { vkDestroyPipeline(device, tonemapPipeline, nullptr); tonemapPipeline = VK_NULL_HANDLE; }
         if (tonemapLayout) { vkDestroyPipelineLayout(device, tonemapLayout, nullptr); tonemapLayout = VK_NULL_HANDLE; }
         if (tonemapSetLayout) { vkDestroyDescriptorSetLayout(device, tonemapSetLayout, nullptr); tonemapSetLayout = VK_NULL_HANDLE; }
@@ -1302,7 +1378,8 @@ struct Preview3DVulkanRenderer::Impl
         if (queryPool) { vkDestroyQueryPool(device, queryPool, nullptr); queryPool = VK_NULL_HANDLE; }
         if (fence) { vkDestroyFence(device, fence, nullptr); fence = VK_NULL_HANDLE; }
         if (commandPool) { vkDestroyCommandPool(device, commandPool, nullptr); commandPool = VK_NULL_HANDLE; }
-        vkDestroyDevice(device, nullptr);
+        if (ownsDevice)
+            vkDestroyDevice(device, nullptr);
         device = VK_NULL_HANDLE;
     }
 
@@ -1322,7 +1399,7 @@ struct Preview3DVulkanRenderer::Impl
     void updateTonemapDescriptor();
     void updateVolumeDepthDescriptor();
     bool prepareVolume(const Preview3DSceneFrame &frame, const QMatrix4x4 &vp,
-                       size_t lightCount);
+                       size_t lightCount, int slot = 0, bool updateDensity = true);
     bool uploadGeometry(const Preview3DSceneFrame &frame, int width, int height, QString *error);
     void buildStaticGeometry(const Preview3DSceneFrame &frame, std::vector<P3DVertex> &out,
                              std::vector<P3DVertex> *blendOut = nullptr) const;
@@ -1342,6 +1419,20 @@ struct Preview3DVulkanRenderer::Impl
     bool createInstance(QString *error);
     bool createDevice(QString *error);
     bool createCommands(QString *error);
+    void updateAutoTier(double gpuMs, bool stereo);
+    bool loadExternalDevice(const Preview3DExternalVulkan &context, QString *error);
+    bool ensureExternalTargetResources(VkFormat format, QString *error);
+    VkFramebuffer targetFramebuffer(const Preview3DRenderTarget &target, QString *error);
+    bool ensureOverlaySlot(int slot, int width, int height, VkFormat format, QString *error);
+    void updateDirectTonemapDescriptor(int slot);
+    void destroyDirectResources();
+    bool prepareSceneUniforms(const Preview3DSceneFrame &frame, int width, int height,
+                              int slot, QString *error);
+    void recordFramePasses(VkCommandBuffer cmd, const Preview3DSceneFrame &frame,
+                           int width, int height, int slot,
+                           VkRenderPass outPass, VkFramebuffer outFramebuffer,
+                           VkPipeline tonePipeline, VkDescriptorSet toneSet,
+                           bool copyOutputToStaging, bool uploadDensity, bool uploadScreen);
 };
 
 bool Preview3DVulkanRenderer::Impl::ensureMappedBuffer(VkBuffer &buf, VkDeviceMemory &mem,
@@ -1565,6 +1656,9 @@ bool Preview3DVulkanRenderer::Impl::createSceneResources(QString *error)
     if (!createBuffer(sizeof(P3DUniforms), VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT,
                       VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
                       uboBuffer, uboMemory) ||
+        !createBuffer(sizeof(P3DUniforms), VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT,
+                      VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+                      uboBuffer2, uboMemory2) ||
         !createBuffer(P3D_MAX_LIGHTS * sizeof(P3DLight), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
                       VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
                       lightsBuffer, lightsMemory))
@@ -1573,78 +1667,73 @@ bool Preview3DVulkanRenderer::Impl::createSceneResources(QString *error)
         return false;
     }
     vkMapMemory(device, uboMemory, 0, sizeof(P3DUniforms), 0, &uboMapped);
+    vkMapMemory(device, uboMemory2, 0, sizeof(P3DUniforms), 0, &uboMapped2);
     vkMapMemory(device, lightsMemory, 0, P3D_MAX_LIGHTS * sizeof(P3DLight), 0, &lightsMapped);
 
     VkDescriptorPoolSize poolSizes[4]{};
     poolSizes[0].type = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-    poolSizes[0].descriptorCount = 64;
+    poolSizes[0].descriptorCount = 128;
     poolSizes[1].type = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
-    poolSizes[1].descriptorCount = 8;
+    poolSizes[1].descriptorCount = 32;
     poolSizes[2].type = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
-    poolSizes[2].descriptorCount = 4;
+    poolSizes[2].descriptorCount = 16;
     poolSizes[3].type = VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR;
-    poolSizes[3].descriptorCount = 4;
+    poolSizes[3].descriptorCount = 8;
     VkDescriptorPoolCreateInfo dpi{};
     dpi.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
-    dpi.maxSets = 8;
+    dpi.maxSets = 20;
     dpi.poolSizeCount = 4;
     dpi.pPoolSizes = poolSizes;
     if (!checkVk(vkCreateDescriptorPool(device, &dpi, nullptr, &descriptorPool),
                  "vkCreateDescriptorPool", error))
         return false;
 
-    VkDescriptorSetAllocateInfo dsai{};
-    dsai.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
-    dsai.descriptorPool = descriptorPool;
-    dsai.descriptorSetCount = 1;
-    dsai.pSetLayouts = &sceneSetLayout;
-    if (!checkVk(vkAllocateDescriptorSets(device, &dsai, &sceneSet),
-                 "vkAllocateDescriptorSets", error))
+    auto allocateSet = [&](VkDescriptorSetLayout layout, VkDescriptorSet &set) {
+        VkDescriptorSetAllocateInfo ai{};
+        ai.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
+        ai.descriptorPool = descriptorPool;
+        ai.descriptorSetCount = 1;
+        ai.pSetLayouts = &layout;
+        return checkVk(vkAllocateDescriptorSets(device, &ai, &set),
+                       "vkAllocateDescriptorSets", error);
+    };
+    if (!allocateSet(sceneSetLayout, sceneSet) ||
+        !allocateSet(sceneSetLayout, sceneSet2))
         return false;
-    if (sceneRtSetLayout != VK_NULL_HANDLE)
-    {
-        VkDescriptorSetAllocateInfo rtai{};
-        rtai.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
-        rtai.descriptorPool = descriptorPool;
-        rtai.descriptorSetCount = 1;
-        rtai.pSetLayouts = &sceneRtSetLayout;
-        if (!checkVk(vkAllocateDescriptorSets(device, &rtai, &sceneRtSet),
-                     "vkAllocateDescriptorSets(rt)", error))
-            return false;
-    }
-
-    VkDescriptorSetAllocateInfo tai{};
-    tai.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
-    tai.descriptorPool = descriptorPool;
-    tai.descriptorSetCount = 1;
-    tai.pSetLayouts = &tonemapSetLayout;
-    if (!checkVk(vkAllocateDescriptorSets(device, &tai, &tonemapSet),
-                 "vkAllocateDescriptorSets(tonemap)", error))
+    if (sceneRtSetLayout != VK_NULL_HANDLE &&
+        (!allocateSet(sceneRtSetLayout, sceneRtSet) ||
+         !allocateSet(sceneRtSetLayout, sceneRtSet2)))
+        return false;
+    if (!allocateSet(tonemapSetLayout, tonemapSet) ||
+        !allocateSet(tonemapSetLayout, directToneSet[0]) ||
+        !allocateSet(tonemapSetLayout, directToneSet[1]))
         return false;
 
     VkDescriptorBufferInfo uboInfo{ uboBuffer, 0, sizeof(P3DUniforms) };
+    VkDescriptorBufferInfo uboInfo2{ uboBuffer2, 0, sizeof(P3DUniforms) };
     VkDescriptorBufferInfo lightInfo{ lightsBuffer, 0, P3D_MAX_LIGHTS * sizeof(P3DLight) };
-    VkWriteDescriptorSet writes[4]{};
-    writes[0].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-    writes[0].dstSet = sceneSet;
-    writes[0].dstBinding = 0;
-    writes[0].descriptorCount = 1;
-    writes[0].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
-    writes[0].pBufferInfo = &uboInfo;
-    writes[1].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-    writes[1].dstSet = sceneSet;
-    writes[1].dstBinding = 1;
-    writes[1].descriptorCount = 1;
-    writes[1].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
-    writes[1].pBufferInfo = &lightInfo;
-    vkUpdateDescriptorSets(device, 2, writes, 0, nullptr);
+    auto writeSceneDescriptors = [&](VkDescriptorSet set, VkDescriptorBufferInfo &ubo) {
+        VkWriteDescriptorSet writes[2]{};
+        writes[0].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+        writes[0].dstSet = set;
+        writes[0].dstBinding = 0;
+        writes[0].descriptorCount = 1;
+        writes[0].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
+        writes[0].pBufferInfo = &ubo;
+        writes[1].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+        writes[1].dstSet = set;
+        writes[1].dstBinding = 1;
+        writes[1].descriptorCount = 1;
+        writes[1].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+        writes[1].pBufferInfo = &lightInfo;
+        vkUpdateDescriptorSets(device, 2, writes, 0, nullptr);
+    };
+    writeSceneDescriptors(sceneSet, uboInfo);
+    writeSceneDescriptors(sceneSet2, uboInfo2);
     if (sceneRtSet != VK_NULL_HANDLE)
     {
-        writes[2] = writes[0];
-        writes[2].dstSet = sceneRtSet;
-        writes[3] = writes[1];
-        writes[3].dstSet = sceneRtSet;
-        vkUpdateDescriptorSets(device, 2, &writes[2], 0, nullptr);
+        writeSceneDescriptors(sceneRtSet, uboInfo);
+        writeSceneDescriptors(sceneRtSet2, uboInfo2);
     }
 
     VkSamplerCreateInfo samplerInfo{};
@@ -1662,6 +1751,10 @@ bool Preview3DVulkanRenderer::Impl::createSceneResources(QString *error)
     QImage white(1, 1, QImage::Format_RGBA8888);
     white.fill(Qt::white);
     if (!createEnvironmentTexture(white, envTextures.white, error))
+        return false;
+    QImage transparent(1, 1, QImage::Format_ARGB32_Premultiplied);
+    transparent.fill(Qt::transparent);
+    if (!createEnvironmentTexture(transparent, defaultOverlay, error))
         return false;
     updateEnvironmentTextureDescriptors();
 
@@ -1728,28 +1821,32 @@ bool Preview3DVulkanRenderer::Impl::createSceneResources(QString *error)
 
 bool Preview3DVulkanRenderer::Impl::createScreenResources(QString *error)
 {
-    VkDescriptorSetAllocateInfo dsai{};
-    dsai.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
-    dsai.descriptorPool = descriptorPool;
-    dsai.descriptorSetCount = 1;
-    dsai.pSetLayouts = &sceneSetLayout;
-    if (!checkVk(vkAllocateDescriptorSets(device, &dsai, &screenSet),
-                 "vkAllocateDescriptorSets(screens)", error))
-        return false;
-    VkDescriptorBufferInfo uboInfo{ uboBuffer, 0, sizeof(P3DUniforms) };
-    VkDescriptorBufferInfo lightInfo{ lightsBuffer, 0, P3D_MAX_LIGHTS * sizeof(P3DLight) };
-    VkWriteDescriptorSet writes[2]{};
-    writes[0].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-    writes[0].dstSet = screenSet;
-    writes[0].dstBinding = 0;
-    writes[0].descriptorCount = 1;
-    writes[0].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
-    writes[0].pBufferInfo = &uboInfo;
-    writes[1] = writes[0];
-    writes[1].dstBinding = 1;
-    writes[1].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
-    writes[1].pBufferInfo = &lightInfo;
-    vkUpdateDescriptorSets(device, 2, writes, 0, nullptr);
+    for (int slot = 0; slot < 2; ++slot)
+    {
+        VkDescriptorSet &set = slot == 0 ? screenSet : screenSet2;
+        VkDescriptorSetAllocateInfo dsai{};
+        dsai.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
+        dsai.descriptorPool = descriptorPool;
+        dsai.descriptorSetCount = 1;
+        dsai.pSetLayouts = &sceneSetLayout;
+        if (!checkVk(vkAllocateDescriptorSets(device, &dsai, &set),
+                     "vkAllocateDescriptorSets(screens)", error))
+            return false;
+        VkDescriptorBufferInfo uboInfo{ slot == 0 ? uboBuffer : uboBuffer2, 0, sizeof(P3DUniforms) };
+        VkDescriptorBufferInfo lightInfo{ lightsBuffer, 0, P3D_MAX_LIGHTS * sizeof(P3DLight) };
+        VkWriteDescriptorSet writes[2]{};
+        writes[0].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+        writes[0].dstSet = set;
+        writes[0].dstBinding = 0;
+        writes[0].descriptorCount = 1;
+        writes[0].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
+        writes[0].pBufferInfo = &uboInfo;
+        writes[1] = writes[0];
+        writes[1].dstBinding = 1;
+        writes[1].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+        writes[1].pBufferInfo = &lightInfo;
+        vkUpdateDescriptorSets(device, 2, writes, 0, nullptr);
+    }
 
     VkSamplerCreateInfo info{};
     info.sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO;
@@ -1870,14 +1967,24 @@ bool Preview3DVulkanRenderer::Impl::createScreenTexture(const QSize &size, QStri
         info.imageView = screenTexture.view;
         info.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
     }
-    VkWriteDescriptorSet write{};
-    write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-    write.dstSet = screenSet;
-    write.dstBinding = 3;
-    write.descriptorCount = P3D_MAX_ENV_TEXTURES;
-    write.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-    write.pImageInfo = infos;
-    vkUpdateDescriptorSets(device, 1, &write, 0, nullptr);
+    VkDescriptorSet screenSets[2] = { screenSet, screenSet2 };
+    VkWriteDescriptorSet writes[2]{};
+    int count = 0;
+    for (VkDescriptorSet set : screenSets)
+    {
+        if (set == VK_NULL_HANDLE)
+            continue;
+        writes[count] = VkWriteDescriptorSet{};
+        writes[count].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+        writes[count].dstSet = set;
+        writes[count].dstBinding = 3;
+        writes[count].descriptorCount = P3D_MAX_ENV_TEXTURES;
+        writes[count].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+        writes[count].pImageInfo = infos;
+        ++count;
+    }
+    if (count > 0)
+        vkUpdateDescriptorSets(device, uint32_t(count), writes, 0, nullptr);
     return true;
 }
 
@@ -2035,13 +2142,18 @@ bool Preview3DVulkanRenderer::Impl::createVolumeResources(QString *error)
 
     if (!createBuffer(sizeof(P3DVolumeUniforms), VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT,
                       VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
-                      volumeUniformBuffer, volumeUniformMemory))
+                      volumeUniformBuffer, volumeUniformMemory) ||
+        !createBuffer(sizeof(P3DVolumeUniforms), VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT,
+                      VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+                      volumeUniformBuffer2, volumeUniformMemory2))
     {
         if (error) *error = QStringLiteral("failed to allocate volume uniform buffer");
         return false;
     }
     vkMapMemory(device, volumeUniformMemory, 0, sizeof(P3DVolumeUniforms), 0, &volumeUniformMapped);
+    vkMapMemory(device, volumeUniformMemory2, 0, sizeof(P3DVolumeUniforms), 0, &volumeUniformMapped2);
     memset(volumeUniformMapped, 0, sizeof(P3DVolumeUniforms));
+    memset(volumeUniformMapped2, 0, sizeof(P3DVolumeUniforms));
 
     const size_t densityBytes = size_t(P3D_DENSITY_X) * P3D_DENSITY_Y * P3D_DENSITY_Z * 2;
     if (!createImage3D(P3D_DENSITY_X, P3D_DENSITY_Y, P3D_DENSITY_Z, VK_FORMAT_R16_UNORM,
@@ -2093,17 +2205,24 @@ bool Preview3DVulkanRenderer::Impl::createVolumeResources(QString *error)
         return false;
     }
 
-    VkDescriptorSetAllocateInfo dsai{};
-    dsai.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
-    dsai.descriptorPool = descriptorPool;
-    dsai.descriptorSetCount = 1;
-    dsai.pSetLayouts = &volumeSetLayout;
-    if (!checkVk(vkAllocateDescriptorSets(device, &dsai, &volumeSet),
-                 "vkAllocateDescriptorSets(volume)", error))
-        return false;
+    for (int slot = 0; slot < 2; ++slot)
+    {
+        VkDescriptorSet &set = slot == 0 ? volumeSet : volumeSet2;
+        VkDescriptorSetAllocateInfo dsai{};
+        dsai.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
+        dsai.descriptorPool = descriptorPool;
+        dsai.descriptorSetCount = 1;
+        dsai.pSetLayouts = &volumeSetLayout;
+        if (!checkVk(vkAllocateDescriptorSets(device, &dsai, &set),
+                     "vkAllocateDescriptorSets(volume)", error))
+            return false;
+    }
 
     VkDescriptorBufferInfo lightInfo{ lightsBuffer, 0, P3D_MAX_LIGHTS * sizeof(P3DLight) };
-    VkDescriptorBufferInfo volumeInfo{ volumeUniformBuffer, 0, sizeof(P3DVolumeUniforms) };
+    VkDescriptorBufferInfo volumeInfo[2] = {
+        { volumeUniformBuffer, 0, sizeof(P3DVolumeUniforms) },
+        { volumeUniformBuffer2, 0, sizeof(P3DVolumeUniforms) }
+    };
     VkDescriptorImageInfo densityInfo{};
     densityInfo.sampler = volumeSampler;
     densityInfo.imageView = densityView;
@@ -2112,32 +2231,36 @@ bool Preview3DVulkanRenderer::Impl::createVolumeResources(QString *error)
     noiseInfo.sampler = volumeNoiseSampler;
     noiseInfo.imageView = noiseView;
     noiseInfo.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-    VkWriteDescriptorSet writes[4]{};
-    writes[0].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-    writes[0].dstSet = volumeSet;
-    writes[0].dstBinding = 1;
-    writes[0].descriptorCount = 1;
-    writes[0].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
-    writes[0].pBufferInfo = &lightInfo;
-    writes[1].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-    writes[1].dstSet = volumeSet;
-    writes[1].dstBinding = 2;
-    writes[1].descriptorCount = 1;
-    writes[1].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
-    writes[1].pBufferInfo = &volumeInfo;
-    writes[2].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-    writes[2].dstSet = volumeSet;
-    writes[2].dstBinding = 3;
-    writes[2].descriptorCount = 1;
-    writes[2].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-    writes[2].pImageInfo = &densityInfo;
-    writes[3].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-    writes[3].dstSet = volumeSet;
-    writes[3].dstBinding = 4;
-    writes[3].descriptorCount = 1;
-    writes[3].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-    writes[3].pImageInfo = &noiseInfo;
-    vkUpdateDescriptorSets(device, 4, writes, 0, nullptr);
+    VkDescriptorSet sets[2] = { volumeSet, volumeSet2 };
+    for (int slot = 0; slot < 2; ++slot)
+    {
+        VkWriteDescriptorSet writes[4]{};
+        writes[0].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+        writes[0].dstSet = sets[slot];
+        writes[0].dstBinding = 1;
+        writes[0].descriptorCount = 1;
+        writes[0].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+        writes[0].pBufferInfo = &lightInfo;
+        writes[1].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+        writes[1].dstSet = sets[slot];
+        writes[1].dstBinding = 2;
+        writes[1].descriptorCount = 1;
+        writes[1].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
+        writes[1].pBufferInfo = &volumeInfo[slot];
+        writes[2].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+        writes[2].dstSet = sets[slot];
+        writes[2].dstBinding = 3;
+        writes[2].descriptorCount = 1;
+        writes[2].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+        writes[2].pImageInfo = &densityInfo;
+        writes[3].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+        writes[3].dstSet = sets[slot];
+        writes[3].dstBinding = 4;
+        writes[3].descriptorCount = 1;
+        writes[3].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+        writes[3].pImageInfo = &noiseInfo;
+        vkUpdateDescriptorSets(device, 4, writes, 0, nullptr);
+    }
 
     VkShaderModule vert = createShaderModule(p3d_fullscreen_vert,
                                               sizeof(p3d_fullscreen_vert) / sizeof(uint32_t));
@@ -2172,14 +2295,24 @@ void Preview3DVulkanRenderer::Impl::updateVolumeDepthDescriptor()
     depthInfo.sampler = volumeDepthSampler;
     depthInfo.imageView = depthView;
     depthInfo.imageLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
-    VkWriteDescriptorSet write{};
-    write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-    write.dstSet = volumeSet;
-    write.dstBinding = 0;
-    write.descriptorCount = 1;
-    write.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-    write.pImageInfo = &depthInfo;
-    vkUpdateDescriptorSets(device, 1, &write, 0, nullptr);
+    VkDescriptorSet sets[2] = { volumeSet, volumeSet2 };
+    VkWriteDescriptorSet writes[2]{};
+    int count = 0;
+    for (VkDescriptorSet set : sets)
+    {
+        if (set == VK_NULL_HANDLE)
+            continue;
+        writes[count] = VkWriteDescriptorSet{};
+        writes[count].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+        writes[count].dstSet = set;
+        writes[count].dstBinding = 0;
+        writes[count].descriptorCount = 1;
+        writes[count].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+        writes[count].pImageInfo = &depthInfo;
+        ++count;
+    }
+    if (count > 0)
+        vkUpdateDescriptorSets(device, uint32_t(count), writes, 0, nullptr);
 }
 
 void Preview3DVulkanRenderer::Impl::updateTonemapDescriptor()
@@ -2195,8 +2328,12 @@ void Preview3DVulkanRenderer::Impl::updateTonemapDescriptor()
     volumeInfo.sampler = hdrSampler;
     volumeInfo.imageView = volumeView;
     volumeInfo.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-    VkDescriptorBufferInfo bufferInfo{ toneUniformBuffer, 0, 16 };
-    VkWriteDescriptorSet writes[3]{};
+    VkDescriptorImageInfo overlayInfo{};
+    overlayInfo.sampler = overlaySampler;
+    overlayInfo.imageView = defaultOverlay.view;
+    overlayInfo.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    VkDescriptorBufferInfo bufferInfo{ toneUniformBuffer, 0, sizeof(P3DToneUniforms) };
+    VkWriteDescriptorSet writes[4]{};
     writes[0].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
     writes[0].dstSet = tonemapSet;
     writes[0].dstBinding = 0;
@@ -2215,7 +2352,13 @@ void Preview3DVulkanRenderer::Impl::updateTonemapDescriptor()
     writes[2].descriptorCount = 1;
     writes[2].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
     writes[2].pImageInfo = &volumeInfo;
-    vkUpdateDescriptorSets(device, 3, writes, 0, nullptr);
+    writes[3].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+    writes[3].dstSet = tonemapSet;
+    writes[3].dstBinding = 3;
+    writes[3].descriptorCount = 1;
+    writes[3].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+    writes[3].pImageInfo = &overlayInfo;
+    vkUpdateDescriptorSets(device, 4, writes, 0, nullptr);
 }
 
 namespace
@@ -2515,21 +2658,24 @@ void Preview3DVulkanRenderer::Impl::updateEnvironmentTextureDescriptors()
         infos[i].imageView = tex->view;
         infos[i].imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
     }
-    VkWriteDescriptorSet writes[2]{};
-    writes[0].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-    writes[0].dstSet = sceneSet;
-    writes[0].dstBinding = 3;
-    writes[0].descriptorCount = P3D_MAX_ENV_TEXTURES;
-    writes[0].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-    writes[0].pImageInfo = infos;
-    int count = 1;
-    if (sceneRtSet != VK_NULL_HANDLE)
+    VkDescriptorSet sets[4] = { sceneSet, sceneSet2, sceneRtSet, sceneRtSet2 };
+    VkWriteDescriptorSet writes[4]{};
+    int count = 0;
+    for (VkDescriptorSet set : sets)
     {
-        writes[1] = writes[0];
-        writes[1].dstSet = sceneRtSet;
-        count = 2;
+        if (set == VK_NULL_HANDLE)
+            continue;
+        writes[count] = VkWriteDescriptorSet{};
+        writes[count].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+        writes[count].dstSet = set;
+        writes[count].dstBinding = 3;
+        writes[count].descriptorCount = P3D_MAX_ENV_TEXTURES;
+        writes[count].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+        writes[count].pImageInfo = infos;
+        ++count;
     }
-    vkUpdateDescriptorSets(device, uint32_t(count), writes, 0, nullptr);
+    if (count > 0)
+        vkUpdateDescriptorSets(device, uint32_t(count), writes, 0, nullptr);
 }
 
 bool Preview3DVulkanRenderer::Impl::ensureEnvironmentTextures(
@@ -2640,6 +2786,26 @@ void Preview3DVulkanRenderer::Impl::buildStaticGeometry(
         const QVector4D color = srgbToLinear(seg.color.darker(seg.chord ? 100 : 130));
         appendCylinder(out, (seg.a + seg.b) * 0.5f, rot, qMax(0.008, seg.radius),
                        len, color, 6);
+    }
+    for (const Preview3DTrussConnectorSnapshot &connector : frame.trussConnectors)
+    {
+        const QVector3D dir = connector.direction.normalized();
+        const QVector4D color = srgbToLinear(connector.color);
+        if (connector.width > 0.001 && connector.height > 0.001)
+        {
+            QQuaternion rot = connector.rotation;
+            if (QVector3D::dotProduct(rot.rotatedVector(QVector3D(1, 0, 0)), dir) < 0.95f)
+                rot = QQuaternion::rotationTo(QVector3D(1, 0, 0), dir);
+            appendBox(out, connector.pos, rot,
+                      QVector3D(float(connector.length), float(connector.width),
+                                float(connector.height)), color);
+        }
+        else
+        {
+            const QQuaternion rot = QQuaternion::rotationTo(QVector3D(0, 1, 0), dir);
+            appendCylinder(out, connector.pos, rot, connector.radius,
+                           connector.length, color, 12);
+        }
     }
     for (const Preview3DMolletonSurfaceSnapshot &surface : frame.molletonSurfaces)
         appendMolletonCurtain(out, surface);
@@ -3153,6 +3319,8 @@ void Preview3DVulkanRenderer::Impl::buildUnlitGeometry(
 bool Preview3DVulkanRenderer::Impl::uploadGeometry(
         const Preview3DSceneFrame &frame, int width, int height, QString *error)
 {
+    Q_UNUSED(width);
+    Q_UNUSED(height);
     const bool envActive = environmentActive(frame);
     if (envActive)
     {
@@ -3201,6 +3369,25 @@ bool Preview3DVulkanRenderer::Impl::uploadGeometry(
         ssig = hashFloat(ssig, float(seg.radius));
         ssig = hashCombine(ssig, quint64(seg.color.rgba()));
         ssig = hashCombine(ssig, seg.chord ? 1 : 0);
+    }
+    ssig = hashCombine(ssig, quint64(frame.trussConnectors.size()));
+    for (const Preview3DTrussConnectorSnapshot &connector : frame.trussConnectors)
+    {
+        ssig = hashFloat(ssig, connector.pos.x());
+        ssig = hashFloat(ssig, connector.pos.y());
+        ssig = hashFloat(ssig, connector.pos.z());
+        ssig = hashFloat(ssig, connector.direction.x());
+        ssig = hashFloat(ssig, connector.direction.y());
+        ssig = hashFloat(ssig, connector.direction.z());
+        ssig = hashFloat(ssig, connector.rotation.scalar());
+        ssig = hashFloat(ssig, connector.rotation.x());
+        ssig = hashFloat(ssig, connector.rotation.y());
+        ssig = hashFloat(ssig, connector.rotation.z());
+        ssig = hashFloat(ssig, connector.radius);
+        ssig = hashFloat(ssig, connector.length);
+        ssig = hashFloat(ssig, connector.width);
+        ssig = hashFloat(ssig, connector.height);
+        ssig = hashCombine(ssig, quint64(connector.color.rgba()));
     }
     ssig = hashCombine(ssig, quint64(frame.molletonSurfaces.size()));
     for (const Preview3DMolletonSurfaceSnapshot &surface : frame.molletonSurfaces)
@@ -3264,6 +3451,8 @@ bool Preview3DVulkanRenderer::Impl::uploadGeometry(
 
     if (!staticValid || ssig != staticSignature)
     {
+        autoFallbackToRaster = false;
+        autoSlowFrames = 0;
         std::vector<P3DVertex> verts, blendVerts;
         buildStaticGeometry(frame, verts, &blendVerts);
         VkBufferUsageFlags rtUsage = accelerationStructure
@@ -3334,13 +3523,39 @@ bool Preview3DVulkanRenderer::Impl::uploadGeometry(
     beamVertexCount = int(beams.size());
     smokeVertexCount = int(smoke.size());
 
+    if (requestedTier == Tier::Auto)
+    {
+        // Ray traced shadows/AO are great for normal scenes, but full ray query
+        // over huge overlapping truss geometry can miss the VR frame budget.
+        // Auto keeps RT whenever it is fast enough and falls back to the high
+        // quality raster lighting path for extreme scenes.
+        const qint64 totalVerts = qint64(staticVertexCount) + qint64(fixtureVertexCount);
+        const bool heavyGeometry = totalVerts > 400000 ||
+                frame.trussSegments.size() > 600;
+        const bool canRayTrace = rayQuery && accelerationStructure &&
+                rtPipeline != VK_NULL_HANDLE;
+        activeTier = (canRayTrace && !heavyGeometry && !autoFallbackToRaster)
+                ? Tier::RtHw : Tier::Raster;
+    }
+
     std::vector<P3DLight> lights;
     buildLights(frame, lights);
+    sceneLightCount = int(lights.size());
     if (!lights.empty())
         memcpy(lightsMapped, lights.data(), lights.size() * sizeof(P3DLight));
+    return true;
+}
 
-    QMatrix4x4 view;
-    view.lookAt(frame.eye, frame.target, frame.up.normalized());
+bool Preview3DVulkanRenderer::Impl::prepareSceneUniforms(
+        const Preview3DSceneFrame &frame, int width, int height, int slot,
+        QString *error)
+{
+    Q_UNUSED(error);
+    const QMatrix4x4 view = [&]() {
+        QMatrix4x4 m;
+        m.lookAt(frame.eye, frame.target, frame.up.normalized());
+        return m;
+    }();
     const double aspect = (height > 0) ? double(width) / double(height) : 1.0;
     const double fov = qBound(0.1, double(frame.fovY), 3.0);
     const double f = 1.0 / qTan(fov * 0.5);
@@ -3376,23 +3591,24 @@ bool Preview3DVulkanRenderer::Impl::uploadGeometry(
     uniforms.cameraPos[2] = frame.eye.z();
     uniforms.cameraPos[3] = 1.0f;
     uniforms.ambient[0] = float(qBound(0.0, double(frame.ambient), 1.0));
-    uniforms.ambient[1] = 0.0f;
-    uniforms.ambient[2] = 0.0f;
-    uniforms.ambient[3] = 0.0f;
     uniforms.params[0] = 1.1f;
-    uniforms.params[1] = float(lights.size());
+    uniforms.params[1] = float(sceneLightCount);
     uniforms.params[2] = float(qBound(0.0, double(frame.environmentOpacity), 1.0));
     uniforms.params[3] = useRayQueryPipeline ? 1.0f : 0.0f;
-    memcpy(uboMapped, &uniforms, sizeof(uniforms));
-    prepareVolume(frame, vp, lights.size());
+    void *mapped = slot == 0 ? uboMapped : uboMapped2;
+    if (mapped != nullptr)
+        memcpy(mapped, &uniforms, sizeof(uniforms));
+    prepareVolume(frame, vp, size_t(sceneLightCount), slot, slot == 0);
     return true;
 }
 
 bool Preview3DVulkanRenderer::Impl::prepareVolume(
-        const Preview3DSceneFrame &frame, const QMatrix4x4 &vp, size_t lightCount)
+        const Preview3DSceneFrame &frame, const QMatrix4x4 &vp, size_t lightCount,
+        int slot, bool updateDensity)
 {
     volumeActive = false;
-    if (volumeUniformMapped == nullptr || densityStagingMapped == nullptr ||
+    void *volumeMapped = slot == 0 ? volumeUniformMapped : volumeUniformMapped2;
+    if (volumeMapped == nullptr || densityStagingMapped == nullptr ||
         volumeSet == VK_NULL_HANDLE)
         return false;
     P3DVolumeUniforms u{};
@@ -3432,8 +3648,8 @@ bool Preview3DVulkanRenderer::Impl::prepareVolume(
     u.grid[2] = float(P3D_DENSITY_Z);
     u.grid[3] = 0.42f;
     volumeActive = active;
-    memcpy(volumeUniformMapped, &u, sizeof(u));
-    if (!active)
+    memcpy(volumeMapped, &u, sizeof(u));
+    if (!active || !updateDensity)
         return true;
 
     const float roomW = float(frame.roomX1 - frame.roomX0);
@@ -3699,14 +3915,22 @@ void Preview3DVulkanRenderer::Impl::updateRayQueryDescriptors()
     asInfo.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET_ACCELERATION_STRUCTURE_KHR;
     asInfo.accelerationStructureCount = 1;
     asInfo.pAccelerationStructures = &tlas;
-    VkWriteDescriptorSet write{};
-    write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-    write.pNext = &asInfo;
-    write.dstSet = sceneRtSet;
-    write.dstBinding = 2;
-    write.descriptorCount = 1;
-    write.descriptorType = VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR;
-    vkUpdateDescriptorSets(device, 1, &write, 0, nullptr);
+    VkDescriptorSet sets[2] = { sceneRtSet, sceneRtSet2 };
+    VkWriteDescriptorSet writes[2]{};
+    int count = 0;
+    for (VkDescriptorSet set : sets)
+    {
+        if (set == VK_NULL_HANDLE)
+            continue;
+        VkWriteDescriptorSet &write = writes[count++];
+        write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+        write.pNext = &asInfo;
+        write.dstSet = set;
+        write.dstBinding = 2;
+        write.descriptorCount = 1;
+        write.descriptorType = VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR;
+    }
+    vkUpdateDescriptorSets(device, uint32_t(count), writes, 0, nullptr);
 }
 
 bool Preview3DVulkanRenderer::Impl::buildAccelerationStructures(
@@ -4213,6 +4437,8 @@ bool Preview3DVulkanRenderer::initialize(QString *error)
         return true;
     m_impl->deviceLost = false;
     m_impl->lastError.clear();
+    m_impl->ownsInstance = true;
+    m_impl->ownsDevice = true;
 
     if (!m_impl->createInstance(error) ||
         !m_impl->createDevice(error) ||
@@ -4247,22 +4473,635 @@ bool Preview3DVulkanRenderer::initialize(QString *error)
     return true;
 }
 
+bool Preview3DVulkanRenderer::initializeWithExternalDevice(
+        const Preview3DExternalVulkan &context, QString *error)
+{
+    if (m_impl->initialized)
+        return true;
+    m_impl->lastError.clear();
+    if (!m_impl->loadExternalDevice(context, error) ||
+        !m_impl->createRenderPasses() ||
+        !m_impl->createTonemapResources() ||
+        !m_impl->createSceneResources(error) ||
+        !m_impl->createVolumeResources(error))
+    {
+        if (error != nullptr && error->isEmpty())
+            *error = QStringLiteral("Vulkan renderer initialization failed");
+        shutdown();
+        return false;
+    }
+    if (m_impl->requestedTier == Tier::Auto)
+    {
+        if (m_impl->rayQuery && m_impl->accelerationStructure)
+            m_impl->activeTier = Tier::RtHw;
+        else
+            m_impl->activeTier = Tier::Raster;
+    }
+    else
+    {
+        if (m_impl->requestedTier == Tier::RtHw || m_impl->requestedTier == Tier::RtReduced)
+            m_impl->activeTier = (m_impl->rayQuery && m_impl->accelerationStructure)
+                    ? m_impl->requestedTier : Tier::Raster;
+        else
+            m_impl->activeTier = Tier::Raster;
+    }
+    m_impl->initialized = true;
+    return true;
+}
+
 void Preview3DVulkanRenderer::shutdown()
 {
     if (m_impl == nullptr)
         return;
     m_impl->destroyDeviceObjects();
-    if (m_impl->instance != VK_NULL_HANDLE)
-    {
+    if (m_impl->instance != VK_NULL_HANDLE && m_impl->ownsInstance)
         vkDestroyInstance(m_impl->instance, nullptr);
-        m_impl->instance = VK_NULL_HANDLE;
-    }
+    m_impl->instance = VK_NULL_HANDLE;
     m_impl->initialized = false;
 }
 
 bool Preview3DVulkanRenderer::isInitialized() const
 {
     return m_impl != nullptr && m_impl->initialized;
+}
+
+void Preview3DVulkanRenderer::Impl::recordFramePasses(
+        VkCommandBuffer cmd, const Preview3DSceneFrame &frame, int width, int height,
+        int slot, VkRenderPass outPass, VkFramebuffer outFramebuffer,
+        VkPipeline tonePipeline, VkDescriptorSet toneSet,
+        bool copyOutputToStaging, bool uploadDensity, bool uploadScreen)
+{
+    const VkDescriptorSet baseSet = slot == 0 ? sceneSet : sceneSet2;
+    const VkDescriptorSet rtSet = slot == 0 ? sceneRtSet : sceneRtSet2;
+    const VkDescriptorSet screenBaseSet = slot == 0 ? screenSet : screenSet2;
+    const VkDescriptorSet volumeBaseSet = slot == 0 ? volumeSet : volumeSet2;
+    if (uploadDensity && volumeActive && densityDirty)
+    {
+        VkImageMemoryBarrier densityBarrier{};
+        densityBarrier.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+        densityBarrier.oldLayout = densityInitialized
+                ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL
+                : VK_IMAGE_LAYOUT_UNDEFINED;
+        densityBarrier.newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+        densityBarrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        densityBarrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        densityBarrier.image = densityImage;
+        densityBarrier.subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
+        densityBarrier.srcAccessMask = densityInitialized
+                ? VK_ACCESS_SHADER_READ_BIT : 0;
+        densityBarrier.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+        vkCmdPipelineBarrier(cmd,
+                             densityInitialized ? VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT
+                                                        : VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
+                             VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0, nullptr, 1,
+                             &densityBarrier);
+        VkBufferImageCopy densityCopy{};
+        densityCopy.imageSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 };
+        densityCopy.imageExtent = { uint32_t(P3D_DENSITY_X), uint32_t(P3D_DENSITY_Y),
+                                    uint32_t(P3D_DENSITY_Z) };
+        vkCmdCopyBufferToImage(cmd, densityStagingBuffer, densityImage,
+                               VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &densityCopy);
+        densityBarrier.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+        densityBarrier.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+        densityBarrier.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+        densityBarrier.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+        vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                             VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0, 0, nullptr, 0, nullptr, 1,
+                             &densityBarrier);
+        densityInitialized = true;
+        densityDirty = false;
+    }
+
+    if (uploadScreen && screenVertexCount > 0 && screenDirty)
+        copyScreenPicture(cmd);
+
+    VkClearValue clearValues[2]{};
+    clearValues[0].color.float32[0] = frame.hazeColor.redF() * 0.3f;
+    clearValues[0].color.float32[1] = frame.hazeColor.greenF() * 0.3f;
+    clearValues[0].color.float32[2] = frame.hazeColor.blueF() * 0.3f;
+    clearValues[0].color.float32[3] = frame.transparentBackground ? 0.0f : 1.0f;
+    clearValues[1].depthStencil.depth = 1.0f;
+    clearValues[1].depthStencil.stencil = 0;
+
+    VkRenderPassBeginInfo rpbi{};
+    rpbi.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
+    rpbi.renderPass = hdrRenderPass;
+    rpbi.framebuffer = hdrFramebuffer;
+    rpbi.renderArea = { { 0, 0 }, { uint32_t(width), uint32_t(height) } };
+    rpbi.clearValueCount = 2;
+    rpbi.pClearValues = clearValues;
+    vkCmdBeginRenderPass(cmd, &rpbi, VK_SUBPASS_CONTENTS_INLINE);
+    VkViewport sceneViewport{ 0, 0, float(width), float(height), 0, 1 };
+    VkRect2D sceneScissor{ { 0, 0 }, { uint32_t(width), uint32_t(height) } };
+    vkCmdSetViewport(cmd, 0, 1, &sceneViewport);
+    vkCmdSetScissor(cmd, 0, 1, &sceneScissor);
+    {
+        const bool useRt = useRayQueryPipeline && rtPipeline != VK_NULL_HANDLE;
+        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
+                          useRt ? rtPipeline : opaquePipeline);
+        const VkPipelineLayout layout = useRt ? sceneRtPipelineLayout
+                                              : scenePipelineLayout;
+        const VkDescriptorSet set = useRt ? rtSet : baseSet;
+        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 0, 1, &set, 0, nullptr);
+        VkDeviceSize offset = 0;
+        if (staticVertexCount > 0)
+        {
+            vkCmdBindVertexBuffers(cmd, 0, 1, &staticBuffer, &offset);
+            vkCmdDraw(cmd, uint32_t(staticVertexCount), 1, 0, 0);
+        }
+        if (fixtureVertexCount > 0)
+        {
+            vkCmdBindVertexBuffers(cmd, 0, 1, &fixtureBuffer, &offset);
+            vkCmdDraw(cmd, uint32_t(fixtureVertexCount), 1, 0, 0);
+        }
+        if (screenVertexCount > 0)
+        {
+            // before the beams: they go over the pictures
+            vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, screenPipeline);
+            vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
+                                    scenePipelineLayout, 0, 1, &screenBaseSet, 0, nullptr);
+            vkCmdBindVertexBuffers(cmd, 0, 1, &screenBuffer, &offset);
+            vkCmdDraw(cmd, uint32_t(screenVertexCount), 1, 0, 0);
+        }
+        if (envBlendVertexCount > 0)
+        {
+            VkPipeline blendPipe = useRt ? rtBlendPipeline : envBlendPipeline;
+            if (blendPipe != VK_NULL_HANDLE)
+            {
+                vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, blendPipe);
+                vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 0, 1, &set, 0, nullptr);
+                vkCmdBindVertexBuffers(cmd, 0, 1, &envBlendBuffer, &offset);
+                vkCmdDraw(cmd, uint32_t(envBlendVertexCount), 1, 0, 0);
+            }
+        }
+        if (lineVertexCount > 0)
+        {
+            vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, linePipeline);
+            vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
+                                    scenePipelineLayout, 0, 1, &baseSet, 0, nullptr);
+            vkCmdBindVertexBuffers(cmd, 0, 1, &lineBuffer, &offset);
+            vkCmdDraw(cmd, uint32_t(lineVertexCount), 1, 0, 0);
+        }
+        if (beamVertexCount > 0)
+        {
+            vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, beamPipeline);
+            vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
+                                    scenePipelineLayout, 0, 1, &baseSet, 0, nullptr);
+            vkCmdBindVertexBuffers(cmd, 0, 1, &beamBuffer, &offset);
+            vkCmdDraw(cmd, uint32_t(beamVertexCount), 1, 0, 0);
+        }
+        if (smokeVertexCount > 0)
+        {
+            vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, smokePipeline);
+            vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
+                                    scenePipelineLayout, 0, 1, &baseSet, 0, nullptr);
+            vkCmdBindVertexBuffers(cmd, 0, 1, &smokeBuffer, &offset);
+            vkCmdDraw(cmd, uint32_t(smokeVertexCount), 1, 0, 0);
+        }
+    }
+    vkCmdEndRenderPass(cmd);
+
+    VkImageMemoryBarrier depthBarrier{};
+    depthBarrier.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+    depthBarrier.oldLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+    depthBarrier.newLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
+    depthBarrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    depthBarrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    depthBarrier.image = depthImage;
+    depthBarrier.subresourceRange = { VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, 0, 1 };
+    depthBarrier.srcAccessMask = VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+    depthBarrier.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+    vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT,
+                         VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0, 0, nullptr, 0,
+                         nullptr, 1, &depthBarrier);
+
+    if (volumeFramebuffer != VK_NULL_HANDLE &&
+        volumePipeline != VK_NULL_HANDLE)
+    {
+        VkClearValue volumeClear{};
+        volumeClear.color.float32[0] = 0.0f;
+        volumeClear.color.float32[1] = 0.0f;
+        volumeClear.color.float32[2] = 0.0f;
+        volumeClear.color.float32[3] = 1.0f;
+        VkRenderPassBeginInfo volumeRp{};
+        volumeRp.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
+        volumeRp.renderPass = volumeRenderPass;
+        volumeRp.framebuffer = volumeFramebuffer;
+        volumeRp.renderArea = { { 0, 0 }, { uint32_t(volumeWidth),
+                                            uint32_t(volumeHeight) } };
+        volumeRp.clearValueCount = 1;
+        volumeRp.pClearValues = &volumeClear;
+        vkCmdBeginRenderPass(cmd, &volumeRp, VK_SUBPASS_CONTENTS_INLINE);
+        VkViewport volumeViewport{ 0, 0, float(volumeWidth),
+                                   float(volumeHeight), 0, 1 };
+        VkRect2D volumeScissor{ { 0, 0 }, { uint32_t(volumeWidth),
+                                            uint32_t(volumeHeight) } };
+        vkCmdSetViewport(cmd, 0, 1, &volumeViewport);
+        vkCmdSetScissor(cmd, 0, 1, &volumeScissor);
+        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, volumePipeline);
+        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
+                                volumePipelineLayout, 0, 1, &volumeBaseSet,
+                                0, nullptr);
+        vkCmdDraw(cmd, 3, 1, 0, 0);
+        vkCmdEndRenderPass(cmd);
+    }
+
+    VkImageMemoryBarrier volumeBarrier{};
+    volumeBarrier.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+    volumeBarrier.oldLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+    volumeBarrier.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    volumeBarrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    volumeBarrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    volumeBarrier.image = volumeImage;
+    volumeBarrier.subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
+    volumeBarrier.srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+    volumeBarrier.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+    vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+                         VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0, 0, nullptr, 0,
+                         nullptr, 1, &volumeBarrier);
+
+    VkImageMemoryBarrier barrier{};
+    barrier.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+    barrier.oldLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+    barrier.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    barrier.image = hdrImage;
+    barrier.subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
+    barrier.srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+    barrier.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+    vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+                         VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0, 0, nullptr, 0,
+                         nullptr, 1, &barrier);
+
+    VkClearValue outClear{};
+    outClear.color.float32[0] = 0.0f;
+    outClear.color.float32[1] = 0.0f;
+    outClear.color.float32[2] = 0.0f;
+    outClear.color.float32[3] = 1.0f;
+    VkRenderPassBeginInfo outRp{};
+    outRp.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
+    outRp.renderPass = outPass;
+    outRp.framebuffer = outFramebuffer;
+    outRp.renderArea = { { 0, 0 }, { uint32_t(width), uint32_t(height) } };
+    outRp.clearValueCount = 1;
+    outRp.pClearValues = &outClear;
+    vkCmdBeginRenderPass(cmd, &outRp, VK_SUBPASS_CONTENTS_INLINE);
+    VkViewport viewport{ 0, 0, float(width), float(height), 0, 1 };
+    VkRect2D scissor{ { 0, 0 }, { uint32_t(width), uint32_t(height) } };
+    vkCmdSetViewport(cmd, 0, 1, &viewport);
+    vkCmdSetScissor(cmd, 0, 1, &scissor);
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, tonePipeline);
+    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
+                            tonemapLayout, 0, 1, &toneSet, 0, nullptr);
+    vkCmdDraw(cmd, 3, 1, 0, 0);
+    vkCmdEndRenderPass(cmd);
+
+    if (copyOutputToStaging)
+    {
+        VkBufferImageCopy region{};
+        region.imageSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 };
+        region.imageExtent = { uint32_t(width), uint32_t(height), 1 };
+        vkCmdCopyImageToBuffer(cmd, outputImage, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                               stagingBuffer, 1, &region);
+    }
+}
+
+bool Preview3DVulkanRenderer::Impl::loadExternalDevice(
+        const Preview3DExternalVulkan &context, QString *error)
+{
+    if (context.instance == nullptr || context.physicalDevice == nullptr ||
+        context.device == nullptr || context.queue == nullptr)
+    {
+        if (error) *error = QStringLiteral("invalid external Vulkan context");
+        return false;
+    }
+    if (initialized)
+        return true;
+    instance = static_cast<VkInstance>(context.instance);
+    physicalDevice = static_cast<VkPhysicalDevice>(context.physicalDevice);
+    device = static_cast<VkDevice>(context.device);
+    queue = static_cast<VkQueue>(context.queue);
+    queueFamily = context.queueFamily;
+    ownsInstance = false;
+    ownsDevice = false;
+    initialized = false;
+    deviceLost = false;
+
+    VkPhysicalDeviceProperties props{};
+    vkGetPhysicalDeviceProperties(physicalDevice, &props);
+    deviceName = QString::fromUtf8(props.deviceName);
+    maxTextureSize = int(qMin(props.limits.maxImageDimension2D, 16384u));
+    apiVersionText = QStringLiteral("%1.%2.%3")
+            .arg(VK_VERSION_MAJOR(props.apiVersion))
+            .arg(VK_VERSION_MINOR(props.apiVersion))
+            .arg(VK_VERSION_PATCH(props.apiVersion));
+    if (props.vendorID == 0x10DE)
+    {
+        driverName = QStringLiteral("NVIDIA %1.%2")
+                .arg((props.driverVersion >> 22) & 0x3ff)
+                .arg((props.driverVersion >> 14) & 0xff);
+    }
+    else if (props.vendorID == 0x1002 || props.vendorID == 0x1022)
+    {
+        driverName = QStringLiteral("AMD RADV %1.%2.%3")
+                .arg((props.driverVersion >> 22) & 0x3ff)
+                .arg((props.driverVersion >> 12) & 0x3ff)
+                .arg(props.driverVersion & 0xfff);
+    }
+    else
+    {
+        driverName = QStringLiteral("driver %1").arg(props.driverVersion);
+    }
+    vkGetPhysicalDeviceMemoryProperties(physicalDevice, &memProps);
+
+    accelerationStructure = context.accelerationStructure;
+    rayQuery = context.rayQuery;
+    bufferDeviceAddress = context.bufferDeviceAddress;
+    if (accelerationStructure)
+    {
+        pCreateAS = reinterpret_cast<PFN_vkCreateAccelerationStructureKHR>(
+                    vkGetDeviceProcAddr(device, "vkCreateAccelerationStructureKHR"));
+        pDestroyAS = reinterpret_cast<PFN_vkDestroyAccelerationStructureKHR>(
+                    vkGetDeviceProcAddr(device, "vkDestroyAccelerationStructureKHR"));
+        pGetASBuildSizes = reinterpret_cast<PFN_vkGetAccelerationStructureBuildSizesKHR>(
+                    vkGetDeviceProcAddr(device, "vkGetAccelerationStructureBuildSizesKHR"));
+        pCmdBuildAS = reinterpret_cast<PFN_vkCmdBuildAccelerationStructuresKHR>(
+                    vkGetDeviceProcAddr(device, "vkCmdBuildAccelerationStructuresKHR"));
+        pGetASDeviceAddress = reinterpret_cast<PFN_vkGetAccelerationStructureDeviceAddressKHR>(
+                    vkGetDeviceProcAddr(device, "vkGetAccelerationStructureDeviceAddressKHR"));
+        if (!pCreateAS || !pDestroyAS || !pGetASBuildSizes || !pCmdBuildAS || !pGetASDeviceAddress)
+        {
+            accelerationStructure = false;
+            rayQuery = false;
+        }
+    }
+    if (!createCommands(error))
+        return false;
+    return true;
+}
+
+void Preview3DVulkanRenderer::Impl::destroyDirectResources()
+{
+    if (device == VK_NULL_HANDLE)
+        return;
+    if (externalTonemapPipeline)
+    {
+        vkDestroyPipeline(device, externalTonemapPipeline, nullptr);
+        externalTonemapPipeline = VK_NULL_HANDLE;
+    }
+    if (externalRenderPass)
+    {
+        vkDestroyRenderPass(device, externalRenderPass, nullptr);
+        externalRenderPass = VK_NULL_HANDLE;
+    }
+    externalFormat = VK_FORMAT_UNDEFINED;
+    for (TargetView &tv : targetViews)
+    {
+        if (tv.framebuffer) vkDestroyFramebuffer(device, tv.framebuffer, nullptr);
+        if (tv.view) vkDestroyImageView(device, tv.view, nullptr);
+    }
+    targetViews.clear();
+    for (OverlaySlot &slot : overlaySlots)
+    {
+        if (slot.stagingMapped != nullptr)
+        {
+            vkUnmapMemory(device, slot.stagingMemory);
+            slot.stagingMapped = nullptr;
+        }
+        if (slot.view) vkDestroyImageView(device, slot.view, nullptr);
+        if (slot.image) vkDestroyImage(device, slot.image, nullptr);
+        if (slot.memory) vkFreeMemory(device, slot.memory, nullptr);
+        if (slot.staging) vkDestroyBuffer(device, slot.staging, nullptr);
+        if (slot.stagingMemory) vkFreeMemory(device, slot.stagingMemory, nullptr);
+        slot = OverlaySlot();
+    }
+}
+
+bool Preview3DVulkanRenderer::Impl::ensureExternalTargetResources(
+        VkFormat format, QString *error)
+{
+    if (externalRenderPass != VK_NULL_HANDLE && externalTonemapPipeline != VK_NULL_HANDLE &&
+        externalFormat == format)
+        return true;
+    if (externalTonemapPipeline) { vkDestroyPipeline(device, externalTonemapPipeline, nullptr); externalTonemapPipeline = VK_NULL_HANDLE; }
+    if (externalRenderPass) { vkDestroyRenderPass(device, externalRenderPass, nullptr); externalRenderPass = VK_NULL_HANDLE; }
+    for (TargetView &tv : targetViews)
+    {
+        if (tv.framebuffer) vkDestroyFramebuffer(device, tv.framebuffer, nullptr);
+        if (tv.view) vkDestroyImageView(device, tv.view, nullptr);
+    }
+    targetViews.clear();
+
+    VkAttachmentDescription color{};
+    color.format = format;
+    color.samples = VK_SAMPLE_COUNT_1_BIT;
+    color.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
+    color.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+    color.stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+    color.stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+    color.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    color.finalLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+    VkAttachmentReference colorRef{ 0, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL };
+    VkSubpassDescription subpass{};
+    subpass.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
+    subpass.colorAttachmentCount = 1;
+    subpass.pColorAttachments = &colorRef;
+    VkSubpassDependency dep{};
+    dep.srcSubpass = VK_SUBPASS_EXTERNAL;
+    dep.dstSubpass = 0;
+    dep.srcStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+    dep.dstStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+    dep.dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+    VkRenderPassCreateInfo rpci{};
+    rpci.sType = VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO;
+    rpci.attachmentCount = 1;
+    rpci.pAttachments = &color;
+    rpci.subpassCount = 1;
+    rpci.pSubpasses = &subpass;
+    rpci.dependencyCount = 1;
+    rpci.pDependencies = &dep;
+    if (vkCreateRenderPass(device, &rpci, nullptr, &externalRenderPass) != VK_SUCCESS)
+    {
+        if (error) *error = QStringLiteral("failed to create OpenXR target render pass");
+        return false;
+    }
+    VkShaderModule vert = createShaderModule(p3d_fullscreen_vert,
+                                             sizeof(p3d_fullscreen_vert) / sizeof(uint32_t));
+    VkShaderModule frag = createShaderModule(p3d_tonemap_frag,
+                                             sizeof(p3d_tonemap_frag) / sizeof(uint32_t));
+    if (vert != VK_NULL_HANDLE && frag != VK_NULL_HANDLE)
+        externalTonemapPipeline = createFullscreenPipeline(vert, frag, tonemapLayout,
+                                                           externalRenderPass);
+    if (vert) vkDestroyShaderModule(device, vert, nullptr);
+    if (frag) vkDestroyShaderModule(device, frag, nullptr);
+    if (externalTonemapPipeline == VK_NULL_HANDLE)
+    {
+        if (error) *error = QStringLiteral("failed to create OpenXR target tone map pipeline");
+        return false;
+    }
+    externalFormat = format;
+    return true;
+}
+
+VkFramebuffer Preview3DVulkanRenderer::Impl::targetFramebuffer(
+        const Preview3DRenderTarget &target, QString *error)
+{
+    const VkImage image = static_cast<VkImage>(target.image);
+    if (image == VK_NULL_HANDLE || target.width <= 0 || target.height <= 0)
+    {
+        if (error) *error = QStringLiteral("invalid OpenXR render target");
+        return VK_NULL_HANDLE;
+    }
+    for (const TargetView &tv : targetViews)
+        if (tv.image == image)
+            return tv.framebuffer;
+    TargetView tv;
+    tv.image = image;
+    VkImageViewCreateInfo vi{};
+    vi.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
+    vi.image = image;
+    vi.viewType = VK_IMAGE_VIEW_TYPE_2D;
+    vi.format = VkFormat(target.format);
+    vi.subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
+    if (vkCreateImageView(device, &vi, nullptr, &tv.view) != VK_SUCCESS)
+    {
+        if (error) *error = QStringLiteral("failed to create OpenXR target view");
+        return VK_NULL_HANDLE;
+    }
+    VkFramebufferCreateInfo fb{};
+    fb.sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO;
+    fb.renderPass = externalRenderPass;
+    fb.attachmentCount = 1;
+    fb.pAttachments = &tv.view;
+    fb.width = uint32_t(target.width);
+    fb.height = uint32_t(target.height);
+    fb.layers = 1;
+    if (vkCreateFramebuffer(device, &fb, nullptr, &tv.framebuffer) != VK_SUCCESS)
+    {
+        vkDestroyImageView(device, tv.view, nullptr);
+        if (error) *error = QStringLiteral("failed to create OpenXR target framebuffer");
+        return VK_NULL_HANDLE;
+    }
+    targetViews.push_back(tv);
+    return tv.framebuffer;
+}
+
+bool Preview3DVulkanRenderer::Impl::ensureOverlaySlot(
+        int slot, int width, int height, VkFormat format, QString *error)
+{
+    if (slot < 0 || slot > 1 || width <= 0 || height <= 0)
+        return false;
+    OverlaySlot &ov = overlaySlots[slot];
+    if (ov.image != VK_NULL_HANDLE && ov.width == width && ov.height == height &&
+        ov.format == format && ov.view != VK_NULL_HANDLE)
+        return true;
+    if (ov.stagingMapped != nullptr)
+    {
+        vkUnmapMemory(device, ov.stagingMemory);
+        ov.stagingMapped = nullptr;
+    }
+    if (ov.view) { vkDestroyImageView(device, ov.view, nullptr); ov.view = VK_NULL_HANDLE; }
+    if (ov.image) { vkDestroyImage(device, ov.image, nullptr); ov.image = VK_NULL_HANDLE; }
+    if (ov.memory) { vkFreeMemory(device, ov.memory, nullptr); ov.memory = VK_NULL_HANDLE; }
+    if (ov.staging) { vkDestroyBuffer(device, ov.staging, nullptr); ov.staging = VK_NULL_HANDLE; }
+    if (ov.stagingMemory) { vkFreeMemory(device, ov.stagingMemory, nullptr); ov.stagingMemory = VK_NULL_HANDLE; }
+    ov.stagingCapacity = 0;
+    ov.width = ov.height = 0;
+    ov.format = VK_FORMAT_UNDEFINED;
+
+    if (!createImage(uint32_t(width), uint32_t(height), format,
+                     VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
+                     ov.image, ov.memory))
+    {
+        if (error) *error = QStringLiteral("failed to create overlay image");
+        return false;
+    }
+    ov.view = createImageView(ov.image, format, VK_IMAGE_ASPECT_COLOR_BIT);
+    const VkDeviceSize bytes = VkDeviceSize(width) * VkDeviceSize(height) * 4;
+    if (ov.view == VK_NULL_HANDLE ||
+        !createBuffer(bytes, VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+                      VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
+                      VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+                      ov.staging, ov.stagingMemory) ||
+        vkMapMemory(device, ov.stagingMemory, 0, bytes, 0, &ov.stagingMapped) != VK_SUCCESS)
+    {
+        if (error) *error = QStringLiteral("failed to create overlay staging buffer");
+        return false;
+    }
+    ov.stagingCapacity = bytes;
+    ov.width = width;
+    ov.height = height;
+    ov.format = format;
+    return true;
+}
+
+void Preview3DVulkanRenderer::Impl::updateDirectTonemapDescriptor(int slot)
+{
+    if (slot < 0 || slot > 1 || directToneSet[slot] == VK_NULL_HANDLE ||
+        hdrView == VK_NULL_HANDLE || volumeView == VK_NULL_HANDLE)
+        return;
+    const OverlaySlot &ov = overlaySlots[slot];
+    VkDescriptorImageInfo imageInfo{ hdrSampler, hdrView, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
+    VkDescriptorBufferInfo bufferInfo{ toneUniformBuffer, 0, sizeof(P3DToneUniforms) };
+    VkDescriptorImageInfo volumeInfo{ hdrSampler, volumeView, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
+    VkDescriptorImageInfo overlayInfo{ overlaySampler,
+                ov.view != VK_NULL_HANDLE ? ov.view : defaultOverlay.view,
+                VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
+    VkWriteDescriptorSet writes[4]{};
+    writes[0].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+    writes[0].dstSet = directToneSet[slot];
+    writes[0].dstBinding = 0;
+    writes[0].descriptorCount = 1;
+    writes[0].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+    writes[0].pImageInfo = &imageInfo;
+    writes[1].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+    writes[1].dstSet = directToneSet[slot];
+    writes[1].dstBinding = 1;
+    writes[1].descriptorCount = 1;
+    writes[1].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
+    writes[1].pBufferInfo = &bufferInfo;
+    writes[2].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+    writes[2].dstSet = directToneSet[slot];
+    writes[2].dstBinding = 2;
+    writes[2].descriptorCount = 1;
+    writes[2].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+    writes[2].pImageInfo = &volumeInfo;
+    writes[3].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+    writes[3].dstSet = directToneSet[slot];
+    writes[3].dstBinding = 3;
+    writes[3].descriptorCount = 1;
+    writes[3].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+    writes[3].pImageInfo = &overlayInfo;
+    vkUpdateDescriptorSets(device, 4, writes, 0, nullptr);
+}
+
+void Preview3DVulkanRenderer::Impl::updateAutoTier(double gpuMs, bool stereo)
+{
+    if (requestedTier != Tier::Auto || gpuMs <= 0.0)
+        return;
+    // Keep enough GPU headroom for overlay upload, OpenXR composition and
+    // runtime reprojection. Auto falls back to raster only after a sustained
+    // overrun so a single spike does not drop RT quality.
+    const double budgetMs = stereo ? 7.2 : 4.2;
+    if (autoFallbackToRaster)
+    {
+        activeTier = Tier::Raster;
+        return;
+    }
+    if (gpuMs > budgetMs)
+    {
+        ++autoSlowFrames;
+        if (autoSlowFrames >= 5)
+        {
+            autoFallbackToRaster = true;
+            activeTier = Tier::Raster;
+        }
+    }
+    else if (autoSlowFrames > 0)
+    {
+        --autoSlowFrames;
+    }
 }
 
 bool Preview3DVulkanRenderer::render(const Preview3DSceneFrame &frame, QImage &image,
@@ -4289,11 +5128,10 @@ bool Preview3DVulkanRenderer::render(const Preview3DSceneFrame &frame, QImage &i
         else
             m_impl->useRayQueryPipeline = false;
     }
-    if (m_impl->uboMapped != nullptr)
-        static_cast<P3DUniforms *>(m_impl->uboMapped)->params[3] =
-                m_impl->useRayQueryPipeline ? 1.0f : 0.0f;
     if (m_impl->useRayQueryPipeline)
         ++m_impl->shadowRenders;
+    if (!m_impl->prepareSceneUniforms(frame, width, height, 0, error))
+        return false;
 
     if (vkWaitForFences(m_impl->device, 1, &m_impl->fence, VK_TRUE, UINT64_MAX) != VK_SUCCESS)
     {
@@ -4302,8 +5140,14 @@ bool Preview3DVulkanRenderer::render(const Preview3DSceneFrame &frame, QImage &i
     }
     vkResetFences(m_impl->device, 1, &m_impl->fence);
 
-    float exposure = 1.1f;
-    memcpy(m_impl->toneUniformMapped, &exposure, sizeof(float));
+    P3DToneUniforms tone{};
+    tone.params[0] = 1.1f;
+    tone.params[1] = 1.0f; // internal output image stores gamma-encoded RGB
+    tone.params[2] = float(qBound(0.0, double(frame.vignette), 1.0));
+    const float maxDim = float(qMax(width, height));
+    tone.vignette[0] = float(width) / maxDim;
+    tone.vignette[1] = float(height) / maxDim;
+    memcpy(m_impl->toneUniformMapped, &tone, sizeof(tone));
 
     VkCommandBuffer cmd = m_impl->commandBuffer;
     vkResetCommandBuffer(cmd, 0);
@@ -4321,233 +5165,10 @@ bool Preview3DVulkanRenderer::render(const Preview3DSceneFrame &frame, QImage &i
     if (m_impl->timestamps)
         vkCmdWriteTimestamp(cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, m_impl->queryPool, 0);
 
-    if (m_impl->volumeActive && m_impl->densityDirty)
-    {
-        VkImageMemoryBarrier densityBarrier{};
-        densityBarrier.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
-        densityBarrier.oldLayout = m_impl->densityInitialized
-                ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL
-                : VK_IMAGE_LAYOUT_UNDEFINED;
-        densityBarrier.newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
-        densityBarrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-        densityBarrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-        densityBarrier.image = m_impl->densityImage;
-        densityBarrier.subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
-        densityBarrier.srcAccessMask = m_impl->densityInitialized
-                ? VK_ACCESS_SHADER_READ_BIT : 0;
-        densityBarrier.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
-        vkCmdPipelineBarrier(cmd,
-                             m_impl->densityInitialized ? VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT
-                                                        : VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
-                             VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0, nullptr, 1,
-                             &densityBarrier);
-        VkBufferImageCopy densityCopy{};
-        densityCopy.imageSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 };
-        densityCopy.imageExtent = { uint32_t(P3D_DENSITY_X), uint32_t(P3D_DENSITY_Y),
-                                    uint32_t(P3D_DENSITY_Z) };
-        vkCmdCopyBufferToImage(cmd, m_impl->densityStagingBuffer, m_impl->densityImage,
-                               VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &densityCopy);
-        densityBarrier.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
-        densityBarrier.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-        densityBarrier.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
-        densityBarrier.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
-        vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT,
-                             VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0, 0, nullptr, 0, nullptr, 1,
-                             &densityBarrier);
-        m_impl->densityInitialized = true;
-        m_impl->densityDirty = false;
-    }
-
-    if (m_impl->screenVertexCount > 0 && m_impl->screenDirty)
-        m_impl->copyScreenPicture(cmd);
-
-    VkClearValue clearValues[2]{};
-    clearValues[0].color.float32[0] = frame.hazeColor.redF() * 0.3f;
-    clearValues[0].color.float32[1] = frame.hazeColor.greenF() * 0.3f;
-    clearValues[0].color.float32[2] = frame.hazeColor.blueF() * 0.3f;
-    clearValues[0].color.float32[3] = frame.transparentBackground ? 0.0f : 1.0f;
-    clearValues[1].depthStencil.depth = 1.0f;
-    clearValues[1].depthStencil.stencil = 0;
-
-    VkRenderPassBeginInfo rpbi{};
-    rpbi.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
-    rpbi.renderPass = m_impl->hdrRenderPass;
-    rpbi.framebuffer = m_impl->hdrFramebuffer;
-    rpbi.renderArea = { { 0, 0 }, { uint32_t(width), uint32_t(height) } };
-    rpbi.clearValueCount = 2;
-    rpbi.pClearValues = clearValues;
-    vkCmdBeginRenderPass(cmd, &rpbi, VK_SUBPASS_CONTENTS_INLINE);
-    VkViewport sceneViewport{ 0, 0, float(width), float(height), 0, 1 };
-    VkRect2D sceneScissor{ { 0, 0 }, { uint32_t(width), uint32_t(height) } };
-    vkCmdSetViewport(cmd, 0, 1, &sceneViewport);
-    vkCmdSetScissor(cmd, 0, 1, &sceneScissor);
-    {
-        const bool useRt = m_impl->useRayQueryPipeline && m_impl->rtPipeline != VK_NULL_HANDLE;
-        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
-                          useRt ? m_impl->rtPipeline : m_impl->opaquePipeline);
-        const VkPipelineLayout layout = useRt ? m_impl->sceneRtPipelineLayout
-                                              : m_impl->scenePipelineLayout;
-        const VkDescriptorSet set = useRt ? m_impl->sceneRtSet : m_impl->sceneSet;
-        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 0, 1, &set, 0, nullptr);
-        VkDeviceSize offset = 0;
-        if (m_impl->staticVertexCount > 0)
-        {
-            vkCmdBindVertexBuffers(cmd, 0, 1, &m_impl->staticBuffer, &offset);
-            vkCmdDraw(cmd, uint32_t(m_impl->staticVertexCount), 1, 0, 0);
-        }
-        if (m_impl->fixtureVertexCount > 0)
-        {
-            vkCmdBindVertexBuffers(cmd, 0, 1, &m_impl->fixtureBuffer, &offset);
-            vkCmdDraw(cmd, uint32_t(m_impl->fixtureVertexCount), 1, 0, 0);
-        }
-        if (m_impl->screenVertexCount > 0)
-        {
-            // before the beams: they go over the pictures
-            vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_impl->screenPipeline);
-            vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
-                                    m_impl->scenePipelineLayout, 0, 1, &m_impl->screenSet, 0, nullptr);
-            vkCmdBindVertexBuffers(cmd, 0, 1, &m_impl->screenBuffer, &offset);
-            vkCmdDraw(cmd, uint32_t(m_impl->screenVertexCount), 1, 0, 0);
-        }
-        if (m_impl->envBlendVertexCount > 0)
-        {
-            VkPipeline blendPipe = useRt ? m_impl->rtBlendPipeline : m_impl->envBlendPipeline;
-            if (blendPipe != VK_NULL_HANDLE)
-            {
-                vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, blendPipe);
-                vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 0, 1, &set, 0, nullptr);
-                vkCmdBindVertexBuffers(cmd, 0, 1, &m_impl->envBlendBuffer, &offset);
-                vkCmdDraw(cmd, uint32_t(m_impl->envBlendVertexCount), 1, 0, 0);
-            }
-        }
-        if (m_impl->lineVertexCount > 0)
-        {
-            vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_impl->linePipeline);
-            vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
-                                    m_impl->scenePipelineLayout, 0, 1, &m_impl->sceneSet, 0, nullptr);
-            vkCmdBindVertexBuffers(cmd, 0, 1, &m_impl->lineBuffer, &offset);
-            vkCmdDraw(cmd, uint32_t(m_impl->lineVertexCount), 1, 0, 0);
-        }
-        if (m_impl->beamVertexCount > 0)
-        {
-            vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_impl->beamPipeline);
-            vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
-                                    m_impl->scenePipelineLayout, 0, 1, &m_impl->sceneSet, 0, nullptr);
-            vkCmdBindVertexBuffers(cmd, 0, 1, &m_impl->beamBuffer, &offset);
-            vkCmdDraw(cmd, uint32_t(m_impl->beamVertexCount), 1, 0, 0);
-        }
-        if (m_impl->smokeVertexCount > 0)
-        {
-            vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_impl->smokePipeline);
-            vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
-                                    m_impl->scenePipelineLayout, 0, 1, &m_impl->sceneSet, 0, nullptr);
-            vkCmdBindVertexBuffers(cmd, 0, 1, &m_impl->smokeBuffer, &offset);
-            vkCmdDraw(cmd, uint32_t(m_impl->smokeVertexCount), 1, 0, 0);
-        }
-    }
-    vkCmdEndRenderPass(cmd);
-
-    VkImageMemoryBarrier depthBarrier{};
-    depthBarrier.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
-    depthBarrier.oldLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
-    depthBarrier.newLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
-    depthBarrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-    depthBarrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-    depthBarrier.image = m_impl->depthImage;
-    depthBarrier.subresourceRange = { VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, 0, 1 };
-    depthBarrier.srcAccessMask = VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
-    depthBarrier.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
-    vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT,
-                         VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0, 0, nullptr, 0,
-                         nullptr, 1, &depthBarrier);
-
-    if (m_impl->volumeFramebuffer != VK_NULL_HANDLE &&
-        m_impl->volumePipeline != VK_NULL_HANDLE)
-    {
-        VkClearValue volumeClear{};
-        volumeClear.color.float32[0] = 0.0f;
-        volumeClear.color.float32[1] = 0.0f;
-        volumeClear.color.float32[2] = 0.0f;
-        volumeClear.color.float32[3] = 1.0f;
-        VkRenderPassBeginInfo volumeRp{};
-        volumeRp.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
-        volumeRp.renderPass = m_impl->volumeRenderPass;
-        volumeRp.framebuffer = m_impl->volumeFramebuffer;
-        volumeRp.renderArea = { { 0, 0 }, { uint32_t(m_impl->volumeWidth),
-                                            uint32_t(m_impl->volumeHeight) } };
-        volumeRp.clearValueCount = 1;
-        volumeRp.pClearValues = &volumeClear;
-        vkCmdBeginRenderPass(cmd, &volumeRp, VK_SUBPASS_CONTENTS_INLINE);
-        VkViewport volumeViewport{ 0, 0, float(m_impl->volumeWidth),
-                                   float(m_impl->volumeHeight), 0, 1 };
-        VkRect2D volumeScissor{ { 0, 0 }, { uint32_t(m_impl->volumeWidth),
-                                            uint32_t(m_impl->volumeHeight) } };
-        vkCmdSetViewport(cmd, 0, 1, &volumeViewport);
-        vkCmdSetScissor(cmd, 0, 1, &volumeScissor);
-        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_impl->volumePipeline);
-        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
-                                m_impl->volumePipelineLayout, 0, 1, &m_impl->volumeSet,
-                                0, nullptr);
-        vkCmdDraw(cmd, 3, 1, 0, 0);
-        vkCmdEndRenderPass(cmd);
-    }
-
-    VkImageMemoryBarrier volumeBarrier{};
-    volumeBarrier.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
-    volumeBarrier.oldLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
-    volumeBarrier.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-    volumeBarrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-    volumeBarrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-    volumeBarrier.image = m_impl->volumeImage;
-    volumeBarrier.subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
-    volumeBarrier.srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
-    volumeBarrier.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
-    vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
-                         VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0, 0, nullptr, 0,
-                         nullptr, 1, &volumeBarrier);
-
-    VkImageMemoryBarrier barrier{};
-    barrier.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
-    barrier.oldLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
-    barrier.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-    barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-    barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-    barrier.image = m_impl->hdrImage;
-    barrier.subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
-    barrier.srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
-    barrier.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
-    vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
-                         VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0, 0, nullptr, 0,
-                         nullptr, 1, &barrier);
-
-    VkClearValue outClear{};
-    outClear.color.float32[0] = 0.0f;
-    outClear.color.float32[1] = 0.0f;
-    outClear.color.float32[2] = 0.0f;
-    outClear.color.float32[3] = 1.0f;
-    VkRenderPassBeginInfo outRp{};
-    outRp.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
-    outRp.renderPass = m_impl->outputRenderPass;
-    outRp.framebuffer = m_impl->outputFramebuffer;
-    outRp.renderArea = { { 0, 0 }, { uint32_t(width), uint32_t(height) } };
-    outRp.clearValueCount = 1;
-    outRp.pClearValues = &outClear;
-    vkCmdBeginRenderPass(cmd, &outRp, VK_SUBPASS_CONTENTS_INLINE);
-    VkViewport viewport{ 0, 0, float(width), float(height), 0, 1 };
-    VkRect2D scissor{ { 0, 0 }, { uint32_t(width), uint32_t(height) } };
-    vkCmdSetViewport(cmd, 0, 1, &viewport);
-    vkCmdSetScissor(cmd, 0, 1, &scissor);
-    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_impl->tonemapPipeline);
-    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
-                            m_impl->tonemapLayout, 0, 1, &m_impl->tonemapSet, 0, nullptr);
-    vkCmdDraw(cmd, 3, 1, 0, 0);
-    vkCmdEndRenderPass(cmd);
-
-    VkBufferImageCopy region{};
-    region.imageSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 };
-    region.imageExtent = { uint32_t(width), uint32_t(height), 1 };
-    vkCmdCopyImageToBuffer(cmd, m_impl->outputImage, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-                           m_impl->stagingBuffer, 1, &region);
+    m_impl->recordFramePasses(cmd, frame, width, height, 0,
+                              m_impl->outputRenderPass, m_impl->outputFramebuffer,
+                              m_impl->tonemapPipeline, m_impl->tonemapSet,
+                              true, true, true);
 
     if (m_impl->timestamps)
         vkCmdWriteTimestamp(cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, m_impl->queryPool, 1);
@@ -4595,28 +5216,248 @@ bool Preview3DVulkanRenderer::render(const Preview3DSceneFrame &frame, QImage &i
             m_impl->lastGpuMs = ns / 1e6;
         }
     }
+    m_impl->updateAutoTier(m_impl->lastGpuMs, false);
 
-    void *mapped = nullptr;
-    if (vkMapMemory(m_impl->device, m_impl->stagingMemory, 0, m_impl->stagingSize, 0, &mapped) != VK_SUCCESS)
+    if (m_impl->stagingMapped == nullptr)
     {
-        if (error) *error = QStringLiteral("vkMapMemory failed");
+        if (error) *error = QStringLiteral("Vulkan staging buffer is not mapped");
         return false;
     }
-    QImage result(width, height, QImage::Format_RGBA8888);
-    const int bytesPerLine = width * 4;
-    const uchar *src = static_cast<const uchar *>(mapped);
-    for (int y = 0; y < height; ++y)
-        memcpy(result.scanLine(y), src + y * bytesPerLine, bytesPerLine);
-    vkUnmapMemory(m_impl->device, m_impl->stagingMemory);
-
-    QImage logical = result;
-    if (qAbs(frame.resolutionScale - 1.0) > 0.001 && !frame.viewport.isEmpty())
+    if (image.size() != QSize(width, height) ||
+        image.format() != QImage::Format_RGBA8888)
     {
-        logical = result.scaled(frame.viewport, Qt::IgnoreAspectRatio,
-                                Qt::SmoothTransformation);
+        image = QImage(width, height, QImage::Format_RGBA8888);
     }
-    logical.setDevicePixelRatio(frame.devicePixelRatio);
-    image = logical;
+    const int bytesPerLine = width * 4;
+    const uchar *src = static_cast<const uchar *>(m_impl->stagingMapped);
+    if (image.bytesPerLine() == bytesPerLine)
+    {
+        memcpy(image.bits(), src, size_t(bytesPerLine) * size_t(height));
+    }
+    else
+    {
+        for (int y = 0; y < height; ++y)
+            memcpy(image.scanLine(y), src + size_t(y) * size_t(bytesPerLine), bytesPerLine);
+    }
+    if (qAbs(frame.resolutionScale - 1.0) > 0.001 && !frame.viewport.isEmpty())
+        image = image.scaled(frame.viewport, Qt::IgnoreAspectRatio,
+                             Qt::SmoothTransformation);
+    image.setDevicePixelRatio(frame.devicePixelRatio);
+    return true;
+}
+
+bool Preview3DVulkanRenderer::renderDirectStereo(
+        const Preview3DSceneFrame &leftFrame, const Preview3DSceneFrame &rightFrame,
+        const QImage &leftOverlay, const QImage &rightOverlay,
+        const Preview3DRenderTarget &leftTarget, const Preview3DRenderTarget &rightTarget,
+        QString *error)
+{
+    if (!m_impl->initialized)
+    {
+        if (error) *error = QStringLiteral("Vulkan renderer is not initialized");
+        return false;
+    }
+    if (leftTarget.image == nullptr || rightTarget.image == nullptr ||
+        leftTarget.width <= 0 || leftTarget.height <= 0 ||
+        rightTarget.width != leftTarget.width ||
+        rightTarget.height != leftTarget.height ||
+        leftTarget.format != rightTarget.format)
+    {
+        if (error) *error = QStringLiteral("unsupported OpenXR render targets");
+        return false;
+    }
+    const VkFormat targetFormat = VkFormat(leftTarget.format);
+    const bool srgbTarget = targetFormat == VK_FORMAT_R8G8B8A8_SRGB ||
+            targetFormat == VK_FORMAT_B8G8R8A8_SRGB;
+    const bool bgraTarget = targetFormat == VK_FORMAT_B8G8R8A8_SRGB ||
+            targetFormat == VK_FORMAT_B8G8R8A8_UNORM;
+    if (!srgbTarget && !bgraTarget &&
+        targetFormat != VK_FORMAT_R8G8B8A8_UNORM)
+    {
+        if (error) *error = QStringLiteral("unsupported OpenXR swapchain format");
+        return false;
+    }
+    const int width = leftTarget.width;
+    const int height = leftTarget.height;
+    if (!m_impl->ensureTarget(width, height, error) ||
+        !m_impl->ensureExternalTargetResources(targetFormat, error))
+        return false;
+    const VkFramebuffer leftFb = m_impl->targetFramebuffer(leftTarget, error);
+    const VkFramebuffer rightFb = m_impl->targetFramebuffer(rightTarget, error);
+    if (leftFb == VK_NULL_HANDLE || rightFb == VK_NULL_HANDLE)
+        return false;
+    if (qAbs(leftFrame.resolutionScale - 1.0) > 0.001 ||
+        qAbs(rightFrame.resolutionScale - 1.0) > 0.001)
+    {
+        if (error) *error = QStringLiteral("direct rendering requires render scale 1.0");
+        return false;
+    }
+
+    m_impl->useRayQueryPipeline = false;
+    if (!m_impl->uploadGeometry(leftFrame, width, height, error))
+        return false;
+    if (m_impl->activeTier != Tier::Raster && m_impl->rtPipeline != VK_NULL_HANDLE &&
+        m_impl->rayQuery && m_impl->accelerationStructure)
+    {
+        QString asError;
+        if (m_impl->buildAccelerationStructures(leftFrame, &asError) && m_impl->tlasValid)
+            m_impl->useRayQueryPipeline = true;
+    }
+    if (m_impl->useRayQueryPipeline)
+        ++m_impl->shadowRenders;
+    if (!m_impl->prepareSceneUniforms(leftFrame, width, height, 0, error) ||
+        !m_impl->prepareSceneUniforms(rightFrame, width, height, 1, error))
+        return false;
+
+    const VkFormat overlayFormat = srgbTarget ? VK_FORMAT_B8G8R8A8_SRGB
+                                              : VK_FORMAT_B8G8R8A8_UNORM;
+    const QImage *overlays[2] = { &leftOverlay, &rightOverlay };
+    for (int slot = 0; slot < 2; ++slot)
+    {
+        if (!m_impl->ensureOverlaySlot(slot, width, height, overlayFormat, error))
+            return false;
+        QImage src = *overlays[slot];
+        if (src.isNull() || src.width() <= 0 || src.height() <= 0)
+        {
+            memset(m_impl->overlaySlots[slot].stagingMapped, 0, width * height * 4);
+        }
+        else
+        {
+            if (src.format() != QImage::Format_ARGB32_Premultiplied)
+                src = src.convertToFormat(QImage::Format_ARGB32_Premultiplied);
+            if (src.width() != width || src.height() != height)
+                src = src.scaled(width, height, Qt::IgnoreAspectRatio,
+                                 Qt::SmoothTransformation)
+                        .convertToFormat(QImage::Format_ARGB32_Premultiplied);
+            uchar *dst = static_cast<uchar *>(m_impl->overlaySlots[slot].stagingMapped);
+            const int rowBytes = width * 4;
+            for (int y = 0; y < height; ++y)
+                memcpy(dst + size_t(y) * size_t(rowBytes), src.constScanLine(y), rowBytes);
+        }
+        m_impl->updateDirectTonemapDescriptor(slot);
+    }
+
+    if (vkWaitForFences(m_impl->device, 1, &m_impl->fence, VK_TRUE, UINT64_MAX) != VK_SUCCESS)
+    {
+        if (error) *error = QStringLiteral("Vulkan fence wait failed");
+        return false;
+    }
+    vkResetFences(m_impl->device, 1, &m_impl->fence);
+
+    P3DToneUniforms tone{};
+    tone.params[0] = 1.1f;
+    tone.params[1] = srgbTarget ? 0.0f : 1.0f;
+    tone.params[2] = float(qBound(0.0, double(leftFrame.vignette), 1.0));
+    const float maxDim = float(qMax(width, height));
+    tone.vignette[0] = float(width) / maxDim;
+    tone.vignette[1] = float(height) / maxDim;
+    memcpy(m_impl->toneUniformMapped, &tone, sizeof(tone));
+
+    VkCommandBuffer cmd = m_impl->commandBuffer;
+    vkResetCommandBuffer(cmd, 0);
+    VkCommandBufferBeginInfo cbi{};
+    cbi.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
+    cbi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+    if (vkBeginCommandBuffer(cmd, &cbi) != VK_SUCCESS)
+    {
+        if (error) *error = QStringLiteral("vkBeginCommandBuffer failed");
+        return false;
+    }
+    if (m_impl->timestamps)
+        vkCmdResetQueryPool(cmd, m_impl->queryPool, 0, 2);
+    if (m_impl->timestamps)
+        vkCmdWriteTimestamp(cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, m_impl->queryPool, 0);
+
+    const Preview3DSceneFrame *frames[2] = { &leftFrame, &rightFrame };
+    const VkFramebuffer framebuffers[2] = { leftFb, rightFb };
+    for (int slot = 0; slot < 2; ++slot)
+    {
+        auto &ov = m_impl->overlaySlots[slot];
+        VkImageMemoryBarrier ovBarrier{};
+        ovBarrier.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+        ovBarrier.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+        ovBarrier.newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+        ovBarrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        ovBarrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        ovBarrier.image = ov.image;
+        ovBarrier.subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
+        ovBarrier.srcAccessMask = 0;
+        ovBarrier.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+        vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
+                             VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0, nullptr,
+                             1, &ovBarrier);
+        VkBufferImageCopy ovCopy{};
+        ovCopy.imageSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 };
+        ovCopy.imageExtent = { uint32_t(width), uint32_t(height), 1 };
+        vkCmdCopyBufferToImage(cmd, ov.staging, ov.image,
+                               VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &ovCopy);
+        ovBarrier.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+        ovBarrier.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+        ovBarrier.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+        ovBarrier.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+        vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                             VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0, 0, nullptr, 0,
+                             nullptr, 1, &ovBarrier);
+        if (slot == 1)
+        {
+            VkMemoryBarrier between{};
+            between.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
+            between.srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT | VK_ACCESS_MEMORY_READ_BIT;
+            between.dstAccessMask = VK_ACCESS_MEMORY_WRITE_BIT | VK_ACCESS_MEMORY_READ_BIT;
+            vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+                                 VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 1, &between,
+                                 0, nullptr, 0, nullptr);
+        }
+        m_impl->recordFramePasses(cmd, *frames[slot], width, height, slot,
+                                  m_impl->externalRenderPass, framebuffers[slot],
+                                  m_impl->externalTonemapPipeline,
+                                  m_impl->directToneSet[slot],
+                                  false, slot == 0, slot == 0);
+    }
+    if (m_impl->timestamps)
+        vkCmdWriteTimestamp(cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, m_impl->queryPool, 1);
+    if (vkEndCommandBuffer(cmd) != VK_SUCCESS)
+    {
+        if (error) *error = QStringLiteral("vkEndCommandBuffer failed");
+        return false;
+    }
+    VkSubmitInfo submit{};
+    submit.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
+    submit.commandBufferCount = 1;
+    submit.pCommandBuffers = &cmd;
+    VkResult res = vkQueueSubmit(m_impl->queue, 1, &submit, m_impl->fence);
+    if (res == VK_ERROR_DEVICE_LOST)
+    {
+        m_impl->deviceLost = true;
+        if (error) *error = QStringLiteral("Vulkan device lost");
+        return false;
+    }
+    if (!checkVk(res, "vkQueueSubmit", error))
+        return false;
+    res = vkWaitForFences(m_impl->device, 1, &m_impl->fence, VK_TRUE, UINT64_MAX);
+    if (res == VK_ERROR_DEVICE_LOST)
+    {
+        m_impl->deviceLost = true;
+        if (error) *error = QStringLiteral("Vulkan device lost");
+        return false;
+    }
+    if (!checkVk(res, "vkWaitForFences", error))
+        return false;
+    if (m_impl->timestamps)
+    {
+        uint64_t stamps[2] = { 0, 0 };
+        if (vkGetQueryPoolResults(m_impl->device, m_impl->queryPool, 0, 2,
+                                  sizeof(stamps), stamps, sizeof(uint64_t),
+                                  VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WAIT_BIT) == VK_SUCCESS)
+        {
+            VkPhysicalDeviceProperties props{};
+            vkGetPhysicalDeviceProperties(m_impl->physicalDevice, &props);
+            const double ns = double(stamps[1] - stamps[0]) *
+                    double(props.limits.timestampPeriod);
+            m_impl->lastGpuMs = ns / 1e6;
+        }
+    }
+    m_impl->updateAutoTier(m_impl->lastGpuMs, true);
     return true;
 }
 
@@ -4650,6 +5491,8 @@ QString Preview3DVulkanRenderer::tierName() const
 void Preview3DVulkanRenderer::setQualityTier(Tier tier)
 {
     m_impl->requestedTier = tier;
+    m_impl->autoFallbackToRaster = false;
+    m_impl->autoSlowFrames = 0;
     if (m_impl->initialized)
     {
         if (tier == Tier::Raster || !m_impl->rayQuery || !m_impl->accelerationStructure)
@@ -4664,6 +5507,13 @@ void Preview3DVulkanRenderer::setQualityTier(Tier tier)
 Preview3DVulkanRenderer::Tier Preview3DVulkanRenderer::qualityTier() const
 {
     return m_impl->activeTier;
+}
+
+bool Preview3DVulkanRenderer::isRayTracingReady() const
+{
+    return m_impl != nullptr && m_impl->initialized &&
+            m_impl->rayQuery && m_impl->accelerationStructure &&
+            m_impl->rtPipeline != VK_NULL_HANDLE;
 }
 
 bool Preview3DVulkanRenderer::isCrashMarkerSet()

@@ -14,8 +14,9 @@
 #include <QToolBar>
 #include <QLabel>
 #include <QComboBox>
-#include <QDoubleSpinBox>
 #include <QAction>
+#include <QSignalBlocker>
+#include <QToolButton>
 #include <QIcon>
 #include <QSize>
 #include <QDir>
@@ -32,6 +33,8 @@
 #include "preview3d.h"
 #include "qlcconfig.h"
 #include "appicons.h"
+#include "components/appsegmentedcontrol.h"
+#include "theme.h"
 #include "preview3dview.h"
 #include "vclivemusic.h"
 #include "preview3drenderbackend.h"
@@ -60,6 +63,20 @@
 
 Preview3D *Preview3D::s_instance = NULL;
 
+namespace
+{
+
+enum PreviewPanel
+{
+    PanelNone = 0,
+    PanelTruss,
+    PanelFixtures,
+    PanelBooth,
+    PanelScreens
+};
+
+} // namespace
+
 Preview3D::Preview3D(QWidget *parent, Doc *doc)
     : QWidget(parent)
     , m_doc(doc)
@@ -72,7 +89,6 @@ Preview3D::Preview3D(QWidget *parent, Doc *doc)
     , m_screenPanel(NULL)
     , m_screenSizeCombo(NULL)
     , m_splitter(NULL)
-    , m_infoLabel(NULL)
     , m_renderStatusLabel(NULL)
     , m_toolbar(NULL)
     , m_livePreviewAction(NULL)
@@ -98,6 +114,26 @@ Preview3D::Preview3D(QWidget *parent, Doc *doc)
     m_toolbar->setIconSize(QSize(24, 24));
     m_toolbar->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
     barLayout->addWidget(m_toolbar);
+
+    m_panelSelector = new AppSegmentedControl(actionBar);
+    m_panelSelector->setObjectName("preview3dPanelSelector");
+    Theme *theme = Theme::instance();
+    m_panelSelector->addSegment(tr("None"), QString(), theme->color(Theme::TextDim));
+    m_panelSelector->addSegment(tr("Truss"), "frame");
+    m_panelSelector->addSegment(tr("Fixtures"), "fixtures");
+    m_panelSelector->addSegment(tr("DJ booth"), "music");
+    if (VisualManager::instance() != NULL)
+        m_panelSelector->addSegment(tr("Screens"), "monitor");
+    m_panelSelector->setFixedHeight(34);
+    m_panelSelector->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
+    m_panelSelector->setToolTip(tr("Show a panel or tool. None hides all panels."));
+    barLayout->addWidget(m_panelSelector);
+    connect(m_panelSelector, &AppSegmentedControl::currentChanged,
+            this, &Preview3D::slotPanelSelectorChanged);
+    connect(theme, &Theme::changed, this, [this]() {
+        if (m_panelSelector != NULL)
+            m_panelSelector->setSegmentColor(0, Theme::instance()->color(Theme::TextDim));
+    });
     layout->addWidget(actionBar);
 
     m_renderStatusLabel = new QLabel(this);
@@ -139,26 +175,32 @@ Preview3D::Preview3D(QWidget *parent, Doc *doc)
 
     m_toolbar->addSeparator();
 
-    m_trussAction = m_toolbar->addAction(AppIcons::icon("frame", 24), tr("Truss"));
+    m_trussAction = new QAction(AppIcons::icon("frame", 24), tr("Truss"), this);
+    m_trussAction->setObjectName("preview3dTrussAction");
     m_trussAction->setCheckable(true);
     m_trussAction->setToolTip(tr("Show or hide the truss configuration panel"));
     connect(m_trussAction, &QAction::toggled, this, &Preview3D::slotTrussToggled);
 
-    m_fixtureAction = m_toolbar->addAction(AppIcons::icon("fixtures", 24), tr("Fixtures"));
+    m_fixtureAction = new QAction(AppIcons::icon("fixtures", 24), tr("Fixtures"), this);
+    m_fixtureAction->setObjectName("preview3dFixtureAction");
     m_fixtureAction->setCheckable(true);
     m_fixtureAction->setToolTip(tr("Show or hide the fixture placement panel"));
     connect(m_fixtureAction, &QAction::toggled, this, &Preview3D::slotFixtureToggled);
 
-    m_boothAction = m_toolbar->addAction(AppIcons::icon("music", 24), tr("DJ booth"));
+    m_boothAction = new QAction(AppIcons::icon("music", 24), tr("DJ booth"), this);
     m_boothAction->setObjectName("preview3dBoothAction");
     m_boothAction->setCheckable(true);
-    m_boothAction->setChecked(true);
     m_boothAction->setToolTip(tr("Show or hide the DJ booth of the current Live Music preset. Drag it to where it stands today."));
-    connect(m_boothAction, &QAction::toggled, this, &Preview3D::refreshBooth);
+    connect(m_boothAction, &QAction::toggled, this, [this](bool on) {
+        if (on)
+            setActivePanel(PanelBooth);
+        else if (m_activePanel == PanelBooth)
+            setActivePanel(PanelNone);
+    });
 
     if (VisualManager::instance() != NULL)
     {
-        m_screenAction = m_toolbar->addAction(AppIcons::icon("monitor", 24), tr("Screens"));
+        m_screenAction = new QAction(AppIcons::icon("monitor", 24), tr("Screens"), this);
         m_screenAction->setObjectName("preview3dScreenAction");
         m_screenAction->setCheckable(true);
         m_screenAction->setToolTip(tr("Set up the screens that show the visuals of the Live Music widget"));
@@ -193,6 +235,7 @@ Preview3D::Preview3D(QWidget *parent, Doc *doc)
     }
 
     m_settingsAction = m_toolbar->addAction(AppIcons::icon("settings-2", 24), QString());
+    m_settingsAction->setObjectName("preview3dSettingsAction");
     m_settingsAction->setToolTip(tr("3D Preview settings and diagnostics"));
     connect(m_settingsAction, &QAction::triggered, this, &Preview3D::slotSettings);
 
@@ -208,10 +251,6 @@ Preview3D::Preview3D(QWidget *parent, Doc *doc)
     QWidget *spacer = new QWidget(m_toolbar);
     spacer->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
     m_toolbar->addWidget(spacer);
-
-    m_infoLabel = new QLabel(m_toolbar);
-    m_infoLabel->setContentsMargins(0, 0, 8, 0);
-    m_toolbar->addWidget(m_infoLabel);
 
     m_splitter = new QSplitter(Qt::Horizontal, this);
     m_splitter->setObjectName("pagePanel");
@@ -244,11 +283,20 @@ Preview3D::Preview3D(QWidget *parent, Doc *doc)
         m_view->setScreenScene(visuals->scene());
         connect(m_screenPanel, &ScreenPanel::selectionChanged, m_view, &Preview3DView::setSelectedScreen);
         connect(m_view, &Preview3DView::screenSelected, m_screenPanel, &ScreenPanel::setSelectedId);
-        connect(visuals, &VisualManager::previewChanged, m_view, &Preview3DView::setScreenPicture);
-        connect(visuals->scene(), &ScreenScene::changed, this, &Preview3D::updateScreenPictures);
+        connect(visuals, &VisualManager::previewChanged, this, [this](const QImage &image) {
+            const QImage rgb = image.isNull() ? QImage()
+                                              : image.convertToFormat(QImage::Format_RGB32);
+            if (m_view != NULL)
+                m_view->setScreenPicture(rgb);
+            if (m_editCommands != NULL)
+                m_editCommands->setScreenPicture(rgb);
+        });
+        connect(visuals->scene(), &ScreenScene::changed, this, &Preview3D::slotScreenSceneChanged);
     }
 
     m_editCommands = new Preview3DCommands(m_doc, m_trussScene, m_fixtureScene, this);
+    if (VisualManager *visuals = VisualManager::instance())
+        m_editCommands->setScreenScene(visuals->scene());
     m_view->setEditCommands(m_editCommands);
     m_trussPanel->setEditCommands(m_editCommands);
     m_fixturePanel->setEditCommands(m_editCommands);
@@ -266,19 +314,6 @@ Preview3D::Preview3D(QWidget *parent, Doc *doc)
             updateRenderStatus();
         });
 
-    m_ambientSpin = new QDoubleSpinBox(m_toolbar);
-    m_ambientSpin->setObjectName("preview3dAmbientSpin");
-    m_ambientSpin->setRange(0.0, 100.0);
-    m_ambientSpin->setDecimals(0);
-    m_ambientSpin->setSingleStep(5.0);
-    m_ambientSpin->setSuffix(QStringLiteral(" %"));
-    m_ambientSpin->setToolTip(tr("Ambient light level (0% = fixture/emissive light only)"));
-    m_toolbar->addWidget(m_ambientSpin);
-    connect(m_ambientSpin, QOverload<double>::of(&QDoubleSpinBox::valueChanged),
-            this, [this](double value) {
-        if (m_editCommands != NULL && !m_loading)
-            m_editCommands->setAmbientLevel(value / 100.0);
-    });
     connect(m_editCommands, &Preview3DCommands::environmentOrLightingChanged,
             this, &Preview3D::updateSceneExtensions);
 
@@ -351,6 +386,8 @@ Preview3D::Preview3D(QWidget *parent, Doc *doc)
                 updated.qualityTier = event.data.value("qualityTier").toString();
             if (event.data.contains("renderScale"))
                 updated.renderScale = event.data.value("renderScale").toDouble();
+            if (event.data.contains("fpsTarget"))
+                updated.fpsTarget = event.data.value("fpsTarget").toInt();
             applyVrSettings(updated);
         }
     });
@@ -370,10 +407,16 @@ Preview3D::Preview3D(QWidget *parent, Doc *doc)
     m_undoAction->setShortcut(QKeySequence::Undo);
     m_undoAction->setToolTip(tr("Undo the last 3D edit"));
     connect(m_undoAction, &QAction::triggered, this, &Preview3D::slotUndo);
+    if (QToolButton *undoButton = qobject_cast<QToolButton *>(
+                m_toolbar->widgetForAction(m_undoAction)))
+        undoButton->setToolButtonStyle(Qt::ToolButtonIconOnly);
     m_redoAction = m_toolbar->addAction(AppIcons::icon("redo-2", 24), tr("Redo"));
     m_redoAction->setShortcut(QKeySequence::Redo);
     m_redoAction->setToolTip(tr("Redo the last undone 3D edit"));
     connect(m_redoAction, &QAction::triggered, this, &Preview3D::slotRedo);
+    if (QToolButton *redoButton = qobject_cast<QToolButton *>(
+                m_toolbar->widgetForAction(m_redoAction)))
+        redoButton->setToolButtonStyle(Qt::ToolButtonIconOnly);
     updateUndoActions();
 
     m_splitter->setStretchFactor(0, 1);
@@ -392,6 +435,7 @@ Preview3D::Preview3D(QWidget *parent, Doc *doc)
         connect(sg, &StageGeometry::stageChanged, this, &Preview3D::slotGeometryChanged);
 
     preview3d::EnvironmentAssetStore::cleanupStaleCache();
+    setActivePanel(PanelNone);
     rebuildRenderBackend();
 
     refresh();
@@ -443,10 +487,7 @@ void Preview3D::clearContents()
         m_beamPreviewAction->setChecked(false);
     if (m_livePreviewAction != NULL)
         m_livePreviewAction->setChecked(false);
-    if (m_trussAction != NULL)
-        m_trussAction->setChecked(false);
-    if (m_fixtureAction != NULL)
-        m_fixtureAction->setChecked(false);
+    setActivePanel(PanelNone);
     if (m_view != NULL)
         m_view->resetView();
     m_loading = false;
@@ -500,6 +541,9 @@ void Preview3D::slotScreenSizeChanged(int index)
 
 void Preview3D::slotSettings()
 {
+    const double ambient = m_editCommands != NULL
+            ? m_editCommands->lightingSettings().ambientLevel
+            : preview3d::Preview3DSchema::kDefaultAmbient;
     Preview3DSettingsDialog dialog(m_renderSettings,
                                    Preview3DRenderBackendFactory::gpuBackendAvailable(),
                                    diagnosticsText(),
@@ -510,6 +554,8 @@ void Preview3D::slotSettings()
                                    m_vrSupervisor != NULL
                                        ? m_vrSupervisor->passthroughExplanation()
                                        : QString(),
+                                   ambient,
+                                   sceneInfoText(),
                                    this);
     connect(&dialog, &Preview3DSettingsDialog::capturePreviewRequested,
             this, &Preview3D::slotCapturePreview);
@@ -526,6 +572,9 @@ void Preview3D::slotSettings()
 
     applyRenderSettings(dialog.settings());
     applyVrSettings(dialog.vrSettings());
+    if (m_editCommands != NULL &&
+        qAbs(dialog.ambientLevel() - ambient) > 1e-6)
+        m_editCommands->setAmbientLevel(dialog.ambientLevel());
     if (openEnvironment)
         showEnvironmentDialog();
 }
@@ -787,6 +836,18 @@ void Preview3D::slotFixtureSceneChanged()
     if (m_doc != NULL)
         m_doc->setModified();
     updateUndoActions();
+}
+
+void Preview3D::slotScreenSceneChanged()
+{
+    if (m_editCommands != NULL && !m_editCommands->isApplying() && !m_loading)
+    {
+        m_editCommands->notifyExternalFromUi();
+        if (m_doc != NULL)
+            m_doc->setModified();
+        updateUndoActions();
+    }
+    updateScreenPictures();
 }
 
 bool Preview3D::saveXML(QXmlStreamWriter *doc) const
@@ -1058,11 +1119,6 @@ void Preview3D::updateSceneExtensions()
     if (m_editCommands == NULL)
         return;
     const double ambient = m_editCommands->lightingSettings().ambientLevel;
-    if (m_ambientSpin != NULL)
-    {
-        QSignalBlocker blocker(m_ambientSpin);
-        m_ambientSpin->setValue(qBound(0.0, ambient * 100.0, 100.0));
-    }
     if (m_view != NULL)
         m_view->setAmbientLevel(ambient);
     refreshEnvironment();
@@ -1447,6 +1503,7 @@ void Preview3D::updateVrUi()
         }
     }
     updateRenderStatus();
+    updateScreenPictures();
 }
 
 QByteArray Preview3D::buildVrSceneSnapshot() const
@@ -1633,66 +1690,116 @@ void Preview3D::slotBeamPreviewToggled(bool on)
     slotVrSceneChanged();
 }
 
-void Preview3D::slotTrussToggled(bool on)
+void Preview3D::slotPanelSelectorChanged(int index)
 {
+    if (index == PanelScreens && m_screenPanel == NULL)
+        index = PanelNone;
+    setActivePanel(index);
+}
+
+void Preview3D::setActivePanel(int panel)
+{
+    if (panel < PanelNone || panel > PanelScreens)
+        panel = PanelNone;
+    if (panel == PanelScreens && m_screenPanel == NULL)
+        panel = PanelNone;
+    const int previousPanel = m_activePanel;
+    m_activePanel = panel;
+
+    auto syncChecked = [](QAction *action, bool checked) {
+        if (action == NULL)
+            return;
+        QSignalBlocker blocker(action);
+        action->setChecked(checked);
+    };
+    syncChecked(m_trussAction, panel == PanelTruss);
+    syncChecked(m_fixtureAction, panel == PanelFixtures);
+    syncChecked(m_boothAction, panel == PanelBooth);
+    syncChecked(m_screenAction, panel == PanelScreens);
+    if (m_panelSelector != NULL)
+        m_panelSelector->setCurrentIndex(panel, false);
+
+    const bool truss = (panel == PanelTruss);
+    const bool fixtures = (panel == PanelFixtures);
+    const bool screens = (panel == PanelScreens);
+
     if (m_trussPanel != NULL)
-        m_trussPanel->setVisible(on);
+    {
+        m_trussPanel->setVisible(truss);
+        if (!truss && previousPanel == PanelTruss)
+            m_trussPanel->setSelectedId(-1);
+    }
+    if (m_fixturePanel != NULL)
+    {
+        m_fixturePanel->setVisible(fixtures);
+        if (!fixtures && previousPanel == PanelFixtures)
+            m_fixturePanel->setSelectedId(-1);
+    }
+    if (m_screenPanel != NULL)
+    {
+        m_screenPanel->setVisible(screens);
+        m_view->setScreenInteractive(screens);
+        if (!screens && previousPanel == PanelScreens)
+            m_view->setSelectedScreen(-1);
+        else if (screens)
+            m_view->setSelectedScreen(m_screenPanel->selectedId());
+    }
     if (m_view != NULL)
     {
-        m_view->setTrussInteractive(on);
-        if (!on)
+        m_view->setTrussInteractive(truss);
+        if (!truss && previousPanel == PanelTruss)
             m_view->setSelectedTruss(-1);
+        m_view->setFixtureInteractive(fixtures);
+        if (!fixtures && previousPanel == PanelFixtures)
+            m_view->setSelectedFixture(-1);
     }
-    if (!on && m_trussPanel != NULL)
-        m_trussPanel->setSelectedId(-1);
+    refreshBooth();
+}
 
-    // Truss, fixture and screen modes are mutually exclusive.
-    if (on && m_fixtureAction != NULL && m_fixtureAction->isChecked())
-        m_fixtureAction->setChecked(false);
-    if (on && m_screenAction != NULL)
-        m_screenAction->setChecked(false);
+void Preview3D::slotTrussToggled(bool on)
+{
+    if (on)
+        setActivePanel(PanelTruss);
+    else if (m_activePanel == PanelTruss)
+        setActivePanel(PanelNone);
 }
 
 void Preview3D::slotFixtureToggled(bool on)
 {
-    if (m_fixturePanel != NULL)
-        m_fixturePanel->setVisible(on);
-    if (m_view != NULL)
-    {
-        m_view->setFixtureInteractive(on);
-        if (!on)
-            m_view->setSelectedFixture(-1);
-    }
-    if (!on && m_fixturePanel != NULL)
-        m_fixturePanel->setSelectedId(-1);
-
-    if (on && m_trussAction != NULL && m_trussAction->isChecked())
-        m_trussAction->setChecked(false);
-    if (on && m_screenAction != NULL)
-        m_screenAction->setChecked(false);
+    if (on)
+        setActivePanel(PanelFixtures);
+    else if (m_activePanel == PanelFixtures)
+        setActivePanel(PanelNone);
 }
 
 void Preview3D::slotScreensToggled(bool on)
 {
+    if (m_screenPanel == NULL)
+        return;
     if (on)
-    {
-        m_trussAction->setChecked(false);
-        m_fixtureAction->setChecked(false);
-    }
-    m_screenPanel->setVisible(on);
-    m_view->setScreenInteractive(on);
-    m_view->setSelectedScreen(on ? m_screenPanel->selectedId() : -1);
+        setActivePanel(PanelScreens);
+    else if (m_activePanel == PanelScreens)
+        setActivePanel(PanelNone);
 }
 
 void Preview3D::updateScreenPictures()
 {
     VisualManager *visuals = VisualManager::instance();
-    if (visuals == NULL)
+    if (visuals == NULL || m_view == NULL)
         return;
-    const bool wanted = isVisible() && visuals->scene()->isEnabled() && visuals->scene()->screens().isEmpty() == false;
+    const preview3d::vr::VrState vrState = m_vrSupervisor != NULL
+            ? m_vrSupervisor->state() : preview3d::vr::VrState::Disabled;
+    const bool vrActive = vrState == preview3d::vr::VrState::Starting ||
+            vrState == preview3d::vr::VrState::Running;
+    const bool wanted = (isVisible() || vrActive) && visuals->scene()->isEnabled() &&
+            visuals->scene()->screens().isEmpty() == false;
     visuals->setPreviewWanted(this, wanted, m_renderSettings.screenPicture());
     if (wanted == false)
+    {
         m_view->setScreenPicture(QImage());
+        if (m_editCommands != NULL)
+            m_editCommands->setScreenPicture(QImage());
+    }
 }
 
 void Preview3D::showEvent(QShowEvent *event)
@@ -1713,7 +1820,7 @@ void Preview3D::refreshBooth()
     QPointF front;
     double audience = 1.0;
     QString preset;
-    if (m_boothAction->isChecked() && widget != NULL && widget->booth(front, audience, preset))
+    if (m_activePanel == PanelBooth && widget != NULL && widget->booth(front, audience, preset))
         m_view->setBooth(front, audience, preset);
     else
         m_view->hideBooth();
@@ -1744,23 +1851,19 @@ void Preview3D::refresh()
 
     refreshBooth();
 
-    if (m_infoLabel != NULL)
-    {
-        m_infoLabel->setText(tr("Room %1 \u00d7 %2 m   \u00b7   Stage %3 \u00d7 %4 m   \u00b7   Stage height %5 m")
-            .arg(r.maxX() - r.minX(), 0, 'f', 2)
-            .arg(r.maxY() - r.minY(), 0, 'f', 2)
-            .arg(st.sx(), 0, 'f', 2)
-            .arg(st.sy(), 0, 'f', 2)
-            .arg(sg->stageHeight(), 0, 'f', 2));
+}
 
-        if (m_renderBackend != NULL)
-        {
-            QString tip = tr("Renderer: %1\nQuality: %2")
-                    .arg(m_renderBackend->displayName())
-                    .arg(Preview3DRenderBackendFactory::qualityToString(m_renderSettings.quality));
-            if (m_renderDiagnostic.isEmpty() == false)
-                tip += QString("\n") + m_renderDiagnostic;
-            m_infoLabel->setToolTip(tip);
-        }
-    }
+QString Preview3D::sceneInfoText() const
+{
+    StageGeometry *sg = StageGeometry::instance();
+    if (sg == NULL)
+        return QString();
+    const StageGeom::Room r = sg->room();
+    const StageGeom::Stage st = sg->stage();
+    return tr("Room %1 \u00d7 %2 m   \u00b7   Stage %3 \u00d7 %4 m   \u00b7   Stage height %5 m")
+        .arg(r.maxX() - r.minX(), 0, 'f', 2)
+        .arg(r.maxY() - r.minY(), 0, 'f', 2)
+        .arg(st.sx(), 0, 'f', 2)
+        .arg(st.sy(), 0, 'f', 2)
+        .arg(sg->stageHeight(), 0, 'f', 2);
 }

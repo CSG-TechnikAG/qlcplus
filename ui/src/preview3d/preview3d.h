@@ -47,6 +47,7 @@ class Preview3DRenderBackend;
 class Preview3DCommands;
 class Preview3DEnvironmentDialog;
 class QTimer;
+class AppSegmentedControl;
 namespace preview3d { class EnvironmentImportJob; }
 
 /** @addtogroup ui_preview3d UI
@@ -124,9 +125,11 @@ private slots:
     void slotTrussToggled(bool on);
     void slotFixtureToggled(bool on);
     void slotScreensToggled(bool on);
+    void slotPanelSelectorChanged(int index);
     void slotBoothMoved(double x, double y);
     void slotTrussSceneChanged();
     void slotFixtureSceneChanged();
+    void slotScreenSceneChanged();
     void slotRendererChanged(int index);
     void slotScreenSizeChanged(int index);
     void slotSettings();
@@ -157,6 +160,8 @@ private:
     QString diagnosticsText() const;
     void refreshEnvironment();
     void refreshEnvironmentDialogState();
+    void setActivePanel(int panel);
+    QString sceneInfoText() const;
     void updateVrUi();
     void cancelEnvironmentJob();
     void startLinkedEnvironmentImport(const preview3d::EnvironmentDesc &environment,
@@ -176,9 +181,10 @@ private:
     ScreenPanel *m_screenPanel;
     QComboBox *m_screenSizeCombo;       //!< resolution of the pictures on the displays
     QSplitter *m_splitter;
-    QLabel *m_infoLabel;
     QLabel *m_renderStatusLabel;
     QToolBar *m_toolbar;
+    AppSegmentedControl *m_panelSelector = NULL;
+    int m_activePanel = 0;
     QAction *m_fitAction;
     QAction *m_resetAction;
     QAction *m_gridAction;
@@ -190,7 +196,6 @@ private:
     QAction *m_screenAction;
     QAction *m_settingsAction;
     QComboBox *m_rendererCombo;
-    QDoubleSpinBox *m_ambientSpin = NULL;
     QAction *m_environmentAction = NULL;
     Preview3DCommands *m_editCommands = NULL;
     Preview3DEnvironmentDialog *m_environmentDialog = NULL;

@@ -85,6 +85,8 @@ private:
     bool m_passthroughAlphaBlend = false;
     bool m_passthroughFbLayer = false;
     QString m_passthroughReason;
+    bool m_handTracking = false;
+    bool m_controllerTracking = false;
     quint64 m_sceneRevision = 0;
     QByteArray m_sceneSnapshot;
     QVariantMap m_hostSettings;

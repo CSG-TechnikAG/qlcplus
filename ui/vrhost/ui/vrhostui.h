@@ -64,7 +64,25 @@ enum class VrUiCommandType
     EnvironmentRecenter,
     EnvironmentAlignTool,
     SettingsToggled,
-    ModeSelected
+    ModeSelected,
+    PropertiesToggled,
+    PropertyMenuToggled = PropertiesToggled,
+    PropertyMenuOpened = PropertiesToggled,
+    OpenProperties = PropertiesToggled,
+    PropertiesClosed,
+    CloseProperties = PropertiesClosed,
+    PropertyMenuClosed = PropertiesClosed,
+    ClosePropertyMenu = PropertiesClosed,
+    ScreenPropertyChanged,
+    ScreenSelected,
+    ScreenAddRequested,
+    ScreensEnabledChanged,
+    FpsTargetChanged,
+    FpsTargetSelected = FpsTargetChanged,
+    FpsChanged = FpsTargetChanged,
+    SettingsTabChanged,
+    TabChanged = SettingsTabChanged,
+    TabSelected = SettingsTabChanged
 };
 
 struct VrUiCommand
@@ -87,11 +105,13 @@ public:
     VrPanel &propertyPanel() { return m_property; }
     VrPanel &bottomBar() { return m_bottomBar; }
     VrPanel &modeSwitchPanel() { return m_modeSwitch; }
+    VrPanel &floatingSettingsPanel() { return m_floatingSettings; }
     const VrPanel &wristPanel() const { return m_wrist; }
     const VrPanel &radialPanel() const { return m_radial; }
     const VrPanel &propertyPanel() const { return m_property; }
     const VrPanel &bottomBar() const { return m_bottomBar; }
     const VrPanel &modeSwitchPanel() const { return m_modeSwitch; }
+    const VrPanel &floatingSettingsPanel() const { return m_floatingSettings; }
     QList<VrPanel *> panels();
     QList<const VrPanel *> panels() const;
 
@@ -108,6 +128,8 @@ public:
     TrussPiece currentTrussPrototype() const;
     quint32 fixtureIdAt(int index) const;
     bool fixtureIsPlaced(int index) const;
+    int screenIdAt(int index) const;
+    bool screenIsPlaced(int index) const;
     void setTrussParam(const QString &param, int index, double value);
     QString modeBadge() const { return m_modeBadge; }
     QString lastNotice() const { return m_lastNotice; }
@@ -121,6 +143,7 @@ private:
     VrPanel m_property;
     VrPanel m_bottomBar;
     VrPanel m_modeSwitch;
+    VrPanel m_floatingSettings;
     VrSettings m_settings;
     VrSelection m_selection;
     Preview3DScene m_scene;
@@ -133,6 +156,8 @@ private:
     bool m_hasFixtureSelection = false;
     QList<quint32> m_fixtureIds;
     QList<bool> m_fixturePlaced;
+    QList<int> m_screenIds;
+    QList<bool> m_screenPlaced;
 };
 
 } // namespace vr

@@ -54,6 +54,8 @@ struct VrHostInfo
     bool passthroughFbLayer = false;
     QString passthroughReason;
     QString passthroughReasonText;
+    bool handTracking = false;
+    bool controllerTracking = false;
     int hostPid = 0;
     QStringList warnings;
 };

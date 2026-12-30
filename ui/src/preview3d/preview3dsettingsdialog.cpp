@@ -28,6 +28,7 @@
 
 #include "preview3dsettingsdialog.h"
 #include "appicons.h"
+#include "persistence/preview3dschema.h"
 
 Preview3DSettingsDialog::Preview3DSettingsDialog(const Preview3DRenderSettings &settings,
                                                  bool gpuAvailable,
@@ -37,11 +38,31 @@ Preview3DSettingsDialog::Preview3DSettingsDialog(const Preview3DRenderSettings &
                                                  bool passthroughAvailable,
                                                  const QString &passthroughExplanation,
                                                  QWidget *parent)
+    : Preview3DSettingsDialog(settings, gpuAvailable, diagnostics, vrSettings,
+                              vrBuildAvailable, passthroughAvailable,
+                              passthroughExplanation,
+                              preview3d::Preview3DSchema::kDefaultAmbient,
+                              QString(), parent)
+{
+}
+
+Preview3DSettingsDialog::Preview3DSettingsDialog(const Preview3DRenderSettings &settings,
+                                                 bool gpuAvailable,
+                                                 const QString &diagnostics,
+                                                 const preview3d::vr::VrSettings &vrSettings,
+                                                 bool vrBuildAvailable,
+                                                 bool passthroughAvailable,
+                                                 const QString &passthroughExplanation,
+                                                 double ambientLevel,
+                                                 const QString &roomInfo,
+                                                 QWidget *parent)
     : QDialog(parent)
     , m_initial(settings)
     , m_rendererCombo(NULL)
     , m_qualityCombo(NULL)
     , m_scaleSpin(NULL)
+    , m_ambientSpin(NULL)
+    , m_roomInfoLabel(NULL)
     , m_shadowsCheck(NULL)
     , m_hazeCheck(NULL)
     , m_hintsCheck(NULL)
@@ -113,6 +134,28 @@ Preview3DSettingsDialog::Preview3DSettingsDialog(const Preview3DRenderSettings &
     renderForm->addRow(QString(), m_hazeCheck);
 
     renderTabLayout->addWidget(renderBox);
+
+    QGroupBox *sceneBox = new QGroupBox(tr("Room and lighting"), renderTab);
+    QFormLayout *sceneForm = new QFormLayout(sceneBox);
+    m_roomInfoLabel = new QLabel(sceneBox);
+    m_roomInfoLabel->setObjectName("preview3dRoomInfoLabel");
+    m_roomInfoLabel->setTextFormat(Qt::PlainText);
+    m_roomInfoLabel->setWordWrap(true);
+    m_roomInfoLabel->setText(roomInfo.isEmpty()
+            ? tr("Room and stage dimensions are taken from the stage geometry.")
+            : roomInfo);
+    sceneForm->addRow(tr("Stage geometry"), m_roomInfoLabel);
+
+    m_ambientSpin = new QDoubleSpinBox(sceneBox);
+    m_ambientSpin->setObjectName("preview3dAmbientSpin");
+    m_ambientSpin->setRange(0.0, 100.0);
+    m_ambientSpin->setDecimals(0);
+    m_ambientSpin->setSingleStep(5.0);
+    m_ambientSpin->setSuffix(QStringLiteral(" %"));
+    m_ambientSpin->setToolTip(tr("Ambient light level (0% = fixture/emissive light only)"));
+    m_ambientSpin->setValue(qBound(0.0, ambientLevel * 100.0, 100.0));
+    sceneForm->addRow(tr("Ambient light"), m_ambientSpin);
+    renderTabLayout->addWidget(sceneBox);
 
     QGroupBox *overlayBox = new QGroupBox(tr("View overlays"), this);
     QVBoxLayout *overlayLayout = new QVBoxLayout(overlayBox);
@@ -221,6 +264,17 @@ Preview3DSettingsDialog::Preview3DSettingsDialog(const Preview3DRenderSettings &
     m_vrScaleSpin->setValue(qBound(50.0, vrSettings.renderScale * 100.0, 150.0));
     vrForm->addRow(tr("VR render scale"), m_vrScaleSpin);
 
+    m_vrFpsTargetCombo = new QComboBox(vrBox);
+    m_vrFpsTargetCombo->setObjectName("preview3dVrFpsTarget");
+    m_vrFpsTargetCombo->addItem(QStringLiteral("30"), 30);
+    m_vrFpsTargetCombo->addItem(QStringLiteral("60"), 60);
+    m_vrFpsTargetCombo->addItem(QStringLiteral("90"), 90);
+    m_vrFpsTargetCombo->addItem(QStringLiteral("120"), 120);
+    m_vrFpsTargetCombo->addItem(tr("Unlimited"), 0);
+    const int vrFpsIndex = m_vrFpsTargetCombo->findData(vrSettings.fpsTarget);
+    m_vrFpsTargetCombo->setCurrentIndex(vrFpsIndex >= 0 ? vrFpsIndex : 1);
+    vrForm->addRow(tr("VR FPS target"), m_vrFpsTargetCombo);
+
     m_passthroughSpin = new QDoubleSpinBox(vrBox);
     m_passthroughSpin->setObjectName("preview3dVrPassthrough");
     m_passthroughSpin->setRange(0.0, 100.0);
@@ -319,12 +373,21 @@ Preview3DRenderSettings Preview3DSettingsDialog::settings() const
     return out;
 }
 
+double Preview3DSettingsDialog::ambientLevel() const
+{
+    return (m_ambientSpin != NULL)
+            ? qBound(0.0, m_ambientSpin->value() / 100.0, 1.0)
+            : preview3d::Preview3DSchema::kDefaultAmbient;
+}
+
 preview3d::vr::VrSettings Preview3DSettingsDialog::vrSettings() const
 {
     preview3d::vr::VrSettings out = m_vrInitial;
     out.enabled = m_vrEnabledCheck->isChecked();
     out.qualityTier = m_vrTierCombo->currentData().toString();
     out.renderScale = qBound(0.5, m_vrScaleSpin->value() / 100.0, 1.5);
+    if (m_vrFpsTargetCombo != NULL)
+        out.fpsTarget = m_vrFpsTargetCombo->currentData().toInt();
     out.passthroughBlend = qBound(0.0, m_passthroughSpin->value() / 100.0, 1.0);
     out.snapTurnDegrees = m_snapTurnCombo->currentData().toInt();
     out.freeLook = (m_freeLookCheck != NULL) ? m_freeLookCheck->isChecked() : out.freeLook;

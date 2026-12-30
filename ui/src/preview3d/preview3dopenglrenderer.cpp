@@ -1170,10 +1170,22 @@ bool Preview3DOpenGLRenderer::prepareGeometry(const Preview3DSceneFrame &frame, 
 
     for (const Preview3DTrussConnectorSnapshot &connector : frame.trussConnectors)
     {
-        const QQuaternion rot = QQuaternion::rotationTo(QVector3D(0, 1, 0),
-                                                        connector.direction.normalized());
-        addCylinder(vertices, connector.pos, rot, connector.radius,
-                    connector.length, connector.color);
+        const QVector3D dir = connector.direction.normalized();
+        if (connector.width > 0.001 && connector.height > 0.001)
+        {
+            QQuaternion rot = connector.rotation;
+            if (QVector3D::dotProduct(rot.rotatedVector(QVector3D(1, 0, 0)), dir) < 0.95f)
+                rot = QQuaternion::rotationTo(QVector3D(1, 0, 0), dir);
+            addBox(vertices, connector.pos, rot,
+                   QVector3D(float(connector.length), float(connector.width),
+                             float(connector.height)), connector.color);
+        }
+        else
+        {
+            const QQuaternion rot = QQuaternion::rotationTo(QVector3D(0, 1, 0), dir);
+            addCylinder(vertices, connector.pos, rot, connector.radius,
+                        connector.length, connector.color);
+        }
     }
     for (const Preview3DMolletonSurfaceSnapshot &surface : frame.molletonSurfaces)
         appendMolletonCurtainGL(vertices, surface);
@@ -1269,8 +1281,14 @@ bool Preview3DOpenGLRenderer::prepareGeometry(const Preview3DSceneFrame &frame, 
         staticSig = hashDouble(staticSig, connector.direction.x());
         staticSig = hashDouble(staticSig, connector.direction.y());
         staticSig = hashDouble(staticSig, connector.direction.z());
+        staticSig = hashDouble(staticSig, connector.rotation.scalar());
+        staticSig = hashDouble(staticSig, connector.rotation.x());
+        staticSig = hashDouble(staticSig, connector.rotation.y());
+        staticSig = hashDouble(staticSig, connector.rotation.z());
         staticSig = hashDouble(staticSig, connector.radius);
         staticSig = hashDouble(staticSig, connector.length);
+        staticSig = hashDouble(staticSig, connector.width);
+        staticSig = hashDouble(staticSig, connector.height);
         staticSig = hashColor(staticSig, connector.color);
     }
     for (const Preview3DPropSnapshot &prop : frame.props)

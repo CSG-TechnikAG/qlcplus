@@ -466,6 +466,116 @@ bool readDescriptor(QDataStream &s, FixtureDescriptor &d, QString *error)
     return true;
 }
 
+
+void writeScreen(QDataStream &s, const ScreenDesc &screen)
+{
+    s << qint32(screen.id);
+    s << qint32(screen.type) << qint32(screen.role);
+    writeString(s, screen.name);
+    s << screen.enabled << screen.placed;
+    writeVec3(s, screen.pos);
+    s << screen.width << screen.height << screen.yaw << screen.pitch;
+    s << screen.minDistance << screen.maxDistance << screen.pixelPitch;
+    s << screen.peakBrightness << screen.blackLevel << screen.ambientLight;
+    s << screen.latencyMs << screen.maxOutput;
+}
+
+bool readScreen(QDataStream &s, ScreenDesc &screen, QString *error)
+{
+    auto fail = [error](const QString &text) {
+        if (error) *error = text;
+        return false;
+    };
+    ScreenDesc out;
+    qint32 id = 0, type = 0, role = 0;
+    s >> id >> type >> role;
+    if (s.status() != QDataStream::Ok || type < 0 || type > 4 || role < 0 || role > 4)
+        return fail(QStringLiteral("invalid screen header"));
+    out.id = int(id);
+    out.type = int(type);
+    out.role = int(role);
+    if (!readString(s, out.name, error))
+        return false;
+    s >> out.enabled >> out.placed;
+    if (!readVec3(s, out.pos) ||
+        !readDouble(s, out.width, error) || !readDouble(s, out.height, error) ||
+        !readDouble(s, out.yaw, error) || !readDouble(s, out.pitch, error) ||
+        !readDouble(s, out.minDistance, error) || !readDouble(s, out.maxDistance, error) ||
+        !readDouble(s, out.pixelPitch, error) ||
+        !readDouble(s, out.peakBrightness, error) ||
+        !readDouble(s, out.blackLevel, error) ||
+        !readDouble(s, out.ambientLight, error) ||
+        !readDouble(s, out.latencyMs, error) || !readDouble(s, out.maxOutput, error))
+        return fail(QStringLiteral("truncated screen"));
+    if (out.width <= 0.0 || out.width > 1000.0 || out.height <= 0.0 || out.height > 1000.0 ||
+        out.pitch < -180.0 || out.pitch > 180.0 ||
+        out.maxDistance <= 0.0 || out.latencyMs < 0.0 ||
+        out.maxOutput < 0.0 || out.maxOutput > 1.0 ||
+        s.status() != QDataStream::Ok)
+        return fail(QStringLiteral("invalid screen values"));
+    screen = out;
+    return true;
+}
+
+void writePicture(QDataStream &s, const QImage &image)
+{
+    if (image.isNull())
+    {
+        s << false;
+        return;
+    }
+    QImage rgb = image.format() == QImage::Format_RGB32
+            ? image : image.convertToFormat(QImage::Format_RGB32);
+    if (rgb.isNull())
+    {
+        s << false;
+        return;
+    }
+    const qint32 width = rgb.width();
+    const qint32 height = rgb.height();
+    const qint32 stride = rgb.bytesPerLine();
+    QByteArray raw;
+    raw.resize(stride * height);
+    for (int y = 0; y < height; ++y)
+        std::memcpy(raw.data() + y * stride, rgb.constScanLine(y), size_t(stride));
+    const QByteArray packed = qCompress(raw, 6);
+    s << true << width << height << stride << packed;
+}
+
+bool readPicture(QDataStream &s, QImage &image, QString *error)
+{
+    auto fail = [error](const QString &text) {
+        if (error) *error = text;
+        return false;
+    };
+    bool present = false;
+    s >> present;
+    if (s.status() != QDataStream::Ok)
+        return fail(QStringLiteral("truncated screen picture flag"));
+    if (!present)
+    {
+        image = QImage();
+        return true;
+    }
+    qint32 width = 0, height = 0, stride = 0;
+    QByteArray packed;
+    s >> width >> height >> stride >> packed;
+    if (s.status() != QDataStream::Ok || width <= 0 || height <= 0 ||
+        width > 8192 || height > 8192 || stride < width * 4 ||
+        stride > width * 4 + 64 || packed.size() > SceneSnapshotCodec::kMaxSnapshotBytes)
+        return fail(QStringLiteral("invalid screen picture header"));
+    const QByteArray raw = qUncompress(packed);
+    if (raw.size() != stride * height)
+        return fail(QStringLiteral("invalid screen picture data"));
+    QImage out(width, height, QImage::Format_RGB32);
+    if (out.isNull())
+        return fail(QStringLiteral("cannot allocate screen picture"));
+    for (int y = 0; y < height; ++y)
+        std::memcpy(out.scanLine(y), raw.constData() + y * stride, size_t(width * 4));
+    image = out;
+    return true;
+}
+
 } // namespace
 
 QByteArray SceneSnapshotCodec::encode(const Preview3DScene &scene)
@@ -542,6 +652,12 @@ QByteArray SceneSnapshotCodec::encode(const Preview3DScene &scene)
     for (const QString &hash : scene.assetHashes)
         writeString(s, hash);
 
+    s << scene.screensEnabled;
+    s << quint32(scene.screens.size());
+    for (const ScreenDesc &screen : scene.screens)
+        writeScreen(s, screen);
+    writePicture(s, scene.screenPicture);
+
     return data;
 }
 
@@ -564,7 +680,7 @@ bool SceneSnapshotCodec::decode(const QByteArray &data, Preview3DScene &scene,
     s.setVersion(kStreamVersion);
     quint32 version = 0;
     s >> version;
-    if (version != kFormatVersion)
+    if (version != kFormatVersion && version != 3)
         return fail(QStringLiteral("unsupported snapshot version %1").arg(version));
 
     Preview3DScene out;
@@ -724,6 +840,24 @@ bool SceneSnapshotCodec::decode(const QByteArray &data, Preview3DScene &scene,
         out.assetHashes << hash;
     }
 
+    if (version >= 4)
+    {
+        s >> out.screensEnabled;
+        if (s.status() != QDataStream::Ok ||
+            !readCount(s, count, kMaxItems, error))
+            return false;
+        out.screens.reserve(int(count));
+        for (quint32 i = 0; i < count; ++i)
+        {
+            ScreenDesc screen;
+            if (!readScreen(s, screen, error))
+                return false;
+            out.screens << screen;
+        }
+        if (!readPicture(s, out.screenPicture, error))
+            return false;
+    }
+
     if (!s.atEnd())
         return fail(QStringLiteral("trailing data in snapshot"));
 
@@ -766,7 +900,7 @@ bool SceneSnapshotCodec::decodeLiveState(const QByteArray &data, SceneLiveState 
     s.setVersion(kStreamVersion);
     quint32 version = 0;
     s >> version;
-    if (version != kFormatVersion)
+    if (version != kFormatVersion && version != 3)
         return fail(QStringLiteral("unsupported live state version %1").arg(version));
 
     SceneLiveState out;

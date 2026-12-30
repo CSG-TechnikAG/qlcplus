@@ -21,6 +21,7 @@ class Doc;
 class Truss;
 class TrussScene;
 class FixtureScene;
+class ScreenScene;
 
 class Preview3DCommands final : public QObject, public preview3d::Preview3DEditBackend
 {
@@ -29,11 +30,15 @@ class Preview3DCommands final : public QObject, public preview3d::Preview3DEditB
 public:
     Preview3DCommands(Doc *doc, TrussScene *trussScene, FixtureScene *fixtureScene,
                       QObject *parent = NULL);
+    Preview3DCommands(Doc *doc, TrussScene *trussScene, FixtureScene *fixtureScene,
+                      ScreenScene *screenScene, QObject *parent = NULL);
 
     preview3d::Preview3DEditController *controller() { return &m_controller; }
     const preview3d::Preview3DEditController *controller() const { return &m_controller; }
     bool isApplying() const { return m_applying > 0; }
 
+    void setScreenScene(ScreenScene *screenScene);
+    void setScreenPicture(const QImage &picture);
     void rebuildSceneFromUi(bool clearHistory);
     void notifyExternalFromUi(bool clearAll = false, bool fixturesChanged = false);
     void updateOperateMode();
@@ -67,6 +72,13 @@ public:
     bool placeFixture(quint32 id, const QVector3D &pos, double yaw, double pitch);
     bool removeFixture(quint32 id);
 
+    int addScreen(const preview3d::ScreenDesc &screen);
+    bool moveScreen(int id, const QVector3D &pos);
+    bool rotateScreen(int id, double yawDeg);
+    bool setScreenProperties(int id, const QVariantMap &properties);
+    bool setScreensEnabled(bool enabled);
+    bool removeScreen(int id);
+
     bool setAmbientLevel(double level);
     bool setEnvironment(const preview3d::EnvironmentDesc &environment);
     bool setMolleton(int side, bool enabled);
@@ -96,6 +108,7 @@ private:
     Doc *m_doc;
     TrussScene *m_trussScene;
     FixtureScene *m_fixtureScene;
+    ScreenScene *m_screenScene = NULL;
     preview3d::Preview3DEditController m_controller;
     int m_applying = 0;
     QString m_lastError;

@@ -260,6 +260,8 @@ void Preview3DProtocol_Test::messagePayloadRoundTrips()
         in.passthroughAlphaBlend = true;
         in.passthroughFbLayer = false;
         in.passthroughReason = "blendMode";
+        in.handTracking = true;
+        in.controllerTracking = true;
         in.tier = "RT-HW";
         in.gpu = "RTX 4090";
         in.hostPid = 1234;
@@ -271,6 +273,8 @@ void Preview3DProtocol_Test::messagePayloadRoundTrips()
         QCOMPARE(out.extensions, in.extensions);
         QCOMPARE(out.passthroughAlphaBlend, true);
         QCOMPARE(out.passthroughReason, in.passthroughReason);
+        QCOMPARE(out.handTracking, true);
+        QCOMPARE(out.controllerTracking, true);
         QCOMPARE(out.hostPid, in.hostPid);
         QCOMPARE(out.warnings, in.warnings);
     }

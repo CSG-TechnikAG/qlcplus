@@ -698,6 +698,8 @@ QByteArray encodeHello(const Hello &message)
     map["passthroughAlphaBlend"] = message.passthroughAlphaBlend;
     map["passthroughFbLayer"] = message.passthroughFbLayer;
     map["passthroughReason"] = message.passthroughReason;
+    map["handTracking"] = message.handTracking;
+    map["controllerTracking"] = message.controllerTracking;
     map["tier"] = message.tier;
     map["gpu"] = message.gpu;
     map["hostPid"] = message.hostPid;
@@ -724,6 +726,8 @@ bool decodeHello(const QByteArray &payload, Hello &message, QString *error)
         !getBool(m, "passthroughAlphaBlend", out.passthroughAlphaBlend, error) ||
         !getBool(m, "passthroughFbLayer", out.passthroughFbLayer, error) ||
         !getString(m, "passthroughReason", out.passthroughReason, error, false) ||
+        !getBool(m, "handTracking", out.handTracking, error, false) ||
+        !getBool(m, "controllerTracking", out.controllerTracking, error, false) ||
         !getString(m, "tier", out.tier, error, false) ||
         !getString(m, "gpu", out.gpu, error, false) ||
         !getSignedInteger(m, "hostPid", pid, error) ||

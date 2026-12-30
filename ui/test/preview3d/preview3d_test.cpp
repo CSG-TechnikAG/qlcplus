@@ -18,6 +18,8 @@
 #include "preview3dsceneframe.h"
 #include "fixturescene.h"
 #include "visuals/screenscene.h"
+#include "visuals/screenpanel.h"
+#include "visuals/visualmanager.h"
 #include "doc.h"
 #include "fixture.h"
 #include "monitorproperties.h"
@@ -33,6 +35,8 @@
 #include "qlcfixturedefcache.h"
 #include "preview3dview.h"
 #include "fixturepanel.h"
+#include "trusspanel.h"
+#include "components/appsegmentedcontrol.h"
 #include "trussscene.h"
 #include "preview3d.h"
 #include "preview3deditadapter.h"
@@ -56,12 +60,16 @@
 #include <QXmlStreamReader>
 #include <QBuffer>
 #include <QAction>
+#include <QApplication>
+#include <QTimer>
+#include <QToolBar>
 #include <QFile>
 #include <QImage>
 #include <QTemporaryDir>
 #include <QDataStream>
 #include <QDoubleSpinBox>
 #include <QCheckBox>
+#include <QComboBox>
 #include <QPushButton>
 #include <QTabWidget>
 #include <QLabel>
@@ -3000,8 +3008,15 @@ void Preview3D_Test::vrSettingsDialogAndDisabledDefault()
                                        "Passthrough unavailable in this test", NULL);
         QCheckBox *vrEnabled = dialog.findChild<QCheckBox *>("preview3dVrEnabled");
         QDoubleSpinBox *passthrough = dialog.findChild<QDoubleSpinBox *>("preview3dVrPassthrough");
+        QComboBox *fpsTarget = dialog.findChild<QComboBox *>("preview3dVrFpsTarget");
         QVERIFY(vrEnabled != NULL);
         QVERIFY(passthrough != NULL);
+        QVERIFY(fpsTarget != NULL);
+        QCOMPARE(fpsTarget->currentData().toInt(), 60);
+        QCOMPARE(fpsTarget->count(), 5);
+        QCOMPARE(fpsTarget->itemData(4).toInt(), 0);
+        fpsTarget->setCurrentIndex(fpsTarget->findData(120));
+        QCOMPARE(dialog.vrSettings().fpsTarget, 120);
         QVERIFY(vrEnabled->isChecked());
         QVERIFY(!passthrough->isEnabled());
         QCOMPARE(dialog.vrSettings().enabled, true);
@@ -3452,6 +3467,7 @@ void Preview3D_Test::vrSettingsProjectRoundTrip()
     projectVr.leftHanded = true;
     projectVr.haptics = false;
     projectVr.showBeams = false;
+    projectVr.fpsTarget = 90;
     projectVr.panelScale = 1.25;
     projectVr.panelDistance = 1.35;
     projectVr.gridSnap = 0.5;
@@ -3487,3 +3503,355 @@ void Preview3D_Test::vrSettingsProjectRoundTrip()
     global.sync();
 }
 QTEST_MAIN(Preview3D_Test)
+
+void Preview3D_Test::vrScreenCommandsSyncVisualsAndSnapshot()
+{
+    Doc doc(NULL);
+    VisualManager manager(&doc);
+    ScreenSurface surface;
+    surface.name = QStringLiteral("Main wall");
+    surface.pos = QVector3D(2.0f, 0.0f, 2.5f);
+    surface.width = 3.2;
+    surface.height = 1.8;
+    const int id = manager.scene()->add(surface);
+    Preview3D page(NULL, &doc);
+    preview3d::Preview3DScene scene;
+    QString error;
+    QVERIFY2(preview3d::SceneSnapshotCodec::decode(page.buildVrSceneSnapshot(), scene, &error),
+             qPrintable(error));
+    QCOMPARE(scene.screens.size(), 1);
+    QCOMPARE(scene.screens.first().id, id);
+    QCOMPARE(scene.screens.first().name, QStringLiteral("Main wall"));
+    QCOMPARE(scene.screens.first().pos, surface.pos);
+
+    Preview3DCommands *commands = page.editCommands();
+    QVERIFY(commands != NULL);
+    preview3d::EditCommand cmd;
+    cmd.type = preview3d::CommandType::MoveScreen;
+    cmd.params = QVariantMap{{"id", id}, {"pos", QVector3D(4.0f, 1.0f, 2.5f)}};
+    preview3d::EditResult result = commands->controller()->apply(cmd);
+    QVERIFY2(result.accepted, qPrintable(result.reason));
+    QVERIFY(manager.scene()->screen(id) != NULL);
+    QCOMPARE(manager.scene()->screen(id)->pos, QVector3D(4.0f, 1.0f, 2.5f));
+    QVERIFY2(preview3d::SceneSnapshotCodec::decode(page.buildVrSceneSnapshot(), scene, &error),
+             qPrintable(error));
+    QCOMPARE(scene.screens.first().pos, QVector3D(4.0f, 1.0f, 2.5f));
+
+    cmd = preview3d::EditCommand();
+    cmd.type = preview3d::CommandType::RotateScreen;
+    cmd.params = QVariantMap{{"id", id}, {"yawDeg", 90.0}};
+    result = commands->controller()->apply(cmd);
+    QVERIFY2(result.accepted, qPrintable(result.reason));
+    QCOMPARE(manager.scene()->screen(id)->yaw, 90.0);
+    QVERIFY(commands->undo());
+    QCOMPARE(manager.scene()->screen(id)->yaw, 0.0);
+    QVERIFY(commands->undo());
+    QCOMPARE(manager.scene()->screen(id)->pos, surface.pos);
+
+    cmd = preview3d::EditCommand();
+    cmd.type = preview3d::CommandType::SetScreenProperties;
+    cmd.params = QVariantMap{{"id", id}, {"properties", QVariantMap{
+        {"width", 5.0}, {"height", 2.5}, {"enabled", false}}}};
+    result = commands->controller()->apply(cmd);
+    QVERIFY2(result.accepted, qPrintable(result.reason));
+    QCOMPARE(manager.scene()->screen(id)->width, 5.0);
+    QCOMPARE(manager.scene()->screen(id)->enabled, false);
+
+    cmd = preview3d::EditCommand();
+    cmd.type = preview3d::CommandType::SetScreensEnabled;
+    cmd.params = QVariantMap{{"enabled", true}};
+    result = commands->controller()->apply(cmd);
+    QVERIFY2(result.accepted, qPrintable(result.reason));
+    QVERIFY(manager.scene()->isEnabled());
+
+    preview3d::ScreenDesc added;
+    added.name = QStringLiteral("Second");
+    added.pos = QVector3D(-2.0f, 1.0f, 2.0f);
+    added.width = 2.0;
+    added.height = 1.0;
+    cmd = preview3d::EditCommand();
+    cmd.type = preview3d::CommandType::AddScreen;
+    cmd.params = QVariantMap{{"screen", preview3d::CommandCodec::screenToVariant(added)}};
+    result = commands->controller()->apply(cmd);
+    QVERIFY2(result.accepted, qPrintable(result.reason));
+    QCOMPARE(manager.scene()->screens().size(), 2);
+    const int newId = commands->controller()->scene().screens.last().id;
+    cmd = preview3d::EditCommand();
+    cmd.type = preview3d::CommandType::RemoveScreen;
+    cmd.params = QVariantMap{{"id", newId}};
+    result = commands->controller()->apply(cmd);
+    QVERIFY2(result.accepted, qPrintable(result.reason));
+    QCOMPARE(manager.scene()->screens().size(), 1);
+
+    // External desktop edits flow back into the VR snapshot and are undoable.
+    ScreenSurface moved = *manager.scene()->screen(id);
+    moved.pos = QVector3D(-3.0f, 2.0f, 2.0f);
+    manager.scene()->replace(moved);
+    QVERIFY2(preview3d::SceneSnapshotCodec::decode(page.buildVrSceneSnapshot(), scene, &error),
+             qPrintable(error));
+    QCOMPARE(scene.screens.first().pos, QVector3D(-3.0f, 2.0f, 2.0f));
+
+    QImage picture(16, 16, QImage::Format_RGB32);
+    picture.fill(Qt::green);
+    commands->setScreenPicture(picture);
+    QVERIFY2(preview3d::SceneSnapshotCodec::decode(page.buildVrSceneSnapshot(), scene, &error),
+             qPrintable(error));
+    QVERIFY(!scene.screenPicture.isNull());
+    QCOMPARE(scene.screenPicture.pixelColor(2, 2), QColor(Qt::green));
+    manager.scene()->setEnabled(false);
+    QVERIFY2(preview3d::SceneSnapshotCodec::decode(page.buildVrSceneSnapshot(), scene, &error),
+             qPrintable(error));
+    QCOMPARE(scene.screensEnabled, false);
+    manager.scene()->setEnabled(true);
+}
+
+void Preview3D_Test::trussJointsRenderAcrossViews()
+{
+    TrussScene trusses;
+    Truss left;
+    left.id = 1;
+    left.type = Truss::Box;
+    left.profile = Truss::Box;
+    left.length = 2.0;
+    left.width = 0.3;
+    left.height = 0.3;
+    left.bayLength = 0.5;
+    left.pos = QVector3D(-1.0f, 0.0f, 2.5f);
+    const int a = trusses.addTruss(left);
+    Truss right = left;
+    right.pos = QVector3D(1.0f, 0.0f, 2.5f);
+    const int b = trusses.addTruss(right);
+    QVERIFY(trusses.link(a, 1, b, 0));
+
+    Preview3DView view;
+    view.resize(240, 180);
+    view.setAttribute(Qt::WA_DontShowOnScreen);
+    view.show();
+    view.setScene(-3, 3, -3, 3, -0.5, 4, 0, 0);
+    view.setTrussScene(&trusses);
+    const Preview3DSceneFrame viewFrame = view.sceneFrame();
+    QCOMPARE(viewFrame.trussConnectors.size(), 1);
+    const Preview3DTrussConnectorSnapshot &vc = viewFrame.trussConnectors.first();
+    QVERIFY(vc.width > 0.3);
+    QVERIFY(vc.height > 0.3);
+    QVERIFY(vc.length > 0.07);
+    QVERIFY((vc.pos - QVector3D(0.0f, 0.0f, 2.5f)).length() < 1e-4f);
+    QVERIFY(vc.rotation.rotatedVector(QVector3D(1, 0, 0)).x() > 0.99f);
+    QImage softwareLinked = view.grab().toImage();
+    QVERIFY(!softwareLinked.isNull());
+
+    Preview3DSceneFrame base;
+    base.viewport = QSize(200, 150);
+    base.eye = QVector3D(0.0f, -4.0f, 2.0f);
+    base.target = QVector3D(0.0f, 0.0f, 2.0f);
+    base.up = QVector3D(0, 0, 1);
+    base.fovY = qDegreesToRadians(45.0);
+    base.nearPlane = 0.05;
+    base.roomX0 = -3; base.roomX1 = 3;
+    base.roomY0 = -3; base.roomY1 = 3;
+    base.zFloor = -0.5; base.zTop = 4.0;
+    base.stageX = 0; base.stageY = 0;
+    base.showGrid = false;
+    base.shadows = false;
+    base.haze = false;
+    base.ambient = 0.35;
+    base.beamPreview = true;
+    base.hazeColor = QColor(0, 0, 0);
+    base.resolutionScale = 1.0;
+
+    Preview3DTrussConnectorSnapshot connector;
+    connector.pos = QVector3D(0, 0, 2);
+    connector.direction = QVector3D(0, 1, 0);
+    connector.rotation = QQuaternion::rotationTo(QVector3D(1, 0, 0), connector.direction);
+    connector.radius = 0.07;
+    connector.length = 0.12;
+    connector.width = 0.36;
+    connector.height = 0.36;
+    connector.color = QColor(230, 90, 50);
+    Preview3DSceneFrame withJoint = base;
+    withJoint.trussConnectors << connector;
+
+    auto changedPixels = [](const QImage &a, const QImage &b) {
+        if (a.size() != b.size())
+            return -1;
+        int changed = 0;
+        for (int y = 0; y < a.height(); ++y)
+            for (int x = 0; x < a.width(); ++x)
+                if (a.pixel(x, y) != b.pixel(x, y))
+                    ++changed;
+        return changed;
+    };
+
+    if (Preview3DRenderBackendFactory::gpuBackendAvailable())
+    {
+        GpuPreview3DRenderBackend gpu;
+        QString error;
+        QVERIFY2(gpu.initialize(&error), qPrintable(error));
+        QImage withoutImage, withImage;
+        QVERIFY2(gpu.renderFrame(base, withoutImage, &error), qPrintable(error));
+        QVERIFY2(gpu.renderFrame(withJoint, withImage, &error), qPrintable(error));
+        QVERIFY2(changedPixels(withoutImage, withImage) > 100,
+                 qPrintable(QString("OpenGL changed=%1").arg(changedPixels(withoutImage, withImage))));
+        gpu.shutdown();
+    }
+    if (Preview3DRenderBackendFactory::vulkanBackendAvailable())
+    {
+        VulkanPreview3DRenderBackend vulkan;
+        QString error;
+        if (vulkan.initialize(&error))
+        {
+            QImage withoutImage, withImage;
+            QVERIFY2(vulkan.renderFrame(base, withoutImage, &error), qPrintable(error));
+            QVERIFY2(vulkan.renderFrame(withJoint, withImage, &error), qPrintable(error));
+            QVERIFY2(changedPixels(withoutImage, withImage) > 100,
+                     qPrintable(QString("Vulkan changed=%1")
+                                .arg(changedPixels(withoutImage, withImage))));
+            vulkan.shutdown();
+        }
+    }
+}
+
+void Preview3D_Test::toolbarPanelSelectorAndSettings()
+{
+    Doc doc(NULL);
+    Preview3D page(NULL, &doc);
+    page.resize(1280, 720);
+    page.show();
+    QCoreApplication::processEvents();
+
+    AppSegmentedControl *selector = page.findChild<AppSegmentedControl *>("preview3dPanelSelector");
+    QVERIFY(selector != NULL);
+    QVERIFY(selector->count() >= 4);
+    QCOMPARE(selector->currentIndex(), 0);          // Grey None is the default
+
+    // The room size label and ambient spin live in settings, not the top bar.
+    QVERIFY(page.findChild<QDoubleSpinBox *>("preview3dAmbientSpin") == NULL);
+    for (QLabel *label : page.findChildren<QLabel *>())
+        QVERIFY2(label->text().contains("Room ") == false, qPrintable(label->text()));
+
+    TrussPanel *trussPanel = page.findChild<TrussPanel *>();
+    FixturePanel *fixturePanel = page.findChild<FixturePanel *>();
+    QVERIFY(trussPanel != NULL);
+    QVERIFY(fixturePanel != NULL);
+    QVERIFY(!trussPanel->isVisible());
+    QVERIFY(!fixturePanel->isVisible());
+
+    auto clickSegment = [&](int index) {
+        QVERIFY(selector->width() > 0);
+        const QPoint pos(int(selector->width() * (index + 0.5) / selector->count()),
+                         selector->height() / 2);
+        QTest::mouseClick(selector, Qt::LeftButton, Qt::NoModifier, pos);
+        QCoreApplication::processEvents();
+    };
+
+    clickSegment(1);                                // Truss
+    QCOMPARE(selector->currentIndex(), 1);
+    QVERIFY(trussPanel->isVisible());
+    QVERIFY(!fixturePanel->isVisible());
+
+    clickSegment(2);                                // Fixtures
+    QCOMPARE(selector->currentIndex(), 2);
+    QVERIFY(fixturePanel->isVisible());
+    QVERIFY(!trussPanel->isVisible());
+
+    clickSegment(0);                                // None hides everything again
+    QCOMPARE(selector->currentIndex(), 0);
+    QVERIFY(!fixturePanel->isVisible());
+    QVERIFY(!trussPanel->isVisible());
+
+    // Existing QAction state hooks still drive the selector.
+    QAction *trussAction = page.findChild<QAction *>("preview3dTrussAction");
+    QVERIFY(trussAction != NULL);
+    trussAction->setChecked(true);
+    QCOMPARE(selector->currentIndex(), 1);
+    QVERIFY(trussPanel->isVisible());
+    trussAction->setChecked(false);
+    QCOMPARE(selector->currentIndex(), 0);
+    QVERIFY(!trussPanel->isVisible());
+
+    QVERIFY(page.findChild<QAction *>("preview3dBoothAction") != NULL);
+    QCOMPARE(selector->count(), 4);
+
+    // With the visuals manager available, Screens joins the same selector and
+    // the cleaned-up action bar still keeps the display resolution combo visible.
+    {
+        Doc visualsDoc(NULL);
+        VisualManager manager(&visualsDoc);
+        Preview3D visualsPage(NULL, &visualsDoc);
+        visualsPage.resize(1500, 800);
+        visualsPage.show();
+        QCoreApplication::processEvents();
+        AppSegmentedControl *visualSelector =
+                visualsPage.findChild<AppSegmentedControl *>("preview3dPanelSelector");
+        QVERIFY(visualSelector != NULL);
+        QCOMPARE(visualSelector->count(), 5);
+        QVERIFY(visualsPage.findChild<QAction *>("preview3dScreenAction") != NULL);
+        QVERIFY(visualsPage.findChild<QAction *>("preview3dBoothAction") != NULL);
+        QVERIFY(visualSelector->width() > 0);
+        QTest::mouseClick(visualSelector, Qt::LeftButton, Qt::NoModifier,
+                          QPoint(int(visualSelector->width() * 4.5 / 5),
+                                 visualSelector->height() / 2));
+        QCoreApplication::processEvents();
+        QCOMPARE(visualSelector->currentIndex(), 4);
+        ScreenPanel *screenPanel = visualsPage.findChild<ScreenPanel *>();
+        QVERIFY(screenPanel != NULL);
+        QVERIFY(screenPanel->isVisible());
+        QComboBox *displays = visualsPage.findChild<QComboBox *>("preview3dScreenSizeCombo");
+        QVERIFY(displays != NULL);
+        QVERIFY2(displays->isVisible(), "display resolution combo is hidden in toolbar overflow");
+    }
+
+    // Settings carries the room/stage info and the ambient light selector.
+    Preview3DSettingsDialog dialog(Preview3DRenderSettings(), true, "diagnostics",
+                                   page.vrSettings(), false, false, QString(),
+                                   0.42, "Room 8.00 x 6.00 m / Stage 4.00 x 3.00 m",
+                                   NULL);
+    QDoubleSpinBox *ambient = dialog.findChild<QDoubleSpinBox *>("preview3dAmbientSpin");
+    QVERIFY(ambient != NULL);
+    QCOMPARE(qRound(ambient->value()), 42);
+    QVERIFY(qAbs(dialog.ambientLevel() - 0.42) < 1e-6);
+    ambient->setValue(55.0);
+    QVERIFY(qAbs(dialog.ambientLevel() - 0.55) < 1e-6);
+    QLabel *roomLabel = dialog.findChild<QLabel *>("preview3dRoomInfoLabel");
+    QVERIFY(roomLabel != NULL);
+    QVERIFY(roomLabel->text().contains("Room 8.00 x 6.00 m"));
+    QVERIFY(!roomLabel->text().isEmpty());
+
+    // The legacy constructor still works and starts from the default ambient.
+    Preview3DSettingsDialog legacy(Preview3DRenderSettings(), true, "diagnostics");
+    QDoubleSpinBox *legacyAmbient = legacy.findChild<QDoubleSpinBox *>("preview3dAmbientSpin");
+    QVERIFY(legacyAmbient != NULL);
+    QCOMPARE(qRound(legacyAmbient->value()),
+             qRound(preview3d::Preview3DSchema::kDefaultAmbient * 100.0));
+
+    // The settings action passes the current ambient level and applies the
+    // accepted value back to the preview scene.
+    QAction *settingsAction = page.findChild<QAction *>("preview3dSettingsAction");
+    QVERIFY(settingsAction != NULL);
+    const double oldAmbient = page.editCommands()->lightingSettings().ambientLevel;
+    bool acceptedViaSettings = false;
+    QTimer::singleShot(50, [&]() {
+        Preview3DSettingsDialog *modal =
+                qobject_cast<Preview3DSettingsDialog *>(QApplication::activeModalWidget());
+        if (modal == NULL)
+            return;
+        QDoubleSpinBox *spin = modal->findChild<QDoubleSpinBox *>("preview3dAmbientSpin");
+        QLabel *room = modal->findChild<QLabel *>("preview3dRoomInfoLabel");
+        if (spin != NULL && room != NULL &&
+            qAbs(spin->value() - oldAmbient * 100.0) < 0.6 &&
+            room->text().contains("Room"))
+        {
+            spin->setValue(63.0);
+            acceptedViaSettings = true;
+            modal->accept();
+        }
+        else
+        {
+            modal->reject();
+        }
+    });
+    settingsAction->trigger();
+    QVERIFY(acceptedViaSettings);
+    QVERIFY(qAbs(page.editCommands()->lightingSettings().ambientLevel - 0.63) < 1e-6);
+    page.editCommands()->setAmbientLevel(oldAmbient);
+}

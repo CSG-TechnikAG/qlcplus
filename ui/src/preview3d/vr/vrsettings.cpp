@@ -39,6 +39,7 @@ const QString kGridSnap = VR_KEY_PREFIX + QStringLiteral("gridSnap");
 const QString kAngleSnap = VR_KEY_PREFIX + QStringLiteral("angleSnap");
 const QString kSelectionSync = VR_KEY_PREFIX + QStringLiteral("selectionSync");
 const QString kDesktopFps = VR_KEY_PREFIX + QStringLiteral("desktopFpsWhileVr");
+const QString kFpsTarget = VR_KEY_PREFIX + QStringLiteral("fpsTarget");
 const QString kOriginX = VR_KEY_PREFIX + QStringLiteral("originX");
 const QString kOriginY = VR_KEY_PREFIX + QStringLiteral("originY");
 const QString kOriginZ = VR_KEY_PREFIX + QStringLiteral("originZ");
@@ -63,6 +64,7 @@ bool VrSettings::operator==(const VrSettings &o) const
            qFuzzyCompare(gridSnap + 1.0, o.gridSnap + 1.0) &&
            angleSnap == o.angleSnap && selectionSync == o.selectionSync &&
            qFuzzyCompare(desktopFpsWhileVr + 1.0, o.desktopFpsWhileVr + 1.0) &&
+           fpsTarget == o.fpsTarget &&
            qFuzzyCompare(originX + 1.0, o.originX + 1.0) &&
            qFuzzyCompare(originY + 1.0, o.originY + 1.0) &&
            qFuzzyCompare(originZ + 1.0, o.originZ + 1.0) &&
@@ -92,6 +94,9 @@ void VrSettings::normalize()
     if (angleSnap != 5 && angleSnap != 15 && angleSnap != 45)
         angleSnap = 15;
     desktopFpsWhileVr = qBound(5.0, qIsFinite(desktopFpsWhileVr) ? desktopFpsWhileVr : 15.0, 60.0);
+    if (fpsTarget != 0 && fpsTarget != 30 && fpsTarget != 60 &&
+        fpsTarget != 90 && fpsTarget != 120)
+        fpsTarget = 60;
     if (!qIsFinite(originX)) originX = 0.0;
     if (!qIsFinite(originY)) originY = 0.0;
     if (!qIsFinite(originZ)) originZ = 0.0;
@@ -122,6 +127,7 @@ QVariantMap VrSettings::toVariantMap() const
     map["angleSnap"] = angleSnap;
     map["selectionSync"] = selectionSync;
     map["desktopFpsWhileVr"] = desktopFpsWhileVr;
+    map["fpsTarget"] = fpsTarget;
     map["originX"] = originX;
     map["originY"] = originY;
     map["originZ"] = originZ;
@@ -153,6 +159,8 @@ VrSettings VrSettings::fromVariantMap(const QVariantMap &map)
     s.angleSnap = map.value("angleSnap", s.angleSnap).toInt();
     s.selectionSync = map.value("selectionSync", s.selectionSync).toBool();
     s.desktopFpsWhileVr = map.value("desktopFpsWhileVr", s.desktopFpsWhileVr).toDouble();
+    s.fpsTarget = map.value("fpsTarget",
+                            map.value("targetFps", s.fpsTarget)).toInt();
     s.originX = map.value("originX", s.originX).toDouble();
     s.originY = map.value("originY", s.originY).toDouble();
     s.originZ = map.value("originZ", s.originZ).toDouble();
@@ -188,6 +196,7 @@ VrSettings VrSettings::load()
     s.angleSnap = settings.value(kAngleSnap, s.angleSnap).toInt();
     s.selectionSync = settings.value(kSelectionSync, false).toBool();
     s.desktopFpsWhileVr = settings.value(kDesktopFps, s.desktopFpsWhileVr).toDouble();
+    s.fpsTarget = settings.value(kFpsTarget, s.fpsTarget).toInt();
     s.originX = settings.value(kOriginX, s.originX).toDouble();
     s.originY = settings.value(kOriginY, s.originY).toDouble();
     s.originZ = settings.value(kOriginZ, s.originZ).toDouble();
@@ -222,6 +231,7 @@ void VrSettings::save() const
     settings.setValue(kAngleSnap, normalized.angleSnap);
     settings.setValue(kSelectionSync, normalized.selectionSync);
     settings.setValue(kDesktopFps, normalized.desktopFpsWhileVr);
+    settings.setValue(kFpsTarget, normalized.fpsTarget);
     settings.setValue(kOriginX, normalized.originX);
     settings.setValue(kOriginY, normalized.originY);
     settings.setValue(kOriginZ, normalized.originZ);
@@ -258,6 +268,7 @@ void VrSettings::writeXml(QXmlStreamWriter *writer) const
     writer->writeAttribute("AngleSnap", QString::number(s.angleSnap));
     writer->writeAttribute("SelectionSync", s.selectionSync ? "true" : "false");
     writer->writeAttribute("DesktopFpsWhileVr", QString::number(s.desktopFpsWhileVr, 'g', 8));
+    writer->writeAttribute("FpsTarget", QString::number(s.fpsTarget));
     writer->writeAttribute("OriginX", QString::number(s.originX, 'g', 8));
     writer->writeAttribute("OriginY", QString::number(s.originY, 'g', 8));
     writer->writeAttribute("OriginZ", QString::number(s.originZ, 'g', 8));
@@ -322,6 +333,10 @@ bool VrSettings::readXml(QXmlStreamReader &reader, VrSettings &settings,
     out.angleSnap = readInt("AngleSnap", out.angleSnap);
     out.selectionSync = readBool("SelectionSync", out.selectionSync);
     out.desktopFpsWhileVr = readDouble("DesktopFpsWhileVr", out.desktopFpsWhileVr);
+    if (a.hasAttribute(QStringLiteral("FpsTarget")))
+        out.fpsTarget = readInt("FpsTarget", out.fpsTarget);
+    else if (a.hasAttribute(QStringLiteral("TargetFps")))
+        out.fpsTarget = readInt("TargetFps", out.fpsTarget);
     out.originX = readDouble("OriginX", out.originX);
     out.originY = readDouble("OriginY", out.originY);
     out.originZ = readDouble("OriginZ", out.originZ);
