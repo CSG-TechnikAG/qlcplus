@@ -13,6 +13,7 @@
 #include <vector>
 
 #include "xrsession.h"
+#include "vrpassthrough.h"
 #include "scene/coordinatesystem.h"
 #include "vulkanrenderer.h"
 
@@ -97,8 +98,7 @@ struct XrHostSession::Impl
     bool exitRequested = false;
     bool alphaBlendSupported = false;
     bool passthroughFbSupported = false;
-    bool passthroughActive = false;
-    bool passthroughEnabled = false;
+    bool passthroughRunning = false;
     bool multiviewSupported = false;
     bool depthLayerSupported = false;
     bool pendingPassthroughEvent = false;
@@ -135,14 +135,13 @@ struct XrHostSession::Impl
     PFN_xrDestroyHandTrackerEXT pDestroyHandTracker = nullptr;
     PFN_xrLocateHandJointsEXT pLocateHandJoints = nullptr;
     bool handTrackingExtension = false;
+    bool handAimExtension = false;
+    bool handSourceExtension = false;
 #endif
 
     XrSessionState sessionState = XR_SESSION_STATE_IDLE;
     XrViewConfigurationType viewConfig = XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO;
     std::vector<XrViewConfigurationView> viewConfigs;
-    XrEnvironmentBlendMode blendMode = XR_ENVIRONMENT_BLEND_MODE_OPAQUE;
-    XrEnvironmentBlendMode activeBlendMode = XR_ENVIRONMENT_BLEND_MODE_OPAQUE;
-    float passthroughBlend = 0.0f;
 
     struct Swapchain
     {
@@ -279,6 +278,12 @@ bool XrHostSession::Impl::createInstance(QString *code, QString *message)
     {
         handTrackingExtension = true;
         add(XR_EXT_HAND_TRACKING_EXTENSION_NAME);
+        // the pointer and the gestures of the headset itself, and whether the
+        // joints are a real hand or only guessed from a controller
+        handAimExtension = hasExt(XR_FB_HAND_TRACKING_AIM_EXTENSION_NAME);
+        add(XR_FB_HAND_TRACKING_AIM_EXTENSION_NAME);
+        handSourceExtension = hasExt(XR_EXT_HAND_TRACKING_DATA_SOURCE_EXTENSION_NAME);
+        add(XR_EXT_HAND_TRACKING_DATA_SOURCE_EXTENSION_NAME);
     }
 #endif
 #if defined(Q_OS_WIN)
@@ -747,6 +752,13 @@ bool XrHostSession::Impl::createSession(QString *code, QString *message)
             info.type = XR_TYPE_HAND_TRACKER_CREATE_INFO_EXT;
             info.hand = hand == 0 ? XR_HAND_LEFT_EXT : XR_HAND_RIGHT_EXT;
             info.handJointSet = XR_HAND_JOINT_SET_DEFAULT_EXT;
+            XrHandTrackingDataSourceEXT wanted = XR_HAND_TRACKING_DATA_SOURCE_UNOBSTRUCTED_EXT;
+            XrHandTrackingDataSourceInfoEXT source{};
+            source.type = XR_TYPE_HAND_TRACKING_DATA_SOURCE_INFO_EXT;
+            source.requestedDataSourceCount = 1;
+            source.requestedDataSources = &wanted;
+            if (handSourceExtension)
+                info.next = &source;
             XrResult handRes = pCreateHandTracker(session, &info, &handTrackers[hand]);
             if (XR_SUCCEEDED(handRes))
                 anyTracker = true;
@@ -876,6 +888,10 @@ bool XrHostSession::Impl::createActions(QString *code, QString *message)
                                aimAction, QByteArray(side) + "/input/aim/pose" }
                         << QPair<XrAction, QByteArray>{
                                hapticAction[hand], QByteArray(side) + "/output/haptic" };
+            // controllers with a single button: it clicks
+            if (!hasTriggerAndStick)
+                allBindings << QPair<XrAction, QByteArray>{
+                                   triggerAction[hand], QByteArray(side) + "/input/select/click" };
             const char *primary = hand == 0 ? leftPrimary : rightPrimary;
             const char *secondary = hand == 0 ? leftSecondary : rightSecondary;
             const char *menu = hand == 0 ? leftMenu : rightMenu;
@@ -925,8 +941,7 @@ bool XrHostSession::Impl::createActions(QString *code, QString *message)
                      "/input/primary/click", "/input/secondary/click",
                      nullptr, nullptr, true);
     handBindings("/interaction_profiles/khr/simple_controller",
-                 "/input/select/click", nullptr,
-                 "/input/select/click", nullptr,
+                 nullptr, nullptr, nullptr, nullptr,
                  "/input/menu/click", nullptr, false);
 
     XrSessionActionSetsAttachInfo attach{};
@@ -1089,22 +1104,19 @@ bool XrHostSession::Impl::createPassthroughFb()
         caps.passthroughFbLayer = false;
         return false;
     }
-    pPassthroughStart(passthrough);
-    passthroughActive = true;
+    passthroughRunning = true;      // it runs from its creation on
     return true;
 }
 
 void XrHostSession::Impl::destroyPassthroughFb()
 {
-    if (pPassthroughPause && passthrough != XR_NULL_HANDLE)
-        pPassthroughPause(passthrough);
     if (pDestroyPassthroughLayer && passthroughLayer != XR_NULL_HANDLE)
         pDestroyPassthroughLayer(passthroughLayer);
     if (pDestroyPassthrough && passthrough != XR_NULL_HANDLE)
         pDestroyPassthrough(passthrough);
     passthroughLayer = XR_NULL_HANDLE;
     passthrough = XR_NULL_HANDLE;
-    passthroughActive = false;
+    passthroughRunning = false;
 }
 
 bool XrHostSession::Impl::beginSession()
@@ -1491,7 +1503,19 @@ void XrHostSession::Impl::syncInput(XrTime predictedDisplayTime)
         readPoseSpace(controllerSpaces[hand][1], predictedDisplayTime,
                       c.aimPos, c.aimRot, aimPosValid, aimOriValid);
         const bool rawAimValid = aimPosValid && aimOriValid;
-        const bool rawTracked = rawPoseValid || rawAimValid;
+        // A controller that was put down keeps its last pose for a long time.
+        // Whether somebody uses it only shows in the state of the action.
+        auto isActive = [&](XrAction action) {
+            XrActionStateGetInfo info{};
+            info.type = XR_TYPE_ACTION_STATE_GET_INFO;
+            info.action = action;
+            info.subactionPath = handPaths[hand];
+            XrActionStatePose state{};
+            state.type = XR_TYPE_ACTION_STATE_POSE;
+            return action != XR_NULL_HANDLE &&
+                    XR_SUCCEEDED(xrGetActionStatePose(session, &info, &state)) && state.isActive;
+        };
+        const bool rawTracked = (rawPoseValid && isActive(gripAction)) || (rawAimValid && isActive(aimAction));
         if (rawTracked)
         {
             lastControllerRawTime[hand] = predictedDisplayTime;
@@ -1527,6 +1551,8 @@ void XrHostSession::Impl::syncInput(XrTime predictedDisplayTime)
                 aimOriValid = true;
             }
         }
+        else
+            posePosValid = poseOriValid = aimPosValid = aimOriValid = false;
         c.tracked = rawTracked;
         c.poseValid = posePosValid && poseOriValid;
         c.aimValid = aimPosValid && aimOriValid;
@@ -1612,10 +1638,34 @@ void XrHostSession::Impl::syncInput(XrTime predictedDisplayTime)
             located.type = XR_TYPE_HAND_JOINT_LOCATIONS_EXT;
             located.jointCount = XR_HAND_JOINT_COUNT_EXT;
             located.jointLocations = locations;
+            XrHandTrackingAimStateFB aim{};
+            aim.type = XR_TYPE_HAND_TRACKING_AIM_STATE_FB;
+            XrHandTrackingDataSourceStateEXT source{};
+            source.type = XR_TYPE_HAND_TRACKING_DATA_SOURCE_STATE_EXT;
+            if (handAimExtension)
+                located.next = &aim;
+            if (handSourceExtension)
+            {
+                source.next = located.next;
+                located.next = &source;
+            }
             const XrResult handRes = pLocateHandJoints(handTrackers[hand], &locate, &located);
             if (XR_FAILED(handRes) || !located.isActive)
                 continue;
             out.active = true;
+            out.fromController = handSourceExtension && source.isActive &&
+                    source.dataSource == XR_HAND_TRACKING_DATA_SOURCE_CONTROLLER_EXT;
+            if (handAimExtension && (aim.status & XR_HAND_TRACKING_AIM_COMPUTED_BIT_FB))
+            {
+                out.systemGesture = (aim.status & XR_HAND_TRACKING_AIM_SYSTEM_GESTURE_BIT_FB) != 0;
+                out.menuGesture = (aim.status & XR_HAND_TRACKING_AIM_MENU_PRESSED_BIT_FB) != 0;
+                if (aim.status & XR_HAND_TRACKING_AIM_VALID_BIT_FB)
+                {
+                    out.aimValid = true;
+                    out.aimPos = toQlcPos(aim.aimPose.position);
+                    out.aimRot = toQlcOri(aim.aimPose.orientation);
+                }
+            }
             out.joints.resize(XR_HAND_JOINT_COUNT_EXT);
             const XrHandState &prev = previous.hands[hand];
             int validJoints = 0;
@@ -1640,7 +1690,8 @@ void XrHostSession::Impl::syncInput(XrTime predictedDisplayTime)
                     ++validJoints;
                 }
             }
-            out.valid = validJoints > 0;
+            // half a hand cannot be drawn and points anywhere
+            out.valid = validJoints == XR_HAND_JOINT_COUNT_EXT;
         }
     }
 #endif
@@ -1779,9 +1830,6 @@ bool XrHostSession::pollEvents(QString *errorCode, QString *errorMessage, bool &
             case XR_SESSION_STATE_READY:
                 m_impl->beginSession();
                 m_impl->frameLoopRunning = true;
-                m_impl->activeBlendMode = XR_ENVIRONMENT_BLEND_MODE_OPAQUE;
-                if (m_impl->caps.passthroughFbLayer)
-                    m_impl->createPassthroughFb();
                 break;
             case XR_SESSION_STATE_STOPPING:
                 m_impl->endSession();
@@ -1808,9 +1856,10 @@ bool XrHostSession::pollEvents(QString *errorCode, QString *errorMessage, bool &
         case XR_TYPE_EVENT_DATA_PASSTHROUGH_STATE_CHANGED_FB:
         {
             const auto *ev = reinterpret_cast<const XrEventDataPassthroughStateChangedFB *>(&buffer);
-            if (ev->flags & (XR_PASSTHROUGH_STATE_CHANGED_REINIT_REQUIRED_BIT_FB |
-                             XR_PASSTHROUGH_STATE_CHANGED_NON_RECOVERABLE_ERROR_BIT_FB |
-                             XR_PASSTHROUGH_STATE_CHANGED_RECOVERABLE_ERROR_BIT_FB))
+            // Whoever does not use the layer does not care about its state.
+            if (m_impl->alphaBlendSupported)
+                break;
+            if (ev->flags & XR_PASSTHROUGH_STATE_CHANGED_NON_RECOVERABLE_ERROR_BIT_FB)
             {
                 m_impl->destroyPassthroughFb();
                 m_impl->caps.passthroughFbLayer = false;
@@ -1818,6 +1867,12 @@ bool XrHostSession::pollEvents(QString *errorCode, QString *errorMessage, bool &
                 m_impl->pendingPassthroughEnabled = false;
                 m_impl->pendingPassthroughReason = QStringLiteral("sessionStateChanged");
             }
+            else if (ev->flags & XR_PASSTHROUGH_STATE_CHANGED_REINIT_REQUIRED_BIT_FB)
+            {
+                // The next frame that needs it creates it again.
+                m_impl->destroyPassthroughFb();
+            }
+            // A recoverable error ends by itself: the layer just stays.
             break;
         }
         case XR_TYPE_EVENT_DATA_INTERACTION_PROFILE_CHANGED:
@@ -1933,12 +1988,14 @@ bool XrHostSession::Impl::composeEndFrame(bool projected, float passthroughBlend
                                          QString *code, QString *message)
 {
     setPassthroughBlend(passthroughBlend);
+    const PassthroughComposition plan = passthroughComposition(
+                alphaBlendSupported, passthrough != XR_NULL_HANDLE && passthroughRunning, passthroughBlend);
     XrCompositionLayerProjection projection{};
     projection.type = XR_TYPE_COMPOSITION_LAYER_PROJECTION;
     std::vector<XrCompositionLayerProjectionView> layerViews;
-    const bool alphaBlendLayer = alphaBlendSupported && passthroughBlend > 0.0001f &&
-            !passthroughActive;
-    if (alphaBlendLayer)
+    // Our pictures are premultiplied with their alpha. Without this flag the
+    // headset takes them as opaque and nothing of the real room gets through.
+    if (plan.sceneHasAlpha)
         projection.layerFlags |= XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT;
     if (projected)
     {
@@ -1961,11 +2018,11 @@ bool XrHostSession::Impl::composeEndFrame(bool projected, float passthroughBlend
     }
     XrCompositionLayerPassthroughFB ptLayer{};
     std::vector<const XrCompositionLayerBaseHeader *> layers;
-    if (passthroughActive && passthroughBlend > 0.0001f)
+    if (plan.passthroughLayer)
     {
         ptLayer.type = XR_TYPE_COMPOSITION_LAYER_PASSTHROUGH_FB;
         ptLayer.flags = XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT;
-        ptLayer.space = playSpace;
+        ptLayer.space = XR_NULL_HANDLE;    // the layer fills the whole view
         ptLayer.layerHandle = passthroughLayer;
         layers.push_back(reinterpret_cast<const XrCompositionLayerBaseHeader *>(&ptLayer));
     }
@@ -1974,7 +2031,8 @@ bool XrHostSession::Impl::composeEndFrame(bool projected, float passthroughBlend
     XrFrameEndInfo endInfo{};
     endInfo.type = XR_TYPE_FRAME_END_INFO;
     endInfo.displayTime = frame.state.predictedDisplayTime;
-    endInfo.environmentBlendMode = activeBlendMode;
+    endInfo.environmentBlendMode = plan.blendMode ? XR_ENVIRONMENT_BLEND_MODE_ALPHA_BLEND
+                                                  : XR_ENVIRONMENT_BLEND_MODE_OPAQUE;
     endInfo.layerCount = uint32_t(layers.size());
     endInfo.layers = layers.empty() ? nullptr : layers.data();
     XrResult res = xrEndFrame(session, &endInfo);
@@ -1997,7 +2055,9 @@ bool XrHostSession::endFrame(const XrFrameInfo &frame, const QImage &left, const
     {
         if (!m_impl->copyImagesToSwapchains(left, right, errorCode, errorMessage))
         {
-            xrEndFrame(m_impl->session, nullptr);
+            // a frame that was begun has to be ended, even without a picture
+            QString ignored;
+            m_impl->composeEndFrame(false, 0.0f, &ignored, &ignored);
             return false;
         }
         projected = true;
@@ -2092,33 +2152,23 @@ bool XrHostSession::endFrameRendered(const XrFrameInfo &frame, float passthrough
 
 bool XrHostSession::Impl::setPassthroughBlend(float blend)
 {
-    passthroughBlend = qBound(0.0f, blend, 1.0f);
-    // Path A (standard ALPHA_BLEND) is committed first and preferred whenever
-    // the runtime advertises it (WiVRn and other standards-based runtimes).
+    // The headset either mixes our picture with the room by itself (alpha blend,
+    // preferred) or it shows the room as a layer of its own behind our picture.
+    // Only one of the two may ever run, together they cancel each other out.
     if (alphaBlendSupported)
-    {
-        activeBlendMode = passthroughBlend > 0.0001f
-                ? XR_ENVIRONMENT_BLEND_MODE_ALPHA_BLEND
-                : XR_ENVIRONMENT_BLEND_MODE_OPAQUE;
         return true;
-    }
-    if (passthroughBlend <= 0.0001f)
+    if (blend <= PassthroughMinimum)
     {
-        activeBlendMode = XR_ENVIRONMENT_BLEND_MODE_OPAQUE;
-        if (passthroughActive && pPassthroughPause != nullptr)
+        if (passthroughRunning && passthrough != XR_NULL_HANDLE && pPassthroughPause != nullptr)
             pPassthroughPause(passthrough);
+        passthroughRunning = false;
         return true;
     }
-    if (caps.passthroughFbLayer && createPassthroughFb())
-    {
-        activeBlendMode = XR_ENVIRONMENT_BLEND_MODE_OPAQUE;
-        if (!passthroughEnabled && pPassthroughStart != nullptr)
-            pPassthroughStart(passthrough);
-        passthroughEnabled = true;
-        return true;
-    }
-    activeBlendMode = XR_ENVIRONMENT_BLEND_MODE_OPAQUE;
-    return false;
+    if (!caps.passthroughFbLayer || !createPassthroughFb())
+        return false;
+    if (!passthroughRunning)
+        passthroughRunning = XR_SUCCEEDED(pPassthroughStart(passthrough));
+    return passthroughRunning;
 }
 
 bool XrHostSession::setPassthroughBlend(float blend)

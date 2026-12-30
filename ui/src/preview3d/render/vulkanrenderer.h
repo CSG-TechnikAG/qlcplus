@@ -2,8 +2,18 @@
   Q Light Controller Plus
   vulkanrenderer.h
 
-  Offscreen Vulkan renderer for the 3D Preview: PBR lighting, cached/instanced
-  geometry, volumetric beams, HDR/tone mapping and hybrid ray-query tiers.
+  Vulkan renderer for the 3D Preview, on the desktop and in VR. What it does in
+  a frame:
+
+    scenegeometry   triangles with materials and the lamps out of the frame
+    ray structures  of the stage and of the fixtures
+    scenepasses     light maps, bounced light, occlusion + reflections, fog, glare
+    uipass          panels, hands, controllers and rays (VR)
+    tone mapping    into a QImage or into the images of the headset
+
+  Tiers: RT-HW and RT-Reduced trace rays (shadows, occlusion, reflections, light
+  maps, bounced light). Raster runs on every card: the same light model, but only
+  the room and the stage stop the light.
 */
 
 #ifndef VULKANRENDERER_H
@@ -13,6 +23,7 @@
 #include <QString>
 
 struct Preview3DSceneFrame;
+struct Preview3DUiLayer;
 
 /** Existing Vulkan objects owned by the VR host (OpenXR presenter). */
 struct Preview3DExternalVulkan
@@ -60,14 +71,15 @@ public:
     void shutdown();
     bool isInitialized() const;
 
-    bool render(const Preview3DSceneFrame &frame, QImage &image, QString *error = NULL);
+    /** ui is only used by VR when it cannot render into the images of the headset. */
+    bool render(const Preview3DSceneFrame &frame, QImage &image, QString *error = NULL,
+                const Preview3DUiLayer *ui = nullptr);
 
-    /** Render both VR eyes directly into host-provided images. The overlay
-     *  images are premultiplied ARGB32 and composited in the tone map pass. */
+    /** Render both VR eyes directly into host-provided images. The scene itself
+     *  is drawn with resolutionScale of the frame, the UI always with all pixels. */
     bool renderDirectStereo(const Preview3DSceneFrame &leftFrame,
                             const Preview3DSceneFrame &rightFrame,
-                            const QImage &leftOverlay,
-                            const QImage &rightOverlay,
+                            const Preview3DUiLayer &ui,
                             const Preview3DRenderTarget &leftTarget,
                             const Preview3DRenderTarget &rightTarget,
                             QString *error = NULL);

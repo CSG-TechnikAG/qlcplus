@@ -1,0 +1,47 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+#ifdef P3D_RAY_QUERY
+#extension GL_EXT_ray_query : require
+#endif
+// For every light: how far its light gets in each direction, and how much smoke
+// lies on the way. Both eyes, the fog and the bounce light use the result.
+#include "scene_common.glsl"
+
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+layout(set = 1, binding = 0, rgba16f) uniform writeonly image2DArray outMap;
+
+void main()
+{
+    ivec3 id = ivec3(gl_GlobalInvocationID);
+    vec2 uv = (vec2(id.xy) + 0.5) / LIGHT_MAP_SIZE;
+    Light light = lights[id.z];
+    vec3 dir = lightMapDirection(light, uv);
+    float dist = 60.0;
+
+    // Only the room, the stage and the trusses: a lamp must not be shaded by
+    // its own housing.
+    Hit h = traceScene(light.origin.xyz, dir, dist, 0x01u);
+    if (h.hit)
+        dist = h.t;
+    vec3 blocked;
+    traceScreens(light.origin.xyz, dir, dist, 0.0, blocked);
+
+    vec3 tau = vec3(0.0);
+    if (u.roomMin.w > 0.5)
+    {
+        const int STEPS = 9;
+        float dt = dist / float(STEPS);
+        float sum = 0.0;
+        for (int i = 0; i < STEPS; ++i)
+        {
+            vec3 p = light.origin.xyz + dir * ((float(i) + 0.5) * dt);
+            vec3 uvw = roomUvw(p);
+            if (all(greaterThan(uvw, vec3(0.0))) && all(lessThan(uvw, vec3(1.0))))
+                sum += (smokeDensity(p) + u.fog.z) * dt;
+            if (i == 2) tau.x = sum;
+            if (i == 5) tau.y = sum;
+        }
+        tau.z = sum;
+    }
+    imageStore(outMap, id, vec4(dist, tau));
+}

@@ -40,8 +40,13 @@ VrOriginRig::VrOriginRig()
 void VrOriginRig::setRoom(const RoomBounds &room)
 {
     m_room = room;
-    if (m_state.originPos.isNull())
+    // The place where one starts depends on the stage. Before the first room
+    // arrives nobody knows it, whatever reset() has worked out until then.
+    if (!m_roomKnown)
+    {
+        m_roomKnown = true;
         reset();
+    }
     else
         m_floorTarget = floorHeightAt(m_state.originPos.x(), m_state.originPos.y());
 }
@@ -147,7 +152,7 @@ void VrOriginRig::rotatePitch(double deltaDegrees, const QVector3D &headPhysical
 void VrOriginRig::update(const QVector2D &leftStick, const QVector2D &rightStick,
                          double dtSeconds, bool snapTurnEdge,
                          const QVector3D &headPhysicalPos, bool trackingValid,
-                         bool verticalModifier)
+                         bool verticalModifier, double headYawDegrees, double lift)
 {
     dtSeconds = qBound(0.0, dtSeconds, 0.1);
     m_state.tracking = trackingValid;
@@ -169,28 +174,38 @@ void VrOriginRig::update(const QVector2D &leftStick, const QVector2D &rightStick
         verticalInput = double(rawLeft.y());
         rawLeft.setY(0.0f);
     }
+    if (qAbs(lift) > 0.001)
+        verticalInput = qBound(-1.0, lift, 1.0);
+    const bool vertical = verticalModifier || qAbs(lift) > 0.001;
     QVector2D moveStick = rawLeft;
     QVector2D turnStick = rawRight;
     if (m_config.leftHanded)
         qSwap(moveStick, turnStick);
     const double dz = 0.15;
-    const QVector2D move(qAbs(moveStick.x()) > dz ? moveStick.x() : 0.0f,
-                         qAbs(moveStick.y()) > dz ? moveStick.y() : 0.0f);
+    // The speed starts at zero behind the rest zone and grows gently: one can
+    // place oneself exactly and is still fast with the stick at its end.
+    QVector2D move;
+    const double push = qMin(1.0, double(moveStick.length()));
+    if (push > dz)
+    {
+        const double t = (push - dz) / (1.0 - dz);
+        move = moveStick / float(moveStick.length()) * float(t * (0.45 + 0.55 * t));
+    }
     const bool movingInput = move.lengthSquared() > 0.0001f;
     const bool rawVertical = qAbs(verticalInput) > 0.0001;
     // Small input smoothing makes starts/stops and free-look feel fluid without
-    // adding perceptible latency (30/s reaches ~95% in 100 ms).
-    const double smoothRate = 30.0;
+    // adding perceptible latency (14/s reaches ~95% in 200 ms).
+    const double smoothRate = 14.0;
     m_smoothedMove = QVector2D(float(vrDamp(m_smoothedMove.x(), move.x(), smoothRate, dtSeconds)),
                                float(vrDamp(m_smoothedMove.y(), move.y(), smoothRate, dtSeconds)));
     const QVector2D continuousTurn(qAbs(turnStick.x()) > dz ? turnStick.x() : 0.0f,
                                    qAbs(turnStick.y()) > dz ? turnStick.y() : 0.0f);
-    m_smoothedTurn = QVector2D(float(vrDamp(m_smoothedTurn.x(), continuousTurn.x(), smoothRate, dtSeconds)),
-                               float(vrDamp(m_smoothedTurn.y(), continuousTurn.y(), smoothRate, dtSeconds)));
-    if (!verticalModifier)
+    m_smoothedTurn = QVector2D(float(vrDamp(m_smoothedTurn.x(), continuousTurn.x(), 30.0, dtSeconds)),
+                               float(vrDamp(m_smoothedTurn.y(), continuousTurn.y(), 30.0, dtSeconds)));
+    if (!vertical)
         m_smoothedVertical = 0.0;
-    m_smoothedVertical = vrDamp(m_smoothedVertical, verticalInput, smoothRate, dtSeconds);
-    if (!verticalModifier)
+    m_smoothedVertical = vrDamp(m_smoothedVertical, verticalInput, 30.0, dtSeconds);
+    if (!vertical)
         m_smoothedVertical = 0.0;
     if (qAbs(m_smoothedMove.x()) < 1e-4f && move.x() == 0.0f)
         m_smoothedMove.setX(0.0f);
@@ -262,7 +277,7 @@ void VrOriginRig::update(const QVector2D &leftStick, const QVector2D &rightStick
     }
 
     const QQuaternion yawRot = QQuaternion::fromAxisAndAngle(QVector3D(0, 0, 1),
-                                                              float(m_state.yawDeg));
+                                                              float(m_state.yawDeg + headYawDegrees));
     const QVector3D forward = yawRot.rotatedVector(QVector3D(0, 1, 0));
     const QVector3D right = yawRot.rotatedVector(QVector3D(1, 0, 0));
     QVector3D delta = (right * m_smoothedMove.x() + forward * m_smoothedMove.y()) *

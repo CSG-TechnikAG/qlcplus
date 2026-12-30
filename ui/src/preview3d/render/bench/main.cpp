@@ -4,10 +4,11 @@
 
   Headless offscreen stereo/scene benchmark for the Vulkan Preview3D engine.
   Writes CSV rows per frame and optional P50/P95/P99 summaries; compares two
-  CSV runs for regressions.
+  CSV runs for regressions. The scene SHOW with --save <png> makes a picture to
+  look at (--ambient, --no-haze, --no-smoke, --eye x,y,z, --target x,y,z).
 */
 
-#include <QCoreApplication>
+#include <QGuiApplication>
 #include <QElapsedTimer>
 #include <QFile>
 #include <QTextStream>
@@ -175,6 +176,138 @@ Preview3DSceneFrame makeScene(const QString &name, int envTriangles)
     return f;
 }
 
+/** A small rig with everything a show has: spots, washes, LED bars, a strobe,
+ *  a display, haze and a smoke machine. To look at, not only to measure. */
+Preview3DSceneFrame makeShow(bool smoke, bool haze, double ambient)
+{
+    Preview3DSceneFrame f;
+    f.viewport = QSize(1600, 900);
+    f.eye = QVector3D(4.0f, -5.2f, 1.75f);
+    f.target = QVector3D(4.0f, 3.0f, 1.55f);
+    f.up = QVector3D(0, 0, 1);
+    f.fovY = qDegreesToRadians(52.0);
+    f.roomX0 = -2; f.roomX1 = 10;
+    f.roomY0 = -7; f.roomY1 = 7;
+    f.zFloor = -0.6; f.zTop = 5.0;
+    f.stageX = 8; f.stageY = 5;
+    f.showGrid = false;
+    f.live = true;
+    f.ambient = ambient;
+    f.haze = haze;
+    f.smokeHaze = haze ? 0.8 : 0.0;
+    f.hazeDensity = haze ? 0.05 : 0.0;
+    f.hazeColor = QColor(11, 17, 24);
+
+    auto truss = [&f](QVector3D a, QVector3D b)
+    {
+        const QVector3D dir = (b - a).normalized();
+        QVector3D side = QVector3D::crossProduct(dir, qAbs(dir.z()) > 0.9f ? QVector3D(0, 1, 0) : QVector3D(0, 0, 1)).normalized();
+        const QVector3D up = QVector3D::crossProduct(side, dir).normalized();
+        const float w = 0.145f;
+        const QVector3D c[4] = { side * w + up * w, side * -w + up * w, side * -w - up * w, side * w - up * w };
+        for (const QVector3D &o : c)
+        {
+            Preview3DTrussSegmentSnapshot s;
+            s.a = a + o; s.b = b + o; s.radius = 0.025; s.color = QColor(196, 199, 204); s.chord = true;
+            f.trussSegments << s;
+        }
+        const int bays = qMax(1, qRound((b - a).length() / 0.5f));
+        for (int i = 0; i < bays; ++i)
+            for (int k = 0; k < 4; ++k)
+            {
+                Preview3DTrussSegmentSnapshot s;
+                s.a = a + (b - a) * (float(i) / bays) + c[k];
+                s.b = a + (b - a) * (float(i + 1) / bays) + c[(k + 1) % 4];
+                s.radius = 0.01; s.color = QColor(196, 199, 204);
+                f.trussSegments << s;
+            }
+    };
+    truss(QVector3D(0.3f, 4.6f, 0.0f), QVector3D(0.3f, 4.6f, 3.6f));
+    truss(QVector3D(7.7f, 4.6f, 0.0f), QVector3D(7.7f, 4.6f, 3.6f));
+    truss(QVector3D(0.3f, 4.6f, 3.6f), QVector3D(7.7f, 4.6f, 3.6f));
+    truss(QVector3D(0.3f, 0.6f, 3.6f), QVector3D(7.7f, 0.6f, 3.6f));
+
+    auto add = [&f](FixtureModel model, QVector3D pos, QVector3D dir, QColor color, double beam, double watts)
+    {
+        FixtureInstance fi;
+        fi.id = quint32(f.fixtures.size() + 1);
+        fi.model = model;
+        fi.pos = pos;
+        fi.color = fi.liveColor = color;
+        fi.beamDeg = beam;
+        fi.live = true;
+        fi.liveIntensity = 1.0;
+        fi.lightPowerScale = watts;
+        dir.normalize();
+        fi.liveDir = dir;
+        fi.liveDirValid = model == FixtureModel::MovingHead;
+        fi.yaw = qRadiansToDegrees(qAtan2(-double(dir.x()), double(dir.y())));
+        fi.pitch = qRadiansToDegrees(qAsin(double(dir.z())));
+        fi.size = model == FixtureModel::MovingHead ? QVector3D(0.3f, 0.3f, 0.42f) : QVector3D(0.24f, 0.28f, 0.24f);
+        f.fixtures << fi;
+        Preview3DBeamSnapshot b;       // only says that beams are to be seen
+        b.origin = pos;
+        f.beams << b;
+        return int(f.fixtures.size()) - 1;
+    };
+    const QColor cyan(40, 190, 255), magenta(255, 40, 190), amber(255, 150, 40), white(255, 244, 228);
+    add(FixtureModel::MovingHead, QVector3D(1.6f, 4.4f, 3.25f), QVector3D(0.30f, -0.75f, -0.62f), cyan, 9.0, 1.5);
+    add(FixtureModel::MovingHead, QVector3D(3.2f, 4.4f, 3.25f), QVector3D(-0.35f, -0.62f, -0.70f), cyan, 9.0, 1.5);
+    add(FixtureModel::MovingHead, QVector3D(4.8f, 4.4f, 3.25f), QVector3D(0.35f, -0.62f, -0.70f), cyan, 9.0, 1.5);
+    add(FixtureModel::MovingHead, QVector3D(6.4f, 4.4f, 3.25f), QVector3D(-0.30f, -0.75f, -0.62f), cyan, 9.0, 1.5);
+    add(FixtureModel::MovingHead, QVector3D(0.6f, 3.6f, 0.45f), QVector3D(0.35f, 0.05f, 0.90f), magenta, 6.0, 1.5);
+    add(FixtureModel::MovingHead, QVector3D(7.4f, 3.6f, 0.45f), QVector3D(-0.35f, 0.05f, 0.90f), magenta, 6.0, 1.5);
+    for (int i = 0; i < 4; ++i)
+        add(FixtureModel::Par, QVector3D(1.3f + i * 1.8f, 0.65f, 3.3f), QVector3D(0, 0.55f, -0.84f), i % 2 ? amber : magenta, 26.0, 1.2);
+    for (int i = 0; i < 2; ++i)
+    {
+        FixtureInstance &bar = f.fixtures[add(FixtureModel::Bar, QVector3D(2.4f + i * 3.2f, 4.2f, 0.09f), QVector3D(0, -0.35f, 0.94f), amber, 30.0, 0.35)];
+        bar.size = QVector3D(1.0f, 0.12f, 0.12f);
+        bar.ledCols = 8;
+        for (int h = 0; h < 8; ++h)
+        {
+            bar.liveHeads << QColor::fromHsv(20 + h * 5, 230, 255);
+            bar.liveHeadIntensity << 0.8;
+        }
+    }
+    Preview3DPropSnapshot table;            // DJ booth and a riser to catch shadows
+    table.pos = QVector3D(4.0f, 2.7f, 0.5f);
+    table.size = QVector3D(1.8f, 0.6f, 1.0f);
+    table.color = QColor(44, 46, 52);
+    f.props << table;
+
+    Preview3DScreenSnapshot screen;
+    const float y = 4.75f, x0 = 2.0f, x1 = 6.0f, z0 = 1.0f, z1 = 3.25f;
+    screen.corners[0] = QVector3D(x0, y, z1);
+    screen.corners[1] = QVector3D(x1, y, z1);
+    screen.corners[2] = QVector3D(x1, y, z0);
+    screen.corners[3] = QVector3D(x0, y, z0);
+    f.screens << screen;
+    QImage picture(640, 360, QImage::Format_RGB32);
+    for (int py = 0; py < picture.height(); ++py)
+        for (int px = 0; px < picture.width(); ++px)
+        {
+            const double u = px / 640.0 - 0.5, v = py / 360.0 - 0.5;
+            const double r = qSqrt(u * u * 3.2 + v * v), k = 0.5 + 0.5 * qSin(r * 34.0);
+            picture.setPixelColor(px, py, QColor::fromHsv(int(200 + r * 160) % 360, 220, int(230 * k * qBound(0.0, 1.25 - r, 1.0))));
+        }
+    f.screenPicture = picture;
+
+    if (smoke)
+        for (int i = 0; i < 90; ++i)
+        {
+            // a plume of a fogger from the left and what it has left behind
+            const double t = i / 89.0;
+            Preview3DSmokeSnapshot s;
+            s.pos = QVector3D(float(0.4 + 5.2 * t), float(1.6 + 0.9 * t + 0.35 * t * qSin(i * 2.4)),
+                              float(0.35 + 0.8 * t * t + 0.4 * t * qSin(i * 1.7)));
+            s.size = 0.16 + 1.0 * t;
+            s.alpha = 0.12 * qPow(1.0 - t * 0.85, 1.2);
+            f.smoke << s;
+        }
+    return f;
+}
+
 double percentile(QVector<double> values, double p)
 {
     if (values.isEmpty())
@@ -234,7 +367,7 @@ bool runCompare(const QString &baselinePath, const QString &newPath, QString *er
 
 int main(int argc, char **argv)
 {
-    QCoreApplication app(argc, argv);
+    QGuiApplication app(argc, argv);
     QTextStream out(stdout);
 
     QString sceneName = "S";
@@ -244,6 +377,10 @@ int main(int argc, char **argv)
     int envTriangles = 0;
     QString csvPath;
     QString compareBase;
+    QString picturePath;
+    double ambient = 0.06;
+    bool smoke = true, haze = true;
+    QStringList eye, target;
     const QStringList args = app.arguments();
     for (int i = 1; i < args.size(); ++i)
     {
@@ -261,6 +398,18 @@ int main(int argc, char **argv)
             csvPath = args.at(++i);
         else if (args.at(i) == "--compare" && i + 1 < args.size())
             compareBase = args.at(++i);
+        else if (args.at(i) == "--save" && i + 1 < args.size())
+            picturePath = args.at(++i);
+        else if (args.at(i) == "--ambient" && i + 1 < args.size())
+            ambient = args.at(++i).toDouble();
+        else if (args.at(i) == "--eye" && i + 1 < args.size())
+            eye = args.at(++i).split(QLatin1Char(','));
+        else if (args.at(i) == "--target" && i + 1 < args.size())
+            target = args.at(++i).split(QLatin1Char(','));
+        else if (args.at(i) == "--no-smoke")
+            smoke = false;
+        else if (args.at(i) == "--no-haze")
+            haze = false;
     }
     if (!compareBase.isEmpty() && !csvPath.isEmpty())
     {
@@ -289,8 +438,13 @@ int main(int argc, char **argv)
         out << "error: " << error << "\n";
         return 2;
     }
-    Preview3DSceneFrame frame = makeScene(sceneName, envTriangles);
+    Preview3DSceneFrame frame = sceneName == "SHOW" ? makeShow(smoke, haze, ambient)
+                                                    : makeScene(sceneName, envTriangles);
     frame.resolutionScale = scale;
+    if (eye.size() == 3)
+        frame.eye = QVector3D(eye.at(0).toFloat(), eye.at(1).toFloat(), eye.at(2).toFloat());
+    if (target.size() == 3)
+        frame.target = QVector3D(target.at(0).toFloat(), target.at(1).toFloat(), target.at(2).toFloat());
 
     QFile csvFile;
     QTextStream csv;
@@ -311,7 +465,8 @@ int main(int argc, char **argv)
     QImage image;
     for (int i = 0; i < frames; ++i)
     {
-        frame.fixtures[0].pos.setX(frame.fixtures[0].pos.x() + 0.002f);
+        if (picturePath.isEmpty())
+            frame.fixtures[0].pos.setX(frame.fixtures[0].pos.x() + 0.002f);
         QElapsedTimer timer;
         timer.start();
         if (!renderer.render(frame, image, &error))
@@ -330,6 +485,8 @@ int main(int argc, char **argv)
         out << row << "\n";
         csv << row << "," << frame.viewport.width() << "," << frame.viewport.height() << "\n";
     }
+    if (!picturePath.isEmpty() && !image.save(picturePath))
+        out << "error: cannot write " << picturePath << "\n";
     out << "# " << renderer.diagnostics() << "\n";
     out << "# summary cpu p50=" << QString::number(percentile(cpuTimes, 0.5), 'f', 3)
         << " p95=" << QString::number(percentile(cpuTimes, 0.95), 'f', 3)

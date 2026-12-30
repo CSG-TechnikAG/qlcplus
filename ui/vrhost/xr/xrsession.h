@@ -91,6 +91,12 @@ struct XrHandState
 {
     bool valid = false;
     bool active = false;       //!< runtime reports the hand as tracked/active
+    bool fromController = false;   //!< joints are only guessed from a controller in the hand
+    bool systemGesture = false;    //!< the headset uses the hand for its own menu
+    bool menuGesture = false;      //!< the headset has recognized its menu gesture
+    bool aimValid = false;         //!< pointer worked out by the headset
+    QVector3D aimPos;
+    QQuaternion aimRot;
     QList<XrHandJointState> joints;   //!< 26 joints when active
 };
 

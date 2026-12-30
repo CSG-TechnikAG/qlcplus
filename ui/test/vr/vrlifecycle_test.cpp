@@ -438,6 +438,20 @@ void VrLifecycle_Test::passthroughCapabilityMatrix()
     QCOMPARE(effectivePassthroughBlend(5.0f, true), 1.0f);
     QCOMPARE(effectivePassthroughBlend(-1.0f, true), 0.0f);
 
+    // Never both ways at once, and with each of them the headset has to look at
+    // the alpha of our picture. Off means: a normal opaque picture.
+    for (int i = 0; i < 4; ++i)
+    {
+        const bool alpha = i & 1, layer = i & 2;
+        const PassthroughComposition off = passthroughComposition(alpha, layer, 0.0f);
+        QVERIFY(!off.blendMode && !off.passthroughLayer && !off.sceneHasAlpha);
+        const PassthroughComposition on = passthroughComposition(alpha, layer, 0.4f);
+        QVERIFY(!(on.blendMode && on.passthroughLayer));
+        QCOMPARE(on.blendMode, alpha);
+        QCOMPARE(on.passthroughLayer, layer && !alpha);
+        QCOMPARE(on.sceneHasAlpha, alpha || layer);
+    }
+
     PassthroughCapability cap = passthroughCapabilityFromProbe(
                 true, true, QStringLiteral("blendMode"), QStringLiteral("WiVRn"));
     QCOMPARE(cap.provider, PassthroughProvider::AlphaBlend);

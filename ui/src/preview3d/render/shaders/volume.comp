@@ -1,0 +1,163 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+// Light in the fog. The view ray is cut with the cone of every light, and only
+// the part inside is sampled, close to the lamp more often. Narrow beams stay
+// sharp that way, and nothing is spent on empty air.
+#include "scene_common.glsl"
+
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(set = 1, binding = 0, rgba16f) uniform writeonly image2D outFog;    // light, transmittance
+layout(set = 1, binding = 1, rgba16f) uniform writeonly image2D outGuide;  // scene distance, distance of the light
+layout(set = 1, binding = 4) uniform sampler2DMS depthMs;
+
+const int MAX_STEPS = 32;
+
+// Part of the ray inside the cone of a light
+bool coneRange(vec3 ro, vec3 rd, Light light, inout float t0, inout float t1)
+{
+    vec3 v = ro - light.origin.xyz;
+    vec3 axis = light.direction.xyz;
+    float dd = dot(rd, axis), dv = dot(v, axis);
+    float c = light.cone.x;
+    if (c < 0.12)
+    {
+        // very wide: everything in front of the lamp
+        if (abs(dd) < 1e-5)
+            return dv > 0.0;
+        float t = -dv / dd;
+        if (dd > 0.0) t0 = max(t0, t); else t1 = min(t1, t);
+        return t1 > t0;
+    }
+    float c2 = c * c;
+    float a = dd * dd - c2;
+    float b = dd * dv - c2 * dot(rd, v);
+    float k = dv * dv - c2 * dot(v, v);
+    float disc = b * b - a * k;
+    if (disc <= 0.0 || abs(a) < 1e-7)
+        return false;
+    float s = sqrt(disc);
+    float r0 = (-b - s) / a, r1 = (-b + s) / a;
+    if (r0 > r1) { float swap = r0; r0 = r1; r1 = swap; }
+    if (a < 0.0)
+    {
+        if (dv + 0.5 * (r0 + r1) * dd <= 0.0)
+            return false;
+        t0 = max(t0, r0);
+        t1 = min(t1, r1);
+    }
+    else if (dd > 0.0)
+        t0 = max(t0, r1);
+    else
+        t1 = min(t1, r0);
+    return t1 > t0;
+}
+
+void main()
+{
+    ivec2 id = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 size = imageSize(outFog);
+    ivec2 full = min(ivec2((vec2(id) + 0.5) / vec2(size) * u.viewport.xy), ivec2(u.viewport.xy) - 1);
+    float depth = texelFetch(depthMs, full, 0).r;
+    vec2 ndc = (vec2(full) + 0.5) * u.viewport.zw * 2.0 - 1.0;
+    vec4 farH = u.invViewProj * vec4(ndc, 1.0, 1.0);
+    vec3 ro = u.cameraPos.xyz;
+    vec3 rd = normalize(farH.xyz / farH.w - ro);
+    float sceneDist = 1e4;
+    if (depth < 0.99999)
+    {
+        vec4 hit = u.invViewProj * vec4(ndc, depth, 1.0);
+        sceneDist = length(hit.xyz / hit.w - ro);
+    }
+
+    bool medium = u.roomMin.w > 0.5;
+    float extra = u.fog.y;
+    vec3 inv = 1.0 / mix(rd, vec3(1e-6), lessThan(abs(rd), vec3(1e-6)));
+    vec3 a = (u.roomMin.xyz - ro) * inv, b = (u.roomMax.xyz - ro) * inv;
+    vec3 lo = min(a, b), hi = max(a, b);
+    float enter = max(max(lo.x, lo.y), max(lo.z, 0.0));
+    float leave = min(min(hi.x, hi.y), min(hi.z, min(sceneDist, 120.0)));
+    if ((!medium && extra <= 0.0) || leave <= enter + 1e-3)
+    {
+        imageStore(outFog, id, vec4(0.0, 0.0, 0.0, 1.0));
+        imageStore(outGuide, id, vec4(sceneDist, min(sceneDist, 100.0), 0.0, 0.0));
+        return;
+    }
+
+    float noise = ign(vec2(id), u.counts.w);
+    float through[MAX_STEPS + 1];
+    int steps = clamp(int(u.quality.w), 6, MAX_STEPS);
+    float dt = (leave - enter) / float(steps);
+    through[0] = 1.0;
+    vec3 light = vec3(0.0);
+    float centre = 0.0, amount = 1e-5;
+    if (medium)
+    {
+        for (int i = 0; i < steps; ++i)
+        {
+            vec3 p = ro + rd * (enter + (float(i) + noise) * dt);
+            float density = fogDensity(p, 0.6);
+            float t = exp(-density * dt);
+            vec3 glow = bounceGlow(p) * 0.6 + vec3(0.050, 0.056, 0.066) * u.look.x;
+            vec3 add = glow * ((1.0 - t) * through[i]);
+            light += add;
+            float w = luminance(add);
+            centre += w * (enter + (float(i) + 0.5) * dt);
+            amount += w;
+            through[i + 1] = through[i] * t;
+        }
+    }
+    else
+        for (int i = 0; i < steps; ++i)
+            through[i + 1] = 1.0;
+
+    int count = int(u.counts.x);
+    int samples = max(1, int(u.quality.z));
+    for (int li = 0; li < count; ++li)
+    {
+        Light lamp = lights[li];
+        if (lamp.right.w <= 0.0)
+            continue;
+        float t0 = enter, t1 = leave;
+        if (!coneRange(ro, rd, lamp, t0, t1))
+            continue;
+        // samples are spread evenly over the angle as seen from the lamp
+        vec3 toLamp = lamp.origin.xyz - ro;
+        float along = dot(toLamp, rd);
+        float beside = max(length(toLamp - rd * along), 0.04);
+        float a0 = atan((t0 - along) / beside), a1 = atan((t1 - along) / beside);
+        float strongest = lamp.color.w * (a1 - a0) / beside;
+        if (strongest * max(extra, 0.02) < 1e-4)
+            continue;
+        float offset = fract(noise + float(li) * 0.61803399);
+        vec3 sum = vec3(0.0);
+        for (int s = 0; s < samples; ++s)
+        {
+            float t = along + beside * tan(mix(a0, a1, (float(s) + offset) / float(samples)));
+            vec3 p = ro + rd * t;
+            float density = extra + (medium ? fogDensity(p, 1.0) : 0.0);
+            if (density <= 1e-5)
+                continue;
+            vec3 from = p - lamp.origin.xyz;
+            float d2 = dot(from, from);
+            float dist = sqrt(d2);
+            vec3 dir = from / max(dist, 1e-4);
+            vec3 e = lightEmission(lamp, dir, 0.5);
+            if (max(e.r, max(e.g, e.b)) <= 0.0)
+                continue;
+            e *= mappedVisibility(li, lamp, dir, dist, 0.02);
+            float at = clamp((t - enter) / dt, 0.0, float(steps) - 0.001);
+            int cell = int(at);
+            float seen = mix(through[cell], through[cell + 1], at - float(cell));
+            // the spread of the samples already contains 1/distance^2
+            float w = (beside * beside + (t - along) * (t - along)) * lightFalloff(lamp, d2) / beside;
+            sum += e * (density * seen * hazePhase(dot(dir, -rd)) * w);
+        }
+        vec3 add = sum * ((a1 - a0) / float(samples) * PI * lamp.right.w * u.look.w);
+        light += add;
+        float w = luminance(add);
+        centre += w * clamp(along, t0, t1);
+        amount += w;
+    }
+    imageStore(outFog, id, vec4(min(light, vec3(60.0)), through[steps]));
+    imageStore(outGuide, id, vec4(sceneDist, clamp(centre / amount, 0.3, min(sceneDist, 100.0)), 0.0, 0.0));
+}

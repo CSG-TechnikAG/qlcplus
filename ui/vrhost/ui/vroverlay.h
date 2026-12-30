@@ -2,9 +2,10 @@
   Q Light Controller Plus
   vroverlay.h
 
-  Stereo eye overlay painter: VR panels, controller models/aim rays, selection
-  outline, manipulation ghost, mode badge and notices. Uses the same projection
-  as the stereo scene renderer.
+  Everything VR shows on top of the scene: panels, hands, controllers, pointers,
+  the outline of the selection, ghosts and markers. It is built once per frame as
+  geometry in the scene and drawn by the graphics card for both eyes. All parts
+  have a real place in depth, so the two eyes always see the same thing.
 */
 
 #ifndef VROVERLAY_H
@@ -17,6 +18,7 @@
 #include <QVector2D>
 #include <QVector3D>
 
+#include "preview3duilayer.h"
 #include "vrpanel.h"
 #include "vrhostui.h"
 #include "interaction/vrinteraction.h"
@@ -28,9 +30,23 @@ namespace vr
 
 struct VrOverlayPanel
 {
+    int id = 0;                 //!< 0..11, stays the same for one panel
     QImage image;
     VrPanelTransform transform;
     double opacity = 1.0;
+};
+
+/** Pointer of a hand or a controller. */
+struct VrOverlayPointer
+{
+    bool visible = false;
+    QVector3D origin;
+    QVector3D direction = QVector3D(0, 1, 0);
+    bool hasEnd = false;
+    QVector3D end;
+    bool hit = false;
+    bool clickable = false;
+    double pressed = 0.0;       //!< 0..1, the dot closes with the click
 };
 
 struct VrOverlayController
@@ -38,15 +54,6 @@ struct VrOverlayController
     bool valid = false;
     QVector3D pos;
     QQuaternion rot;
-    bool aimValid = false;
-    QVector3D aimOrigin;
-    QVector3D aimDirection = QVector3D(0, 1, 0);
-    bool hasRayEnd = false;
-    QVector3D rayEnd;
-    bool rayHit = false;
-    bool rayClickable = false;
-    bool triggerDown = false;
-    bool gripDown = false;
     float trigger = 0.0f;
     float squeeze = 0.0f;
     QVector2D thumbstick;
@@ -55,26 +62,18 @@ struct VrOverlayController
     bool menu = false;
 };
 
-struct VrOverlayHandJoint
-{
-    bool valid = false;
-    QVector3D pos;
-    QQuaternion rot;
-    float radius = 0.01f;
-};
-
 struct VrOverlayHand
 {
     bool valid = false;
-    bool active = false;
-    QList<VrOverlayHandJoint> joints;   //!< 26 tracked hand joints
-    bool aimValid = false;
-    QVector3D aimOrigin;
-    QVector3D aimDirection = QVector3D(0, 1, 0);
-    bool hasRayEnd = false;
-    QVector3D rayEnd;
-    bool rayHit = false;
-    bool rayClickable = false;
+    QVector3D joints[26];       //!< order of XR_EXT_hand_tracking
+    float radius[26] = { };
+    float pinch = 0.0f;
+    float grab = 0.0f;
+    bool palmMenu = false;      //!< looks into the palm: shows that a pinch opens the menu
+    QVector3D palm;
+    bool airStick = false;      //!< moves through the scene with the closed hand
+    QVector3D airCenter;
+    QVector3D airHand;
 };
 
 struct VrOverlayMolleton
@@ -98,21 +97,13 @@ struct VrOverlayScreen
 
 struct VrOverlayFrame
 {
-    QVector3D eye;
-    QVector3D right;
-    QVector3D up;
-    QVector3D forward;
-    double fovY = 1.0;
-    bool asymmetricFov = false;
-    double fovLeft = -0.5;
-    double fovRight = 0.5;
-    double fovUp = 0.5;
-    double fovDown = -0.5;
-    int width = 1;
-    int height = 1;
+    QVector3D eye;              //!< between the two eyes: lines and dots face it
+    double floorZ = 0.0;
+    double passthrough = 0.0;   //!< 0..1: the real hands are visible, ours step back
     QList<VrOverlayPanel> panels;
     VrOverlayController controllers[2];
-    VrOverlayHand hands[2];
+    VrOverlayHand hands[2];     //!< a valid hand replaces its controller
+    VrOverlayPointer pointers[2];
     VrInteractionPreview preview;
     bool hasSelectionBounds = false;
     QVector3D selectionCenter;
@@ -120,18 +111,15 @@ struct VrOverlayFrame
     QQuaternion selectionOrientation;
     QList<VrOverlayMolleton> molletons;
     QList<VrOverlayScreen> screens;
-    QString modeBadge;
-    QString notice;
-    bool noticeError = false;
-    bool trackingValid = true;
-    double vignette = 0.0;
     double timeSeconds = 0.0;
-    double modeBadgeOpacity = 1.0;
-    double noticeOpacity = 1.0;
-    double noticeOffset = 0.0;
 };
 
-void paintVrOverlay(QImage &image, const VrOverlayFrame &frame);
+/** Builds what the renderer draws. The vertex lists of out are used again. */
+void buildVrOverlay(const VrOverlayFrame &frame, Preview3DUiLayer &out);
+
+/** A message as a picture for a panel. metersPerPixel turns its size into a size in the scene. */
+QImage renderVrNotice(const QString &text, bool error);
+const double kVrNoticeMetersPerPixel = 0.0011;
 
 } // namespace vr
 } // namespace preview3d

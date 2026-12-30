@@ -1,0 +1,58 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+#ifdef P3D_RAY_QUERY
+#extension GL_EXT_ray_query : require
+#endif
+// A grid of light probes: what the patches of bounce.comp send to each point.
+// It is worked out anew in every frame, so strobes and moves have no after-image.
+#include "scene_common.glsl"
+
+struct Patch
+{
+    vec4 pos;
+    vec4 normal;
+    vec4 power;
+};
+
+layout(local_size_x = 4, local_size_y = 4, local_size_z = 4) in;
+layout(set = 1, binding = 0, rgba16f) uniform writeonly image3D outR;
+layout(set = 1, binding = 1, rgba16f) uniform writeonly image3D outG;
+layout(set = 1, binding = 2, rgba16f) uniform writeonly image3D outB;
+layout(set = 1, binding = 8, std430) readonly buffer Patches { Patch patches[]; };
+layout(push_constant) uniform Push { ivec4 p; } pc; // x = patches
+
+void main()
+{
+    ivec3 id = ivec3(gl_GlobalInvocationID);
+    vec3 uvw = (vec3(id) + 0.5) / vec3(imageSize(outR));
+    vec3 pos = mix(u.roomMin.xyz, u.roomMax.xyz, uvw);
+    vec4 r = vec4(0.0), g = vec4(0.0), b = vec4(0.0);
+    for (int i = 0; i < pc.p.x; ++i)
+    {
+        Patch patchLight = patches[i];
+        if (max(patchLight.power.r, max(patchLight.power.g, patchLight.power.b)) < 1e-5)
+            continue;
+        vec3 to = patchLight.pos.xyz - pos;
+        float d2 = dot(to, to);
+        float dist = sqrt(d2);
+        vec3 L = to / max(dist, 1e-3);
+        float side = 1.0;
+        if (dot(patchLight.normal.xyz, patchLight.normal.xyz) > 0.5)
+            side = max(dot(patchLight.normal.xyz, -L), 0.0);
+        vec3 w = patchLight.power.rgb * (side / (d2 + patchLight.pos.w * patchLight.pos.w + 0.05));
+        if (max(w.r, max(w.g, w.b)) < 2e-5)
+            continue;
+        if (traceBlocked(pos, L, dist - 0.08, 0x01u))
+            continue;
+        // constant and linear part of the light that falls on a surface
+        vec4 sh = vec4(0.25, L * 0.25);
+        r += sh * w.r;
+        g += sh * w.g;
+        b += sh * w.b;
+    }
+    // what gets thrown back a second and third time
+    const float MORE = 1.15;
+    imageStore(outR, id, r * MORE);
+    imageStore(outG, id, g * MORE);
+    imageStore(outB, id, b * MORE);
+}

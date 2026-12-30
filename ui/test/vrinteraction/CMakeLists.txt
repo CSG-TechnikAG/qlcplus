@@ -19,3 +19,8 @@ target_link_libraries(${module_name} PRIVATE
     Qt${QT_MAJOR_VERSION}::Test
     qlcplusvrhostlib
 )
+# hands and controllers are drawn by the real renderer where there is one
+if(TARGET qlcpluspreview3drender)
+    target_link_libraries(${module_name} PRIVATE qlcpluspreview3drender)
+    target_compile_definitions(${module_name} PRIVATE QLC_PREVIEW3D_VULKAN)
+endif()

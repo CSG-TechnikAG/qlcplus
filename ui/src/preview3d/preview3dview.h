@@ -30,6 +30,7 @@
 #include <QString>
 #include <QSize>
 #include <QElapsedTimer>
+#include <QTimer>
 
 #include "preview3draster.h"
 #include "preview3dsceneframe.h"
@@ -187,6 +188,9 @@ private:
     enum DragMode { DragNone, DragOrbit, DragPan, DragMove, DragLink, DragBooth, DragScreen };
 
     void updateCamera();
+    void glideCamera();
+    void startGliding();
+    void stopCamera();
     QVector3D toCamera(const QVector3D &world) const;
     QPointF projectCamera(const QVector3D &cam) const;
     bool project(const QVector3D &world, QPointF &out) const;
@@ -276,6 +280,12 @@ private:
     // orbit camera
     double m_yaw, m_pitch, m_dist;
     QVector3D m_target;
+    // Mouse and wheel move this one, the camera follows it softly.
+    struct CameraGoal { double yaw, pitch, dist; QVector3D target; } m_goal;
+    QTimer m_glideTimer;
+    QElapsedTimer m_glideClock;
+    QElapsedTimer m_dragClock;
+    QPointF m_dragSpeed;                    //!< pixels per second
     QVector3D m_eye, m_right, m_up, m_fwd;
     double m_fovY, m_near;
 
