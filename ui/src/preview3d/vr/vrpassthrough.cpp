@@ -83,5 +83,16 @@ float effectivePassthroughBlend(float storedBlend, bool available)
     return qBound(0.0f, storedBlend, 1.0f);
 }
 
+PassthroughComposition passthroughComposition(bool alphaBlend, bool layerRunning, float blend)
+{
+    PassthroughComposition out;
+    if (!(blend > PassthroughMinimum))
+        return out;
+    out.blendMode = alphaBlend;
+    out.passthroughLayer = !alphaBlend && layerRunning;
+    out.sceneHasAlpha = out.blendMode || out.passthroughLayer;
+    return out;
+}
+
 } // namespace vr
 } // namespace preview3d

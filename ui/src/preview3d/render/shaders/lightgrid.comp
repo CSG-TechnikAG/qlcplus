@@ -1,0 +1,39 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+// Which lamps can reach which part of the room? One bit per lamp and cell. A
+// surface then only looks at the few lamps that matter, not at all of them.
+#define LIGHT_GRID_WRITE
+#include "scene_common.glsl"
+
+layout(local_size_x = 4, local_size_y = 4, local_size_z = 4) in;
+
+void main()
+{
+    ivec3 id = ivec3(gl_GlobalInvocationID);
+    if (any(greaterThanEqual(id, LIGHT_GRID)))
+        return;
+    vec3 cell = (u.roomMax.xyz - u.roomMin.xyz) / vec3(LIGHT_GRID);
+    vec3 centre = u.roomMin.xyz + (vec3(id) + 0.5) * cell;
+    float radius = length(cell) * 0.5 + 0.01;
+    uvec4 mask = uvec4(0u);
+    int count = int(u.counts.x);
+    for (int i = 0; i < count; ++i)
+    {
+        vec3 v = centre - lights[i].origin.xyz;
+        float d2 = dot(v, v);
+        if (d2 > radius * radius)
+        {
+            // distance of the cell to the cone
+            float along = dot(v, lights[i].direction.xyz);
+            float beside = sqrt(max(d2 - along * along, 0.0));
+            float c = lights[i].cone.x, s = sqrt(max(1.0 - c * c, 0.0));
+            if (along < -radius || c * beside - s * along > radius)
+                continue;
+            float near = sqrt(d2) - radius;
+            if (lights[i].color.w < 2e-4 * near * near)
+                continue;
+        }
+        mask[i >> 5] |= 1u << (i & 31);
+    }
+    lightGrid[(id.z * LIGHT_GRID.y + id.y) * LIGHT_GRID.x + id.x] = mask;
+}

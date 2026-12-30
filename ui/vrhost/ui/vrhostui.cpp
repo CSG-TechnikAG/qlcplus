@@ -38,7 +38,7 @@ bool intersectVrPanel(const VrPanelTransform &transform,
 
 VrHostUi::VrHostUi()
     : m_wrist(VrPanel::tr("Settings"), 1100)
-    , m_radial(VrPanel::tr("Tools"), 580)
+    , m_radial(VrPanel::tr("Tools"), 980)
     , m_property(VrPanel::tr("Properties"), 900)
     , m_bottomBar(QString(), 100)
     , m_modeSwitch(QString(), 310)
@@ -385,7 +385,9 @@ void VrHostUi::update(const VrSettings &settings, bool operateMode, bool livePre
 
     m_radial.clear();
     m_radial.addLabel(VrPanel::tr("Mode: %1").arg(m_modeBadge));
-    m_radial.addButton("toggle_settings", VrPanel::tr("VR settings"));
+    // Left what one builds with trusses, right fixtures and displays.
+    m_radial.beginColumns(2, 28);
+    m_radial.setColumn(0);
     QStringList typeItems;
     for (TrussType type : trussTypes())
         typeItems << trussTypeName(type);
@@ -402,10 +404,23 @@ void VrHostUi::update(const VrSettings &settings, bool operateMode, bool livePre
     m_radial.addButton("tool_truss", VrPanel::tr("Create truss"), !operateMode,
                        VrPanel::tr("Editing is disabled in Operate mode"));
     const bool hasFixtures = !fixtureIds.isEmpty() && !fixtureNames.isEmpty();
-    m_radial.addList("fixture_list", VrPanel::tr("Fixtures"),
-                     fixtureNames, fixtureSelection, !operateMode && hasFixtures,
-                     operateMode ? VrPanel::tr("Editing is disabled in Operate mode")
-                                 : VrPanel::tr("No fixtures in project"));
+    m_radial.addButton("undo", VrPanel::tr("Undo"), !operateMode);
+    m_radial.addButton("redo", VrPanel::tr("Redo"), !operateMode);
+    m_radial.setColumn(1);
+    m_radial.addButton("toggle_settings", VrPanel::tr("VR settings"));
+    // A long list would make the whole panel so high that it has to shrink until
+    // nobody can read it: many entries are paged through with arrows instead.
+    auto addChoice = [this](const QString &id, const QString &label, const QStringList &items,
+                            int selected, bool enabled, const QString &reason) {
+        if (items.size() > 6)
+            m_radial.addSelector(id, QStringLiteral("%1 (%2)").arg(label).arg(items.size()), items, selected, enabled, reason);
+        else
+            m_radial.addList(id, label, items, selected, enabled, reason);
+    };
+    addChoice("fixture_list", VrPanel::tr("Fixtures"),
+              fixtureNames, fixtureSelection, !operateMode && hasFixtures,
+              operateMode ? VrPanel::tr("Editing is disabled in Operate mode")
+                          : VrPanel::tr("No fixtures in project"));
     m_radial.addButton("tool_fixture", VrPanel::tr("Place / select fixture"),
                        !operateMode && hasFixtures,
                        operateMode ? VrPanel::tr("Editing is disabled in Operate mode")
@@ -420,10 +435,10 @@ void VrHostUi::update(const VrSettings &settings, bool operateMode, bool livePre
     m_radial.addToggle("screens_enabled", VrPanel::tr("Show visuals on screens"),
                        scene.screensEnabled, !operateMode,
                        VrPanel::tr("Editing is disabled in Operate mode"));
-    m_radial.addList("screen_list", VrPanel::tr("Screens"), screenNames,
-                     screenSelection, !operateMode && !screenNames.isEmpty(),
-                     operateMode ? VrPanel::tr("Editing is disabled in Operate mode")
-                                 : VrPanel::tr("No screens yet"));
+    addChoice("screen_list", VrPanel::tr("Screens"), screenNames,
+              screenSelection, !operateMode && !screenNames.isEmpty(),
+              operateMode ? VrPanel::tr("Editing is disabled in Operate mode")
+                          : VrPanel::tr("No screens yet"));
     m_radial.addButton("tool_screen", VrPanel::tr("Add / place screen"), !operateMode,
                        VrPanel::tr("Editing is disabled in Operate mode"));
     const bool hasMolleton = !detectMolletonSurfaces(scene).isEmpty();
@@ -431,9 +446,8 @@ void VrHostUi::update(const VrSettings &settings, bool operateMode, bool livePre
                        !operateMode && hasMolleton,
                        operateMode ? VrPanel::tr("Editing is disabled in Operate mode")
                                    : VrPanel::tr("No truss stage surfaces detected"));
-    m_radial.addButton("undo", VrPanel::tr("Undo"), !operateMode);
-    m_radial.addButton("redo", VrPanel::tr("Redo"), !operateMode);
     m_radial.addButton("recenter", VrPanel::tr("Recenter VR"));
+    m_radial.endColumns();
     if (scene.environment.mode == EnvironmentMode::Imported)
     {
         m_radial.addLabel(VrPanel::tr("Environment: %1").arg(scene.environment.name));

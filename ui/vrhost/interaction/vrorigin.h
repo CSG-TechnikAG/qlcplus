@@ -67,11 +67,13 @@ public:
 
     /** Steering input per frame; input vectors are x=strafe, y=forward.
      *  Holding the physical left side/grip trigger and pushing its stick
-     *  forward/back moves the rig vertically. */
+     *  forward/back moves the rig vertically. headYawDegrees: "forward" is where
+     *  the head looks. lift: up and down without a stick, -1..1. */
     void update(const QVector2D &leftStick, const QVector2D &rightStick,
                 double dtSeconds, bool snapTurnEdge,
                 const QVector3D &headPhysicalPos = QVector3D(),
-                bool trackingValid = true, bool verticalModifier = false);
+                bool trackingValid = true, bool verticalModifier = false,
+                double headYawDegrees = 0.0, double lift = 0.0);
 
     void rotateYaw(double deltaDegrees, const QVector3D &headPhysicalPos = QVector3D());
     void rotatePitch(double deltaDegrees, const QVector3D &headPhysicalPos = QVector3D());
@@ -89,6 +91,7 @@ private:
     RoomBounds m_room;
     VrRigConfig m_config;
     VrRigState m_state;
+    bool m_roomKnown = false;
     bool m_snapLatched = false;
     double m_floorTarget = 0.0;
     double m_floorOriginZ = 0.0;

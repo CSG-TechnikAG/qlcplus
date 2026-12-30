@@ -42,23 +42,70 @@ VR edits are applied by the main application through the command/undo
 controller. The top-right Design/Operate switch is synced with the desktop app;
 Operate mode is view-only and hides the tool bar.
 
-### VR controls and movement
+### Controllers
 
-- **Left thumbstick**: walk/strafe in the 3D view (forward/back, left/right).
+- **Left thumbstick**: walk in the direction you look (sideways with left/right).
+  The speed grows gently with the way of the stick.
 - **Right thumbstick**: snap-turn left/right (or smooth turn if enabled in VR
   settings). Physical head/body movement is tracked 1:1.
-- **Trigger**: select/press; **grip**: grab/drag the selected truss or fixture.
-- **Menu button**: toggle the centered tools panel. **Recenter** on the wrist or
-  tools panel returns you to the default position at the stage center.
+- **Left grip + left thumbstick**: up and down.
+- **Trigger**: select/press, hold it and move to drag the object. A short click
+  only selects, it never moves anything. **Grip**: turn the selected object.
+- **Menu button**: opens the tools panel. **Recenter** on the tools panel
+  returns you to the default position at the stage center.
+
+### Bare hands
+
+Put the controllers down and your hands take over by themselves (the runtime has
+to offer `XR_EXT_hand_tracking`). Pick up a controller and it is used again.
+
+| Gesture | Effect |
+|---|---|
+| Point and **pinch** (thumb and index finger) | click; hold and move to drag |
+| **Touch** a panel with the index finger | presses the button, no pointing needed |
+| Look into the **left palm** and pinch | opens the tools panel |
+| **Pinch** the free hand (normally the left) in empty air and **pull** | move: the further you pull, the faster; up and down works, too |
+| Close the pointing hand to a **fist** in empty air and pull sideways | turn the view |
+| **Fist** with something selected | turn the selected object |
+
+The dot at the end of the pointer closes while your fingers do, so you see how far
+the click is. Panels hang still in the room and follow once you turn away or walk
+off. They come closer while you use bare hands, so that you can reach them.
+In passthrough the drawn hands step back to an outline, because you see your own.
+
+### Panels
+
 - **Bottom bar (Design)**: tool modes (Select, Truss, Link, Fixture, Align)
   with icons and labels; the rightmost cog toggles the Settings panel (live
   preview, ambient/passthrough sliders, comfort/handedness/snap/free-look
-  toggles, Show beams toggle and snap/quality selectors; Show beams off keeps
-  surface lighting/reflections and hides volumetric beam cones). In Operate
-  mode the tool bar hides and all edit tools are deselected; Settings stays
-  reachable from the Menu panel.
+  toggles, Show beams toggle and snap/quality selectors). With Show beams off
+  beams are only visible in real haze or smoke. In Operate mode the tool bar
+  hides and all edit tools are deselected; Settings stays reachable from the
+  tools panel.
 - **Top-right switch**: Design/Operate segmented control mirroring the desktop
   mode toggle.
+
+## Lighting and fog
+
+VR and the desktop 3D view (Vulkan) use the same renderer:
+
+- Every lens is a real light with its cone, colour, gobo, prism and split
+  colours. Its light is traced through the scene, so trusses, decks, walls and
+  displays throw shadows, also inside the beams.
+- What the light hits lights the rest of the room again (bounced light), and
+  shiny surfaces reflect the show. Displays light the stage, too.
+- Fog is a volume: even haze with slow banks, smoke with wisps that are lit from
+  inside, get thinner and shade each other. A beam is only as visible as the air
+  is hazy; **Show beams** adds a trace of haze for clean air.
+- The decks of the stage are grey.
+
+| Tier | What is traced |
+|---|---|
+| RT-HW | shadows with soft edges, reflections, corners that get less light, bounced light |
+| RT-Reduced | the same with fewer rays |
+| Raster | for cards without ray tracing: room and stage still stop the light, trusses throw no shadows and nothing is mirrored |
+
+**Auto** starts with the best tier and steps down when the frames take too long.
 
 ## Passthrough (optional)
 
@@ -69,20 +116,21 @@ Operate mode is view-only and hides the tool bar.
   opaque; intermediate values fade only the environment backdrop while rigs,
   fixtures, beams and overlays remain; 100 % shows the passthrough view with
   virtual content over it. The slider value is saved per user.
+- Only one of the two paths is ever used. If a runtime offers both, it is path A.
 - **Path B:** Meta `XR_FB_passthrough` is kept behind the runtime capability
   probe. Meta Horizon Link offers it to developer accounts only; Windows/Meta
   hardware acceptance is deferred to requester validation and is not advertised
   as verified.
-- If passthrough is lost during a session (session state change/loss), VR drops
-  to opaque, displays the reason and keeps the stored slider value for the next
-  session.
+- When the runtime asks for a new start of passthrough, it is started again. Only
+  an error that cannot be repaired ends it: VR drops to opaque, displays the
+  reason and keeps the stored slider value for the next session.
 
 ### Passthrough acceptance status
 
 | Runtime / path | Local status | Notes |
 |---|---|---|
-| Linux + WiVRn, path A alpha-blend | pending headset check | Probe/reason/alpha-blend code and mock/offscreen tests pass locally; visual 0/intermediate/100 %, codec artifacts, ambient 0/max and GPU cost calibration remain to be recorded on the headset. |
-| Meta Horizon Link, path B FB layer | pending requester | Implemented behind probe; requires developer-mode Meta setup and Windows/Meta validation. |
+| Linux + WiVRn, path A alpha-blend | pending headset check | `vrruntime_test` runs the host against a simulated headset and checks the picture of the lenses at 0/50/100 %; visual 0/intermediate/100 %, codec artifacts, ambient 0/max and GPU cost calibration remain to be recorded on the headset. |
+| Meta Horizon Link, path B FB layer | pending requester | Implemented behind probe, on/off/restart/loss checked with the simulated headset; requires developer-mode Meta setup and Windows/Meta validation. |
 | No passthrough mechanism | supported | Slider disabled with runtime-specific explanation; VR works normally. |
 
 ## Environment alignment

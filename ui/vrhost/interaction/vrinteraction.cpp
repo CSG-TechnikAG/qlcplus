@@ -1149,8 +1149,10 @@ void VrInteraction::beginGrabWithTrigger()
     {
         m_grabWithTrigger = true;
         m_dragAimValid = m_lastAimValid;
+        m_dragAimMoved = false;
         if (m_dragAimValid)
         {
+            m_dragAimOriginStart = m_lastAimOrigin;
             m_dragAimDirStart = m_lastAimDir.normalized();
             m_dragAimLastOrigin = m_lastAimOrigin;
             m_dragAimLastDir = m_lastAimDir;
@@ -1227,6 +1229,8 @@ void VrInteraction::updateDragAim(const QVector3D &origin, const QVector3D &dire
     if (!m_dragAimValid)
     {
         m_dragAimValid = true;
+        m_dragAimMoved = false;
+        m_dragAimOriginStart = origin;
         m_dragAimDirStart = dir;
         m_dragAimOffset = QVector3D();
         m_dragAimDistance = qMax(0.1f, QVector3D::dotProduct(
@@ -1234,6 +1238,16 @@ void VrInteraction::updateDragAim(const QVector3D &origin, const QVector3D &dire
     }
     m_dragAimLastOrigin = origin;
     m_dragAimLastDir = dir;
+    // Whoever only selects something trembles a little. That must not already
+    // move it onto the next point of the grid.
+    if (!m_dragAimMoved)
+    {
+        const double turned = qRadiansToDegrees(qAcos(qBound(
+                -1.0, double(QVector3D::dotProduct(dir, m_dragAimDirStart)), 1.0)));
+        if (turned < 1.1 && (origin - m_dragAimOriginStart).length() < 0.02f)
+            return;
+        m_dragAimMoved = true;
+    }
     double t = 0.0;
     QVector3D hit;
     QVector3D target;
@@ -1707,6 +1721,7 @@ void VrInteraction::processInput(const VrInputFrame &frame)
     }
     if (!frame.trackingValid)
     {
+        m_everTracked = m_everTracked || m_drag != VrDragKind::None || m_envDragging;
         if (m_drag != VrDragKind::None)
             cancelDrag(tr("Tracking lost - edit cancelled."));
         if (m_envDragging)
@@ -1714,8 +1729,21 @@ void VrInteraction::processInput(const VrInputFrame &frame)
         cancelCreateDraw();
         m_hover = VrSelection();
         m_hoverMolleton = -1;
-        setNotice(tr("Tracking lost - interaction paused."), true);
+        // Nobody misses a hand that was never there.
+        if (m_everTracked)
+        {
+            m_trackingNotice = tr("Tracking lost - interaction paused.");
+            setNotice(m_trackingNotice, true);
+        }
         return;
+    }
+    m_everTracked = true;
+    if (!m_trackingNotice.isEmpty())
+    {
+        // everything is back: so is the message
+        if (m_notice == m_trackingNotice)
+            setNotice(QString(), false);
+        m_trackingNotice.clear();
     }
     if (m_operateMode)
     {
@@ -1766,9 +1794,14 @@ void VrInteraction::processInput(const VrInputFrame &frame)
                     }
                     if (dragCtrl.valid && (aimChanged || !dragCtrl.gripValid || !m_dragAimValid))
                         updateDragAim(dragCtrl.aimOrigin, dragCtrl.aimDirection);
-                    else
-                        updateDragGrip(dragCtrl.gripValid ? dragCtrl.gripPos
-                                                          : dragCtrl.aimOrigin);
+                    else if (!m_dragAimMoved)
+                    {
+                        // Only the hand moves, the pointer keeps its direction. A
+                        // hand that is just still for a moment changes nothing.
+                        const QVector3D grip = dragCtrl.gripValid ? dragCtrl.gripPos : dragCtrl.aimOrigin;
+                        if (!dragCtrl.valid || (grip - m_dragGripStart).length() > 0.02f)
+                            updateDragGrip(grip);
+                    }
                     if (dragCtrl.triggerReleased || !dragCtrl.triggerDown)
                     {
                         commitDrag();

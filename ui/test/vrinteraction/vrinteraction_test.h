@@ -31,6 +31,10 @@ private slots:
     void trussJunctionAndJointGeometry();
     void settingsTabsAndFpsTarget();
     void handsAndControllerModelsRender();
+    void steadyPointer();
+    void handGestures();
+    void airStickAndPanelAnchor();
+    void clickDoesNotMoveObject();
     void vrSmoothAnimationPass();
 };
 

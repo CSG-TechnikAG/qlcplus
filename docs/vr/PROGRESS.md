@@ -216,6 +216,24 @@ Post-M8 real-hardware fixes:
   axes (90° increments) or vertical (including port-linked draws); Link tool
   shows port markers in VR (bright free ports, dim linked ports, source ring,
   hover highlight, source-to-target guide) and reports already-linked ports.
+- New lighting for the desktop 3D view and VR: a light map per lamp (traced with
+  ray queries), one volume for haze and smoke with analytic beam cones, bounced
+  light from virtual lights in a probe grid, traced reflections and occlusion with
+  a filter over time, bloom and a film-like tone curve. Up to 128 lamps. The deck
+  of the stage is grey. Raster uses the same light model without tracing.
+- VR overlay rebuilt: panels, hands, controllers, pointers and markers are
+  geometry that the renderer draws once for both eyes with real depth. The
+  painter that drew a flat picture per eye is gone. The render scale no longer
+  needs a copy through the main memory.
+- Hands: one smooth surface made of the 26 joints, gestures (pinch, fist, palm
+  menu, touching panels, pulling oneself through the scene), One-Euro filter for
+  all pointers, hysteresis for all buttons, panels that hang still and follow.
+- Passthrough: exactly one path at a time, always with the alpha of the scene,
+  restarts after a pause and after `REINIT_REQUIRED`.
+- `vrruntime_test`: an OpenXR runtime in memory (`ui/test/vrruntime/fakexr.cpp`)
+  runs the real host without a headset. It feeds head, controllers and hands,
+  checks the frame calls strictly and returns the picture behind the lenses
+  (`VR_PICTURES=<folder>` keeps them).
 
 M8 release checklist status:
 - Default-off and rollback: VR settings default `enabled=false`; disabling VR stops the host; deleting the helper leaves normal QLC+ 4 and projects working.

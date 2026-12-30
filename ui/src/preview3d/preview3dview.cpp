@@ -202,6 +202,10 @@ Preview3DView::Preview3DView(QWidget *parent)
     m_selectColor = QColor(120, 230, 255);
 
     m_fpsTimer.start();
+    m_glideTimer.setInterval(8);
+    m_glideTimer.setTimerType(Qt::PreciseTimer);
+    connect(&m_glideTimer, &QTimer::timeout, this, &Preview3DView::glideCamera);
+    stopCamera();
     updateCamera();
 }
 
@@ -257,6 +261,7 @@ void Preview3DView::fitToRoom()
     m_dist = qBound(0.5, m_dist, 5000.0);
 
     m_hasFitted = true;
+    stopCamera();
     updateCamera();
     update();
     emit viewChanged();
@@ -414,6 +419,46 @@ void Preview3DView::setSelectedFixture(int id)
     update();
 }
 
+/** The camera is where it should be, nothing moves it any more. */
+void Preview3DView::stopCamera()
+{
+    m_goal = CameraGoal{ m_yaw, m_pitch, m_dist, m_target };
+    m_glideTimer.stop();
+}
+
+void Preview3DView::startGliding()
+{
+    if (m_glideTimer.isActive())
+        return;
+    m_glideClock.start();
+    m_glideTimer.start();
+}
+
+/** One small step towards the goal. */
+void Preview3DView::glideCamera()
+{
+    const double dt = qBound(0.001, m_glideClock.restart() / 1000.0, 0.05);
+    // Close to the hand while a button is down, softer when the wheel or the
+    // rest of a swing moves it.
+    const bool held = m_dragMode == DragOrbit || m_dragMode == DragPan;
+    const double share = 1.0 - qExp(-(held ? 32.0 : 13.0) * dt);
+    m_yaw += (m_goal.yaw - m_yaw) * share;
+    m_pitch += (m_goal.pitch - m_pitch) * share;
+    m_dist *= qPow(m_goal.dist / m_dist, share);
+    m_target += (m_goal.target - m_target) * float(share);
+    if (qAbs(m_goal.yaw - m_yaw) < 2e-4 && qAbs(m_goal.pitch - m_pitch) < 2e-4 &&
+        qAbs(m_goal.dist / m_dist - 1.0) < 2e-4 && (m_goal.target - m_target).length() < m_dist * 2e-4)
+    {
+        m_yaw = m_goal.yaw;
+        m_pitch = m_goal.pitch;
+        m_dist = m_goal.dist;
+        m_target = m_goal.target;
+        m_glideTimer.stop();
+    }
+    updateCamera();
+    update();
+}
+
 void Preview3DView::updateCamera()
 {
     const double cp = qCos(m_pitch);
@@ -535,9 +580,10 @@ Preview3DSceneFrame Preview3DView::sceneFrame() const
     frame.environmentAsset = m_environmentAsset;
     switch (m_renderSettings.quality)
     {
-    case Preview3DQuality::Low: frame.environmentLod = 2; break;
-    case Preview3DQuality::Medium: frame.environmentLod = 1; break;
-    default: frame.environmentLod = 0; break;
+    case Preview3DQuality::Low: frame.environmentLod = 2; frame.lightQuality = 0; break;
+    case Preview3DQuality::Medium: frame.environmentLod = 1; frame.lightQuality = 1; break;
+    case Preview3DQuality::Ultra: frame.environmentLod = 0; frame.lightQuality = 3; break;
+    default: frame.environmentLod = 0; frame.lightQuality = 2; break;
     }
     frame.live = (m_fixtureScene != NULL && m_fixtureScene->isLive());
     frame.fixtureInteractive = m_fixtureInteractive;
@@ -985,10 +1031,11 @@ bool Preview3DView::worldToScreen(const QVector3D &world, QPointF &screen) const
 
 void Preview3DView::camera(double &yaw, double &pitch, double &dist, QVector3D &target) const
 {
-    yaw = m_yaw;
-    pitch = m_pitch;
-    dist = m_dist;
-    target = m_target;
+    // Where the camera is going to be: this is what gets saved.
+    yaw = m_goal.yaw;
+    pitch = m_goal.pitch;
+    dist = m_goal.dist;
+    target = m_goal.target;
 }
 
 void Preview3DView::setCamera(double yaw, double pitch, double dist, const QVector3D &target)
@@ -999,6 +1046,7 @@ void Preview3DView::setCamera(double yaw, double pitch, double dist, const QVect
     m_target = target;
     m_userMoved = true;
     m_hasFitted = true;
+    stopCamera();
     updateCamera();
     update();
 }
@@ -3650,22 +3698,26 @@ void Preview3DView::mouseMoveEvent(QMouseEvent *event)
     const QPoint delta = event->pos() - m_lastMouse;
     m_lastMouse = event->pos();
     m_userMoved = true;
+    double seconds = 0.016;
+    if (m_dragClock.isValid())
+        seconds = qMax(0.002, m_dragClock.restart() / 1000.0);
+    else
+        m_dragClock.start();
+    m_dragSpeed += (QPointF(delta) / seconds - m_dragSpeed) * qMin(1.0, seconds * 25.0);
 
     if (m_dragMode == DragOrbit)
     {
         // Grab/turntable feel: dragging right turns the room right.
-        m_yaw -= delta.x() * 0.008;
-        m_pitch += delta.y() * 0.008;
-        m_pitch = qBound(qDegreesToRadians(2.0), m_pitch, qDegreesToRadians(88.0));
+        m_goal.yaw -= delta.x() * 0.008;
+        m_goal.pitch = qBound(qDegreesToRadians(2.0), m_goal.pitch + delta.y() * 0.008, qDegreesToRadians(88.0));
     }
     else // Pan
     {
         const double scale = (m_dist * qTan(m_fovY * 0.5) * 2.0) / qMax(1, height());
-        m_target += (-m_right * delta.x() + m_up * delta.y()) * scale;
+        m_goal.target += (-m_right * delta.x() + m_up * delta.y()) * scale;
     }
 
-    updateCamera();
-    update();
+    startGliding();
     emit viewChanged();
 }
 
@@ -3692,6 +3744,19 @@ void Preview3DView::mouseReleaseEvent(QMouseEvent *event)
             m_editCommands->endTrussDrag();
     }
 
+    // Whoever lets go in the middle of a swing gets a little run-out.
+    if (m_dragMode == DragOrbit && m_dragClock.isValid() && m_dragClock.elapsed() < 60)
+    {
+        const double way = 0.008 * 0.05;
+        m_goal.yaw -= qBound(-2500.0, m_dragSpeed.x(), 2500.0) * way;
+        m_goal.pitch = qBound(qDegreesToRadians(2.0), m_goal.pitch + qBound(-2500.0, m_dragSpeed.y(), 2500.0) * way,
+                              qDegreesToRadians(88.0));
+        startGliding();
+        emit viewChanged();
+    }
+    m_dragClock.invalidate();
+    m_dragSpeed = QPointF();
+
     const bool booth = m_dragMode == DragBooth;
     m_dragMode = DragNone;
     if (booth)
@@ -3710,11 +3775,15 @@ void Preview3DView::wheelEvent(QWheelEvent *event)
         return;
 
     m_userMoved = true;
-    m_dist *= qPow(0.999, dy);
-    m_dist = qBound(0.3, m_dist, 5000.0);
+    const double before = m_goal.dist;
+    m_goal.dist = qBound(0.3, before * qPow(0.999, dy), 5000.0);
 
-    updateCamera();
-    update();
+    // What is under the mouse stays there: one zooms to where one points.
+    const double f = (height() * 0.5) / qTan(m_fovY * 0.5);
+    const QPointF at = event->position() - QPointF(width() * 0.5, height() * 0.5);
+    m_goal.target += (m_right * float(at.x() / f) - m_up * float(at.y() / f)) * float(before - m_goal.dist);
+
+    startGliding();
     emit viewChanged();
     event->accept();
 }

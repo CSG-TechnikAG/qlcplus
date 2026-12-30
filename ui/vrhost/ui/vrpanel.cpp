@@ -36,7 +36,7 @@ const int kTabSpacing = 12;
 
 QRectF stepperMinusRect(const QRectF &r)
 {
-    return QRectF(r.right() - 140, r.top() + 6, 58, r.height() - 12);
+    return QRectF(r.right() - 202, r.top() + 6, 58, r.height() - 12);
 }
 
 QRectF stepperPlusRect(const QRectF &r)
@@ -1388,9 +1388,9 @@ QImage VrPanel::render(double scale) const
         }
         case VrWidgetType::Stepper:
         {
-            p.drawText(QRectF(r.left(), r.top(), r.width() - 150, r.height()),
+            p.drawText(QRectF(r.left(), r.top(), r.width() - 212, r.height()),
                        Qt::AlignVCenter | Qt::AlignLeft,
-                       QFontMetrics(labelFont).elidedText(w.label, Qt::ElideRight, int(r.width() - 154)));
+                       QFontMetrics(labelFont).elidedText(w.label, Qt::ElideRight, int(r.width() - 216)));
             const QRectF minus = stepperMinusRect(r);
             const QRectF plus = stepperPlusRect(r);
             QColor boxFill = w.enabled ? QColor(48, 80, 112) : QColor(48, 54, 62);
@@ -1407,7 +1407,7 @@ QImage VrPanel::render(double scale) const
             p.setPen(textColor);
             p.drawText(minus, Qt::AlignCenter, QStringLiteral("-"));
             p.drawText(plus, Qt::AlignCenter, QStringLiteral("+"));
-            p.drawText(QRectF(r.right() - 80, r.top(), 70, r.height()), Qt::AlignCenter,
+            p.drawText(QRectF(minus.right(), r.top(), plus.left() - minus.right(), r.height()), Qt::AlignCenter,
                        QString::number(w.value, 'f', 2));
             if (hover > 0.01 && w.enabled)
             {

@@ -26,6 +26,7 @@ if(QLC_BUILD_VR)
         ui/quest3_controllermesh.h
         ui/vrsmooth.h
         interaction/vrorigin.cpp interaction/vrorigin.h
+        interaction/vrhandinput.cpp interaction/vrhandinput.h
         interaction/vrinteraction.cpp interaction/vrinteraction.h
     )
     set_target_properties(qlcplusvrhostlib PROPERTIES POSITION_INDEPENDENT_CODE ON AUTOMOC ON)

@@ -1,0 +1,46 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+// Puts the fog in front of the scene. It was worked out for fewer pixels, so
+// only values from the same depth are used at edges.
+#include "scene_common.glsl"
+
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(set = 1, binding = 0, rgba16f) uniform writeonly image2D outScene;
+layout(set = 1, binding = 4) uniform sampler2D hdrScene;
+layout(set = 1, binding = 5) uniform sampler2D fogImage;
+layout(set = 1, binding = 6) uniform sampler2D fogGuide;
+layout(set = 1, binding = 7) uniform sampler2DMS depthMs;
+
+void main()
+{
+    ivec2 id = ivec2(gl_GlobalInvocationID.xy);
+    vec2 uv = (vec2(id) + 0.5) * u.viewport.zw;
+    vec4 scene = texelFetch(hdrScene, id, 0);
+    float depth = texelFetch(depthMs, id, 0).r;
+    float dist = 1e4;
+    if (depth < 0.99999)
+    {
+        vec4 world = u.invViewProj * vec4(uv * 2.0 - 1.0, depth, 1.0);
+        dist = length(world.xyz / world.w - u.cameraPos.xyz);
+    }
+    vec2 size = vec2(textureSize(fogImage, 0));
+    vec2 st = uv * size - 0.5;
+    vec2 base = floor(st), f = st - base;
+    vec4 fog = vec4(0.0);
+    float weight = 0.0;
+    for (int i = 0; i < 4; ++i)
+    {
+        vec2 o = vec2(i & 1, i >> 1);
+        ivec2 q = clamp(ivec2(base + o), ivec2(0), ivec2(size) - 1);
+        vec2 w2 = mix(1.0 - f, f, o);
+        float dq = texelFetch(fogGuide, q, 0).x;
+        float w = (w2.x * w2.y + 1e-3) * (1e-4 + exp(-abs(dq - dist) / (0.08 * min(dq, dist) + 0.03)));
+        fog += texelFetch(fogImage, q, 0) * w;
+        weight += w;
+    }
+    fog /= weight;
+    // Fog also covers what is behind the scene: that matters for passthrough.
+    // Light in clear air (fog.a = 1) only adds colour.
+    float alpha = 1.0 - (1.0 - scene.a) * fog.a;
+    imageStore(outScene, id, vec4(max(scene.rgb * fog.a + fog.rgb, vec3(0.0)), alpha));
+}

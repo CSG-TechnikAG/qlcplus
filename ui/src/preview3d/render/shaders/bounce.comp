@@ -1,0 +1,91 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+#ifdef P3D_RAY_QUERY
+#extension GL_EXT_ray_query : require
+#endif
+// Where the light of each lamp lands it lights the room again. Every lamp puts
+// a few small lights on the surfaces it hits and some into its beam in the fog.
+#include "scene_common.glsl"
+
+struct Patch
+{
+    vec4 pos;       // xyz, w = size
+    vec4 normal;    // xyz (0 = shines evenly), w unused
+    vec4 power;     // rgb
+};
+
+const int SURFACE = 6;
+const int IN_FOG = 2;
+const int PER_LIGHT = SURFACE + IN_FOG;
+
+layout(local_size_x = 8) in;
+layout(set = 1, binding = 8, std430) writeonly buffer Patches { Patch patches[]; };
+
+void main()
+{
+    int index = int(gl_GlobalInvocationID.x);
+    int perLights = int(u.counts.x) * PER_LIGHT;
+    Patch p;
+    p.pos = vec4(0.0);
+    p.normal = vec4(0.0);
+    p.power = vec4(0.0);
+
+    if (index >= perLights)
+    {
+        // displays: four patches each, with the colours of their quarter
+        int s = (index - perLights) / 4, part = (index - perLights) % 4;
+        if (s < int(u.counts.y))
+        {
+            ScreenRect r = u.screens[s];
+            vec2 at = vec2(part % 2, part / 2) * 0.5 + 0.25;
+            vec2 uv = vec2(mix(r.topLeft.w, r.right.w, at.x), mix(r.down.w, r.normal.w, at.y));
+            vec3 c = textureLod(screenPicture, uv, 16.0).rgb * 0.4;
+            c += textureLod(screenPicture, uv, max(0.0, float(textureQueryLevels(screenPicture)) - 2.0)).rgb * 0.6;
+            float area = length(r.right.xyz) * length(r.down.xyz) * 0.25;
+            p.pos = vec4(r.topLeft.xyz + r.right.xyz * at.x + r.down.xyz * at.y + r.normal.xyz * 0.05,
+                         sqrt(area) * 0.5);
+            p.normal = vec4(r.normal.xyz, 0.0);
+            p.power = vec4(c * area * 1.2 / PI, 0.0);
+        }
+        patches[index] = p;
+        return;
+    }
+
+    int li = index / PER_LIGHT, sub = index % PER_LIGHT;
+    Light light = lights[li];
+    float angle = light.direction.w;
+    float solid = 2.0 * PI * (1.0 - cos(angle));
+    vec3 up = cross(light.direction.xyz, light.right.xyz);
+    if (sub < SURFACE)
+    {
+        // one in the middle, five around it
+        float share = sub == 0 ? 0.25 : 0.15;
+        float a = sub == 0 ? 0.0 : angle * 0.60;
+        float turn = float(sub) * 2.0 * PI / 5.0;
+        vec3 dir = normalize(light.direction.xyz * cos(a) +
+                             (light.right.xyz * cos(turn) + up * sin(turn)) * sin(a));
+        vec3 e = lightEmission(light, dir, 6.0);
+        Hit h = traceScene(light.origin.xyz, dir, 60.0, 0x01u);
+        if (h.hit)
+        {
+            vec4 mapped = textureLod(lightMaps, vec3(lightMapUv(light, dir), float(li)), 0.0);
+            p.pos = vec4(h.pos + h.normal * 0.04, max(0.12, h.t * tan(angle) * 0.35));
+            p.normal = vec4(h.normal, 0.0);
+            p.power = vec4(h.albedo * e * (solid * share * lightThroughSmoke(mapped, h.t) / PI), 0.0);
+        }
+    }
+    else
+    {
+        vec4 mapped = textureLod(lightMaps, vec3(0.5, 0.5, float(li)), 0.0);
+        float len = min(mapped.r, 12.0);
+        float at = len * (sub == SURFACE ? 0.22 : 0.62);
+        vec3 q = light.origin.xyz + light.direction.xyz * at;
+        float density = u.roomMin.w > 0.5 ? smokeDensity(q) + u.fog.z : 0.0;
+        vec3 e = lightEmission(light, light.direction.xyz, 6.0);
+        p.pos = vec4(q, max(0.25, at * tan(angle)));
+        // light of the droplets in half of the beam, spread to all sides
+        p.power = vec4(e * (solid * 0.6 * (1.0 - exp(-density * len * 0.5)) *
+                            lightThroughSmoke(mapped, at) * 0.25), 0.0);
+    }
+    patches[index] = p;
+}

@@ -15,6 +15,12 @@
 #include "ui/vrsmooth.h"
 #include "interaction/vrorigin.h"
 #include "interaction/vrinteraction.h"
+#include "interaction/vrhandinput.h"
+#include "testhand.h"
+#ifdef QLC_PREVIEW3D_VULKAN
+#include "preview3dsceneframe.h"
+#include "vulkanrenderer.h"
+#endif
 #include "commands/editcontroller.h"
 #include "host/hostscene.h"
 #include "protocol/snapshotcodec.h"
@@ -26,6 +32,34 @@ using namespace preview3d::vr;
 
 namespace
 {
+
+/** Largest distance of the drawn points from a line: how thick is it? */
+float widthAround(const std::vector<Preview3DUiVertex> &points, const QVector3D &from, const QVector3D &to,
+                  float nearTo, float reach)
+{
+    const QVector3D dir = (to - from).normalized();
+    float widest = 0.0f;
+    for (const Preview3DUiVertex &v : points)
+    {
+        const QVector3D p = QVector3D(v.pos[0], v.pos[1], v.pos[2]) - from;
+        const float along = QVector3D::dotProduct(p, dir);
+        if (std::abs(along - nearTo) < reach)
+            widest = std::max(widest, (p - dir * along).length());
+    }
+    return widest;
+}
+
+VrHandPose handPose(const TestHand &hand)
+{
+    VrHandPose pose;
+    pose.valid = true;
+    for (int i = 0; i < 26; ++i)
+    {
+        pose.pos[i] = hand.pos[i];
+        pose.radius[i] = hand.radius[i];
+    }
+    return pose;
+}
 
 void uvOfWidget(const VrPanel &panel, const QString &id, double &u, double &v,
                 double fracX = 0.5, double fracY = 0.5)
@@ -343,6 +377,19 @@ void VrInteraction_Test::originRigMovementTurnAndStageStep()
     QCOMPARE(rig.state().yawDeg, 0.0);
     QCOMPARE(rig.state().floorHeight, -0.5);
     const QVector3D start = rig.state().originPos;
+    {
+        // The host knows the settings before the room: one still starts where
+        // they say, seen from the real stage.
+        VrOriginRig early;
+        early.setConfig(config);
+        early.setRoom(room);
+        QVERIFY((early.state().originPos - start).length() < 1e-5f);
+        // another room later on does not carry the user away
+        room.maxX = 9;
+        early.setRoom(room);
+        QVERIFY((early.state().originPos - start).length() < 1e-5f);
+        room.maxX = 5;
+    }
     QVERIFY((rig.physicalToWorld(QVector3D(0, 0, 0)) - start).length() < 1e-5f);
 
     // Move forward (+Y) until crossing into stage footprint? x=-3 is outside stage,
@@ -659,6 +706,14 @@ void VrInteraction_Test::interactionGizmoSnappingAndTrackingLoss()
     QVERIFY(!interaction.isDragging());
     QVERIFY(!interaction.preview().ghost.active);
     QVERIFY(interaction.preview().notice.contains("Tracking lost"));
+    {
+        // the message goes when tracking comes back
+        VrInputFrame back;
+        back.dominant.valid = true;
+        back.dominant.aimDirection = QVector3D(0, 0, -1);
+        interaction.processInput(back);
+        QVERIFY(!interaction.preview().notice.contains("Tracking lost"));
+    }
     QVERIFY(!interaction.takeRequest(req));
 }
 
@@ -1313,96 +1368,93 @@ void VrInteraction_Test::overlayPaintsPanelsControllersAndGhost()
     panel.addButton("ok", QStringLiteral("OK"));
     VrOverlayFrame frame;
     frame.eye = QVector3D(0, 0, 1.6f);
-    frame.forward = QVector3D(0, 1, 0);
-    frame.right = QVector3D(-1, 0, 0);
-    frame.up = QVector3D(0, 0, 1);
-    frame.fovY = qDegreesToRadians(90.0);
-    frame.width = 640;
-    frame.height = 480;
-    frame.modeBadge = "DESIGN - Live preview";
-    frame.notice = "Edit rejected: stale revision";
-    frame.noticeError = true;
-    frame.vignette = 0.4;
-    VrOverlayPanel op;
-    op.image = panel.render(1.0);
-    op.transform.center = QVector3D(0, 2.0f, 1.6f);
-    op.transform.widthMeters = 0.6;
-    op.transform.heightMeters = 0.5;
-    frame.panels << op;
-    frame.controllers[1].valid = true;
-    frame.controllers[1].pos = QVector3D(0.2f, 0.4f, 1.3f);
-    frame.controllers[1].rot = QQuaternion();
-    frame.controllers[1].aimValid = true;
-    frame.controllers[1].aimOrigin = QVector3D(0.2f, 0.4f, 1.3f);
-    frame.controllers[1].aimDirection = QVector3D(0, 1, 0);
-    frame.controllers[1].triggerDown = true;
+    Preview3DUiLayer layer;
+    buildVrOverlay(frame, layer);
+    QVERIFY(layer.isEmpty());
+
+    // panels: turned and sized as asked, the far one first
+    VrOverlayPanel close;
+    close.id = 3;
+    close.image = panel.render(1.0);
+    close.transform.center = QVector3D(0, 1.0f, 1.6f);
+    close.transform.rotation = QQuaternion::fromAxes(QVector3D(1, 0, 0), QVector3D(0, 0, 1), QVector3D(0, -1, 0));
+    close.transform.widthMeters = 0.6;
+    close.transform.heightMeters = 0.5;
+    VrOverlayPanel far = close;
+    far.id = 5;
+    far.transform.center = QVector3D(0, 3.0f, 1.6f);
+    VrOverlayPanel hidden = close;
+    hidden.opacity = 0.0;
+    frame.panels << close << hidden << far;
+    buildVrOverlay(frame, layer);
+    QCOMPARE(layer.panels.size(), 2);
+    QCOMPARE(layer.panels.at(0).id, 5);
+    QCOMPARE(layer.panels.at(1).id, 3);
+    QVERIFY((layer.panels.at(1).right - QVector3D(0.3f, 0, 0)).length() < 1e-4f);
+    QVERIFY((layer.panels.at(1).up - QVector3D(0, 0, 0.25f)).length() < 1e-4f);
+
+    // the pointer is a thin line from the hand to its target that looks equally
+    // thin at both ends
+    frame.panels.clear();
+    VrOverlayPointer &pointer = frame.pointers[1];
+    pointer.visible = true;
+    pointer.origin = QVector3D(0.25f, 0.4f, 1.2f);
+    pointer.end = QVector3D(0.0f, 6.0f, 1.0f);
+    pointer.direction = (pointer.end - pointer.origin).normalized();
+    pointer.hasEnd = true;
+    buildVrOverlay(frame, layer);
+    QVERIFY(!layer.glow.empty() && layer.solid.empty());
+    const float near = widthAround(layer.glow, pointer.origin, pointer.end, 0.03f, 0.02f);
+    const float away = widthAround(layer.glow, pointer.origin, pointer.end, 5.6f, 0.05f);
+    QVERIFY2(near > 0.0002f && near < 0.002f, qPrintable(QString::number(near)));
+    QVERIFY2(away > near * 5.0f && away < 0.02f, qPrintable(QString("%1 %2").arg(near).arg(away)));
+    const size_t onlyLine = layer.glow.size();
+    pointer.hit = pointer.clickable = true;
+    buildVrOverlay(frame, layer);
+    QVERIFY(layer.glow.size() > onlyLine);      // and a dot at the end
+
+    // a selection and a ghost with its plumb line down to the floor
+    frame.pointers[1] = VrOverlayPointer();
     frame.preview.selected.type = VrObjectType::Truss;
     frame.preview.selected.id = 1;
     frame.hasSelectionBounds = true;
     frame.selectionCenter = QVector3D(0, 1.5f, 1.0f);
     frame.selectionHalfExtents = QVector3D(0.5f, 0.2f, 0.2f);
+    buildVrOverlay(frame, layer);
+    float right = -10.0f;
+    for (const Preview3DUiVertex &v : layer.glow)
+        right = qMax(right, v.pos[0]);
+    QVERIFY2(right > 0.5f && right < 0.56f, qPrintable(QString::number(right)));
+    frame.preview.selected = VrSelection();
     frame.preview.ghost.active = true;
     frame.preview.ghost.isTruss = true;
-    frame.preview.ghost.pos = QVector3D(-0.5f, 1.5f, 0.8f);
-    frame.preview.ghost.length = 1.0f;
+    frame.preview.ghost.pos = QVector3D(-0.5f, 1.5f, 2.0f);
+    frame.preview.ghost.length = 1.0;
+    buildVrOverlay(frame, layer);
+    float lowest = 10.0f, left = 10.0f;
+    for (const Preview3DUiVertex &v : layer.glow)
+    {
+        lowest = qMin(lowest, v.pos[2]);
+        left = qMin(left, v.pos[0]);
+    }
+    QVERIFY2(qAbs(lowest) < 0.05f && qAbs(left + 1.0f) < 0.05f, qPrintable(QString("%1 %2").arg(lowest).arg(left)));
 
-    QImage image(640, 480, QImage::Format_RGBA8888);
-    image.fill(QColor(8, 10, 14));
-    const QRgb background = image.pixel(10, 470);
-    paintVrOverlay(image, frame);
-    int changed = 0;
-    for (int y = 0; y < image.height(); y += 8)
-        for (int x = 0; x < image.width(); x += 8)
-            if (image.pixel(x, y) != background)
-                ++changed;
-    QVERIFY2(changed > 100, qPrintable(QString("changed=%1").arg(changed)));
-
-    // Panels are only painted when in front of the eye.
-    QImage empty(640, 480, QImage::Format_RGBA8888);
-    empty.fill(QColor(0, 0, 0));
-    VrOverlayFrame behind = frame;
-    behind.panels[0].transform.center = QVector3D(0, -2.0f, 1.6f);
-    behind.controllers[1].valid = false;
-    behind.preview.selected = VrSelection();
-    behind.preview.ghost.active = false;
-    behind.modeBadge.clear();
-    behind.notice.clear();
-    behind.vignette = 0.0;
-    paintVrOverlay(empty, behind);
-    QCOMPARE(QColor(empty.pixel(320, 240)), QColor(0, 0, 0));
-
-    // Link tool port markers (free, linked, source, hover).
-    VrOverlayFrame linkFrame;
-    linkFrame.eye = QVector3D(0, 0, 1.6f);
-    linkFrame.forward = QVector3D(0, 1, 0);
-    linkFrame.right = QVector3D(-1, 0, 0);
-    linkFrame.up = QVector3D(0, 0, 1);
-    linkFrame.fovY = qDegreesToRadians(90.0);
-    linkFrame.width = 640;
-    linkFrame.height = 480;
-    linkFrame.preview.tool = VrTool::Link;
-    VrLinkPortPreview freePort;
-    freePort.pos = QVector3D(-0.5f, 2.0f, 1.6f);
-    freePort.direction = QVector3D(1, 0, 0);
-    freePort.source = true;
-    VrLinkPortPreview linkedPort;
-    linkedPort.pos = QVector3D(0.5f, 2.0f, 1.6f);
-    linkedPort.direction = QVector3D(-1, 0, 0);
-    linkedPort.linked = true;
-    linkedPort.hovered = true;
-    linkFrame.preview.linkPorts << freePort << linkedPort;
-    QImage portsImage(640, 480, QImage::Format_RGBA8888);
-    portsImage.fill(QColor(8, 10, 14));
-    paintVrOverlay(portsImage, linkFrame);
-    int portPixels = 0;
-    for (int y = 0; y < portsImage.height(); ++y)
-        for (int x = 0; x < portsImage.width(); ++x)
-        {
-            const QColor c = portsImage.pixelColor(x, y);
-            if (c.red() > 100 || c.green() > 100 || c.blue() > 100)
-                ++portPixels;
-        }
-    QVERIFY2(portPixels > 40, qPrintable(QString("portPixels=%1").arg(portPixels)));
+    // ports of the link tool only show while it is used
+    frame.preview.ghost.active = false;
+    VrLinkPortPreview port;
+    port.pos = QVector3D(-0.5f, 2.0f, 1.6f);
+    port.source = true;
+    VrLinkPortPreview linked;
+    linked.pos = QVector3D(0.5f, 2.0f, 1.6f);
+    linked.linked = linked.hovered = true;
+    frame.preview.linkPorts << port << linked;
+    buildVrOverlay(frame, layer);
+    QVERIFY(layer.glow.empty());
+    frame.preview.tool = VrTool::Link;
+    buildVrOverlay(frame, layer);
+    QVERIFY(layer.glow.size() > 200);
+    for (const Preview3DUiVertex &v : layer.glow)
+        QVERIFY(qIsFinite(v.pos[0]) && qIsFinite(v.pos[1]) && qIsFinite(v.pos[2]) && qIsFinite(v.color[3]));
 }
 void VrInteraction_Test::hostSceneZeroDmxStaysDarkAndBeamToggle()
 {
@@ -1603,12 +1655,6 @@ void VrInteraction_Test::stageMolletonToolOverlayAndHostFrame()
     // Overlay shows wall outlines only while the molleton tool is active.
     VrOverlayFrame overlay;
     overlay.eye = QVector3D(2.0f, 3.0f, 1.26f);
-    overlay.forward = QVector3D(0, 1, 0);
-    overlay.right = QVector3D(-1, 0, 0);
-    overlay.up = QVector3D(0, 0, 1);
-    overlay.fovY = qDegreesToRadians(90.0);
-    overlay.width = 320;
-    overlay.height = 240;
     overlay.preview.tool = VrTool::Molleton;
     VrOverlayMolleton wall;
     wall.center = QVector3D(2.0f, 4.0f, 1.26f);
@@ -1618,25 +1664,19 @@ void VrInteraction_Test::stageMolletonToolOverlayAndHostFrame()
     wall.height = 1.6;
     wall.hovered = true;
     overlay.molletons << wall;
-    QImage outline(320, 240, QImage::Format_RGBA8888);
-    outline.fill(Qt::black);
-    paintVrOverlay(outline, overlay);
-    int outlinePixels = 0;
-    for (int y = 0; y < outline.height(); ++y)
-        for (int x = 0; x < outline.width(); ++x)
-            if (outline.pixelColor(x, y).red() > 40)
-                ++outlinePixels;
-    QVERIFY2(outlinePixels > 20, qPrintable(QString("outlinePixels=%1").arg(outlinePixels)));
+    Preview3DUiLayer layer;
+    buildVrOverlay(overlay, layer);
+    QVERIFY(!layer.glow.empty());
+    float right = -10.0f, top = -10.0f;
+    for (const Preview3DUiVertex &v : layer.glow)
+    {
+        right = qMax(right, v.pos[0]);
+        top = qMax(top, v.pos[2]);
+    }
+    QVERIFY2(qAbs(right - 2.7f) < 0.02f && qAbs(top - 2.06f) < 0.02f, qPrintable(QString("%1 %2").arg(right).arg(top)));
     overlay.preview.tool = VrTool::Select;
-    QImage hidden(320, 240, QImage::Format_RGBA8888);
-    hidden.fill(Qt::black);
-    paintVrOverlay(hidden, overlay);
-    int hiddenPixels = 0;
-    for (int y = 0; y < hidden.height(); ++y)
-        for (int x = 0; x < hidden.width(); ++x)
-            if (hidden.pixelColor(x, y).red() > 40)
-                ++hiddenPixels;
-    QCOMPARE(hiddenPixels, 0);
+    buildVrOverlay(overlay, layer);
+    QVERIFY(layer.isEmpty());
 }
 
 QTEST_MAIN(VrInteraction_Test)
@@ -2190,205 +2230,322 @@ void VrInteraction_Test::settingsTabsAndFpsTarget()
 
 void VrInteraction_Test::handsAndControllerModelsRender()
 {
-    auto makeFrame = []() {
-        VrOverlayFrame frame;
-        // Look down at the hand/controller from above its palm plane so its
-        // silhouette fills the frame deterministically.
-        frame.eye = QVector3D(0, 0.52f, 1.9f);
-        frame.forward = QVector3D(0, 0, -1);
-        frame.right = QVector3D(1, 0, 0);
-        frame.up = QVector3D(0, 1, 0);
-        frame.fovY = qDegreesToRadians(90.0);
-        frame.width = 400;
-        frame.height = 300;
-        return frame;
+    const TestHand open = makeTestHand(false, QVector3D(0.10f, 0.32f, 1.36f), QVector3D(0, 0.35f, 1), QVector3D(0, 1, 0));
+    VrOverlayFrame frame;
+    frame.eye = QVector3D(0, 0, 1.45f);
+    auto setHand = [&](int index, const TestHand &hand) {
+        frame.hands[index].valid = true;
+        for (int i = 0; i < 26; ++i)
+        {
+            frame.hands[index].joints[i] = hand.pos[i];
+            frame.hands[index].radius[i] = hand.radius[i];
+        }
     };
+    VrOverlayController controller;
+    controller.valid = true;
+    controller.pos = QVector3D(-0.12f, 0.42f, 1.42f);
+    controller.rot = QQuaternion::fromAxisAndAngle(QVector3D(1, 0, 0), 55.0f);
 
-    QImage background(400, 300, QImage::Format_RGBA8888);
-    background.fill(QColor(8, 10, 14));
+    // a tracked hand replaces its controller
+    setHand(1, open);
+    frame.controllers[1] = controller;
+    frame.controllers[0] = controller;
+    Preview3DUiLayer layer;
+    buildVrOverlay(frame, layer);
+    QVERIFY(layer.hands[1].visible && !layer.hands[1].left && !layer.controllers[1].visible);
+    QVERIFY(!layer.hands[0].visible && layer.controllers[0].visible);
+    QCOMPARE(int(layer.solid.size()), 10800);
+    QCOMPARE(int(layer.solid.front().kind), int(Preview3DUiLayer::LeftController));
+    QVERIFY(layer.hands[1].opacity > 0.99f);
+    // ... and steps back when one sees the real one
+    frame.passthrough = 0.8;
+    buildVrOverlay(frame, layer);
+    QVERIFY(layer.hands[1].opacity < 0.3f);
+    frame.passthrough = 0.0;
 
-    // Synthetic tracked hand: all 26 OpenXR hand joints with a plausible pose.
-    VrOverlayHand hand;
-    hand.valid = true;
-    hand.active = true;
-    const QVector3D palm(0.0f, 0.52f, 1.6f);
-    const QVector3D wrist(0.0f, 0.40f, 1.6f);
-    const float fingerX[4] = { -0.024f, -0.008f, 0.008f, 0.024f };
-    const float fingerLen[4] = { 0.095f, 0.105f, 0.098f, 0.082f };
-    hand.joints.resize(26);
-    for (int i = 0; i < 26; ++i)
+    // The right controller is the mirror image of the left one.
+    frame.hands[1].valid = false;
+    frame.controllers[1].pos = QVector3D(0.12f, 0.42f, 1.42f);
+    buildVrOverlay(frame, layer);
+    QCOMPARE(int(layer.solid.size()), 21600);
+    for (int i = 0; i < 10800; i += 97)
     {
-        hand.joints[i].valid = true;
-        hand.joints[i].rot = QQuaternion();
-        hand.joints[i].radius = 0.010f;
-    }
-    hand.joints[0].pos = palm;
-    hand.joints[0].radius = 0.021f;
-    hand.joints[1].pos = wrist;
-    hand.joints[1].radius = 0.020f;
-    hand.joints[2].pos = palm + QVector3D(-0.030f, 0.005f, -0.012f);
-    hand.joints[3].pos = palm + QVector3D(-0.050f, 0.030f, -0.018f);
-    hand.joints[4].pos = palm + QVector3D(-0.064f, 0.060f, -0.018f);
-    hand.joints[5].pos = palm + QVector3D(-0.072f, 0.088f, -0.014f);
-    for (int f = 0; f < 4; ++f)
-    {
-        const int base = 6 + f * 5;
-        const float x = fingerX[f];
-        const float len = fingerLen[f];
-        hand.joints[base].pos = palm + QVector3D(x, 0.0f, 0.0f);
-        hand.joints[base + 1].pos = palm + QVector3D(x, len * 0.45f, 0.0f);
-        hand.joints[base + 2].pos = palm + QVector3D(x, len * 0.75f, -0.012f);
-        hand.joints[base + 3].pos = palm + QVector3D(x, len * 0.93f, -0.025f);
-        hand.joints[base + 4].pos = palm + QVector3D(x, len, -0.035f);
+        const Preview3DUiVertex &l = layer.solid[size_t(i)], &r = layer.solid[size_t(i + 10800)];
+        QVERIFY(qAbs(l.pos[0] + r.pos[0]) < 1e-4f && qAbs(l.pos[1] - r.pos[1]) < 1e-4f && qAbs(l.pos[2] - r.pos[2]) < 1e-4f);
     }
 
-    VrOverlayFrame handFrame = makeFrame();
-    handFrame.hands[1] = hand;
-    QImage handImage = background;
-    paintVrOverlay(handImage, handFrame);
-    int skinPixels = 0, nonBg = 0;
-    for (int y = 0; y < handImage.height(); ++y)
-        for (int x = 0; x < handImage.width(); ++x)
+#ifdef QLC_PREVIEW3D_VULKAN
+    // The real thing, drawn by the graphics card.
+    Preview3DVulkanRenderer renderer;
+    QString error;
+    if (!Preview3DVulkanRenderer::isSupported() || !renderer.initialize(&error))
+        QSKIP("Vulkan renderer is not available on this host");
+    Preview3DSceneFrame scene;
+    scene.viewport = QSize(800, 600);
+    scene.eye = frame.eye;
+    scene.target = QVector3D(0, 1, 1.42f);
+    scene.up = QVector3D(0, 0, 1);
+    scene.fovY = qDegreesToRadians(60.0);
+    scene.roomX0 = -4; scene.roomX1 = 4;
+    scene.roomY0 = -4; scene.roomY1 = 4;
+    scene.zTop = 4;
+    scene.ambient = 0.2;
+    scene.showGrid = false;
+    auto picture = [&](const QString &name) {
+        buildVrOverlay(frame, layer);
+        QImage image;
+        if (!renderer.render(scene, image, &error, &layer))
+            qWarning() << error;
+        const QString folder = qEnvironmentVariable("VR_PICTURES");
+        if (!folder.isEmpty())
+            image.save(QString("%1/%2.png").arg(folder, name));
+        return image;
+    };
+    auto count = [](const QImage &a, const QImage &b, int from, int to) {
+        int changed = 0;
+        for (int y = 0; y < a.height(); ++y)
+            for (int x = from; x < to; ++x)
+            {
+                const QColor p = a.pixelColor(x, y), q = b.pixelColor(x, y);
+                if (qAbs(p.red() - q.red()) + qAbs(p.green() - q.green()) + qAbs(p.blue() - q.blue()) > 24)
+                    ++changed;
+            }
+        return changed;
+    };
+    frame.controllers[0].valid = frame.controllers[1].valid = false;
+    const QImage empty = picture("empty");
+    frame.controllers[0].valid = frame.controllers[1].valid = true;
+    const QImage controllers = picture("controllers");
+    QVERIFY2(count(controllers, empty, 0, 400) > 4000, qPrintable(QString::number(count(controllers, empty, 0, 400))));
+    QVERIFY(count(controllers, empty, 400, 800) > 4000);
+    // the trigger lights up when it is pulled
+    frame.controllers[1].trigger = 1.0f;
+    frame.controllers[1].primary = true;
+    const QImage pulled = picture("controllers_pressed");
+    QCOMPARE(count(pulled, controllers, 0, 390), 0);
+    QVERIFY2(count(pulled, controllers, 400, 800) > 40, qPrintable(QString::number(count(pulled, controllers, 400, 800))));
+    // hands: open, pinching, closed. Each has to look different.
+    frame.controllers[0].valid = frame.controllers[1].valid = false;
+    setHand(0, makeTestHand(true, QVector3D(-0.10f, 0.32f, 1.36f), QVector3D(0, 0.35f, 1), QVector3D(0, 1, 0)));
+    setHand(1, open);
+    const QImage hands = picture("hands_open");
+    QVERIFY2(count(hands, empty, 0, 400) > 8000 && count(hands, empty, 400, 800) > 8000,
+             qPrintable(QString("%1 %2").arg(count(hands, empty, 0, 400)).arg(count(hands, empty, 400, 800))));
+    setHand(1, makeTestHand(false, QVector3D(0.10f, 0.32f, 1.36f), QVector3D(0, 0.35f, 1), QVector3D(0, 1, 0), 0.25f, 1.0f));
+    frame.hands[1].pinch = 1.0f;
+    QVERIFY(count(picture("hands_pinch"), hands, 400, 800) > 1500);
+    frame.hands[1].pinch = 0.0f;
+    setHand(1, makeTestHand(false, QVector3D(0.10f, 0.32f, 1.36f), QVector3D(0, 0.35f, 1), QVector3D(0, 1, 0), 1.0f));
+    QVERIFY(count(picture("hands_fist"), hands, 400, 800) > 3000);
+    setHand(1, open);
+    frame.passthrough = 1.0;
+    QVERIFY(count(picture("hands_passthrough"), hands, 0, 800) > 5000);
+#endif
+}
+
+void VrInteraction_Test::steadyPointer()
+{
+    // A trembling hand gives a calm pointer ...
+    VrSteadyAim aim;
+    double tremble = 0.0, left = 0.0;
+    for (int i = 0; i < 180; ++i)
+    {
+        const double shake = 0.012 * qSin(i * 1.9) + 0.006 * qSin(i * 0.83);
+        aim.update(QVector3D(0, 0, 1), QVector3D(float(shake), 1.0f, 0), 1.0 / 90.0);
+        if (i > 60)
         {
-            const QColor c = handImage.pixelColor(x, y);
-            if (c != QColor(8, 10, 14)) ++nonBg;
-            if (c.red() > 95 && c.red() > c.green() + 12 &&
-                c.green() > c.blue() + 8)
-                ++skinPixels;
+            tremble = qMax(tremble, qAbs(shake));
+            left = qMax(left, qAbs(double(aim.direction().x())));
         }
-    QVERIFY2(skinPixels > 800, qPrintable(QString("skinPixels=%1 nonBg=%2").arg(skinPixels).arg(nonBg)));
+    }
+    QVERIFY2(left < tremble * 0.35, qPrintable(QString("%1 of %2").arg(left).arg(tremble)));
+    // ... and a fast turn arrives without a long tail
+    const QVector3D side(1, 1, 0);
+    for (int i = 0; i < 9; ++i)
+        aim.update(QVector3D(0, 0, 1), side, 1.0 / 90.0);
+    QVERIFY2(QVector3D::dotProduct(aim.direction(), side.normalized()) > 0.9985f,
+             qPrintable(QString::number(QVector3D::dotProduct(aim.direction(), side.normalized()))));
+    // broken values from the runtime are ignored
+    const QVector3D before = aim.direction();
+    aim.update(QVector3D(0, 0, 1), QVector3D(float(qQNaN()), 1, 0), 1.0 / 90.0);
+    QVERIFY(qIsFinite(aim.direction().x()) && (aim.direction() - before).length() < 0.1f);
+}
 
-    // A tracked hand also renders its pointing ray from the index fingertip.
-    VrOverlayFrame handRayFrame = handFrame;
-    VrOverlayHand &rh = handRayFrame.hands[1];
-    rh.aimValid = true;
-    rh.aimOrigin = palm + QVector3D(0.0f, 0.129f, 0.0f);
-    rh.aimDirection = QVector3D(0, 1, 0);
-    rh.hasRayEnd = true;
-    rh.rayEnd = rh.aimOrigin + QVector3D(0.0f, 0.18f, 0.0f);
-    rh.rayHit = true;
-    rh.rayClickable = true;
-    QImage handRayImage = background;
-    paintVrOverlay(handRayImage, handRayFrame);
-    int rayDiff = 0;
-    for (int y = 0; y < handRayImage.height(); ++y)
-        for (int x = 0; x < handRayImage.width(); ++x)
-            if (handRayImage.pixel(x, y) != handImage.pixel(x, y))
-                ++rayDiff;
-    QVERIFY2(rayDiff > 60, qPrintable(QString("handRayDiff=%1").arg(rayDiff)));
+void VrInteraction_Test::handGestures()
+{
+    const QVector3D head(0, 0, 1.65f);
+    const QQuaternion ahead;
+    const QVector3D wrist(0.22f, 0.32f, 1.25f), forward(0, 1, 0.1f), down(0, 0, -1);
+    VrHandInput hand(false);
+    auto feed = [&](const TestHand &h, int frames = 12) {
+        VrHandState last;
+        for (int i = 0; i < frames; ++i)
+            last = hand.update(handPose(h), head, ahead, 1.0 / 90.0);
+        return last;
+    };
+    // open hand: points forward, does nothing
+    VrHandState state = feed(makeTestHand(false, wrist, forward, down), 40);
+    QVERIFY(state.tracked && !state.pinching && !state.grabbing && !state.palmToFace);
+    QVERIFY2(state.aimDirection.y() > 0.8f, qPrintable(QString::number(state.aimDirection.y())));
+    QVERIFY(state.palmNormal.z() < -0.9f);
+    QVERIFY(state.rotation.rotatedVector(QVector3D(0, 1, 0)).y() > 0.9f);
+    QVERIFY(state.rotation.rotatedVector(QVector3D(0, 0, 1)).z() > 0.9f);
+    const QVector3D aimBefore = state.aimDirection;
 
-    // Automatic selection: a tracked hand is displayed instead of the
-    // controller model, and the controller is hidden while the hand is valid.
-    VrOverlayFrame bothFrame = handFrame;
-    VrOverlayController ctrl;
-    ctrl.valid = true;
-    ctrl.pos = palm;
-    ctrl.rot = QQuaternion();
-    ctrl.aimValid = true;
-    ctrl.aimOrigin = palm;
-    ctrl.aimDirection = QVector3D(0, 1, 0);
-    bothFrame.controllers[1] = ctrl;
-    QImage bothImage = background;
-    paintVrOverlay(bothImage, bothFrame);
-    QCOMPARE(bothImage, handImage);
+    // The pinch closes at a touch, stays closed while the fingers part a little
+    // and opens with a clear gap. The pointer does not leave its target meanwhile.
+    int clicks = 0;
+    bool was = false;
+    for (int i = 0; i <= 40; ++i)
+    {
+        state = feed(makeTestHand(false, wrist, forward, down, 0.12f, i / 40.0f), 1);
+        clicks += state.pinching && !was;
+        was = state.pinching;
+    }
+    QCOMPARE(clicks, 1);
+    QVERIFY(state.pinching && state.pinch > 0.9f && !state.grabbing);
+    const double drift = qRadiansToDegrees(qAcos(qMin(1.0, double(QVector3D::dotProduct(aimBefore, state.aimDirection)))));
+    QVERIFY2(drift < 1.0, qPrintable(QString::number(drift)));
+    for (int i = 0; i < 30; ++i)
+    {
+        state = feed(makeTestHand(false, wrist, forward, down, 0.12f, 0.93f + 0.07f * (i % 2)), 1);
+        clicks += state.pinching && !was;
+        was = state.pinching;
+    }
+    QCOMPARE(clicks, 1);
+    QVERIFY(!feed(makeTestHand(false, wrist, forward, down, 0.12f, 0.2f)).pinching);
 
-    // The improved controller model draws a detailed solid model with
-    // buttons/accents instead of the old blob.
-    VrOverlayFrame controllerFrame = makeFrame();
-    controllerFrame.controllers[1] = ctrl;
-    controllerFrame.controllers[1].triggerDown = true;
-    QImage controllerImage = background;
-    paintVrOverlay(controllerImage, controllerFrame);
-    int modelPixels = 0;
-    int accentPixels = 0;
-    int shellPixels = 0;
-    int faceplatePixels = 0;
-    for (int y = 0; y < controllerImage.height(); ++y)
-        for (int x = 0; x < controllerImage.width(); ++x)
-        {
-            const QColor c = controllerImage.pixelColor(x, y);
-            if (c != QColor(8, 10, 14))
-                ++modelPixels;
-            if (c.blue() > c.red() + 25 && c.blue() > 95)
-                ++accentPixels;
-            if (c.red() > 125 && c.green() > 130 && c.blue() > 135)
-                ++shellPixels;
-            if (c.red() > 16 && c.red() < 65 && c.green() < 70 && c.blue() < 80)
-                ++faceplatePixels;
-        }
-    QVERIFY2(modelPixels > 1200, qPrintable(QString("modelPixels=%1").arg(modelPixels)));
-    QVERIFY2(accentPixels > 20, qPrintable(QString("accentPixels=%1").arg(accentPixels)));
-    QVERIFY2(shellPixels > 80, qPrintable(QString("shellPixels=%1").arg(shellPixels)));
-    QVERIFY2(faceplatePixels > 80,
-             qPrintable(QString("faceplatePixels=%1").arg(faceplatePixels)));
+    // a fist holds, and is no click although the thumb touches the fingers
+    state = feed(makeTestHand(false, wrist, forward, down, 1.0f));
+    QVERIFY2(state.grabbing && !state.pinching, qPrintable(QString("grab %1").arg(state.grab)));
+    // pointing is no fist
+    state = feed(makeTestHand(false, wrist, forward, down, 1.0f, 0.0f, 0.02f));
+    QVERIFY(!state.grabbing && state.pointing);
 
-    // The left controller reuses the same scanned mesh mirrored on X, with
-    // X/Y glyphs and the Menu icon instead of the right-hand labels.
-    VrOverlayFrame leftFrame = makeFrame();
-    leftFrame.controllers[0] = ctrl;
-    QImage leftImage = background;
-    paintVrOverlay(leftImage, leftFrame);
-    int leftPixels = 0;
-    int leftShellPixels = 0;
-    int leftFaceplatePixels = 0;
-    for (int y = 0; y < leftImage.height(); ++y)
-        for (int x = 0; x < leftImage.width(); ++x)
-        {
-            const QColor c = leftImage.pixelColor(x, y);
-            if (c != QColor(8, 10, 14))
-                ++leftPixels;
-            if (c.red() > 125 && c.green() > 130 && c.blue() > 135)
-                ++leftShellPixels;
-            if (c.red() > 16 && c.red() < 65 && c.green() < 70 && c.blue() < 80)
-                ++leftFaceplatePixels;
-        }
-    QVERIFY2(leftPixels > 1200, qPrintable(QString("leftPixels=%1").arg(leftPixels)));
-    QVERIFY2(leftShellPixels > 80,
-             qPrintable(QString("leftShellPixels=%1").arg(leftShellPixels)));
-    QVERIFY2(leftFaceplatePixels > 80,
-             qPrintable(QString("leftFaceplatePixels=%1").arg(leftFaceplatePixels)));
-    QVERIFY(leftImage != controllerImage);
+    // A hand that is lost for a moment keeps what it holds, but not for long.
+    feed(makeTestHand(false, wrist, forward, down, 1.0f));
+    VrHandPose nothing;
+    for (int i = 0; i < 10; ++i)
+        state = hand.update(nothing, head, ahead, 1.0 / 90.0);
+    QVERIFY(state.tracked && state.grabbing);
+    for (int i = 0; i < 30; ++i)
+        state = hand.update(nothing, head, ahead, 1.0 / 90.0);
+    QVERIFY(!state.tracked && !state.grabbing);
 
-    // Controller aim ray is still painted when no hand is tracked.
-    controllerFrame.controllers[1].aimValid = true;
-    QImage rayImage = background;
-    paintVrOverlay(rayImage, controllerFrame);
-    int rayPixels = 0;
-    for (int y = 0; y < rayImage.height(); ++y)
-        for (int x = 0; x < rayImage.width(); ++x)
-        {
-            const QColor c = rayImage.pixelColor(x, y);
-            if (c.green() > c.red() + 35 && c.green() > 130)
-                ++rayPixels;
-        }
-    QVERIFY2(rayPixels > 100, qPrintable(QString("rayPixels=%1").arg(rayPixels)));
+    // Left palm to the face and a pinch opens the menu, exactly once.
+    VrHandInput left(true);
+    const QVector3D raised(-0.12f, 0.36f, 1.42f), up(0, 0, 1), back(0, -1, 0.2f);
+    auto look = [&](float pinch) {
+        return left.update(handPose(makeTestHand(true, raised, up, back, 0.12f, pinch)), head,
+                           QQuaternion::fromAxisAndAngle(QVector3D(1, 0, 0), -15.0f), 1.0 / 90.0);
+    };
+    for (int i = 0; i < 12; ++i)
+        state = look(0.0f);
+    QVERIFY(state.palmToFace && !state.menuPressed);
+    int opened = 0;
+    for (int i = 0; i < 30; ++i)
+    {
+        state = look(qMin(1.0f, i / 10.0f));
+        opened += state.menuPressed;
+        QVERIFY(!state.pinching);
+    }
+    QCOMPARE(opened, 1);
+    // The right palm belongs to the menu of the headset.
+    VrHandInput right(false);
+    for (int i = 0; i < 30; ++i)
+    {
+        state = right.update(handPose(makeTestHand(false, QVector3D(0.12f, 0.36f, 1.42f), up, back, 0.12f, qMin(1.0f, i / 10.0f))),
+                             head, QQuaternion::fromAxisAndAngle(QVector3D(1, 0, 0), -15.0f), 1.0 / 90.0);
+        QVERIFY(!state.menuPressed && !state.pinching);
+    }
+}
 
-    // From the back the white trigger lever and grip button dominate; only
-    // the front faceplate and its controls are dark on a Touch Plus.
-    VrOverlayFrame backFrame = makeFrame();
-    VrOverlayController backCtrl = ctrl;
-    backCtrl.rot = QQuaternion::fromAxisAndAngle(QVector3D(0, 1, 0), 180.0f);
-    backCtrl.triggerDown = false;
-    backFrame.controllers[1] = backCtrl;
-    QImage backImage = background;
-    paintVrOverlay(backImage, backFrame);
-    int backWhitePixels = 0;
-    int backDarkPixels = 0;
-    for (int y = 0; y < backImage.height(); ++y)
-        for (int x = 0; x < backImage.width(); ++x)
-        {
-            const QColor c = backImage.pixelColor(x, y);
-            if (c == QColor(8, 10, 14))
-                continue;
-            if (c.red() > 120 && c.green() > 120 && c.blue() > 120)
-                ++backWhitePixels;
-            else if (c.red() < 80 && c.green() < 80 && c.blue() < 85)
-                ++backDarkPixels;
-        }
-    QVERIFY2(backWhitePixels > 200,
-             qPrintable(QString("backWhitePixels=%1").arg(backWhitePixels)));
-    QVERIFY2(backDarkPixels < backWhitePixels / 4,
-             qPrintable(QString("backDarkPixels=%1").arg(backDarkPixels)));
+void VrInteraction_Test::airStickAndPanelAnchor()
+{
+    // a closed hand is a stick around the point where it was closed
+    VrAirStick stick;
+    const QVector3D start(0.1f, 0.3f, 1.1f);
+    stick.update(start, QQuaternion());
+    QVERIFY(!stick.isActive());
+    stick.begin(start);
+    stick.update(start + QVector3D(0.01f, 0.01f, 0), QQuaternion());
+    QVERIFY(stick.stick().isNull() && stick.lift() == 0.0);
+    stick.update(start + QVector3D(0, 0.06f, 0), QQuaternion());
+    const float slow = stick.stick().y();
+    QVERIFY(slow > 0.05f && slow < 0.6f && qAbs(stick.stick().x()) < 1e-3f);
+    stick.update(start + QVector3D(0, 0.13f, 0), QQuaternion());
+    QVERIFY(stick.stick().y() > 0.99f);
+    // forward is where one looks
+    stick.update(start + QVector3D(-0.13f, 0, 0), QQuaternion::fromAxisAndAngle(QVector3D(0, 0, 1), 90.0f));
+    QVERIFY(stick.stick().y() > 0.99f && qAbs(stick.stick().x()) < 1e-3f);
+    stick.update(start + QVector3D(0.01f, 0, 0.14f), QQuaternion());
+    QVERIFY(stick.lift() > 0.5 && stick.stick().isNull());
+    stick.end();
+    QVERIFY(!stick.isActive() && stick.stick().isNull() && stick.lift() == 0.0);
+
+    // Panels hang still while one looks around on them ...
+    VrPanelAnchor anchor;
+    const QVector3D head(0, 0, 1.6f);
+    auto turned = [](double yaw, double pitch = 0.0) {
+        return QQuaternion::fromAxisAndAngle(QVector3D(0, 0, 1), float(yaw)) *
+               QQuaternion::fromAxisAndAngle(QVector3D(1, 0, 0), float(pitch)) *
+               QQuaternion::fromAxisAndAngle(QVector3D(0, 1, 0), 12.0f);       // head to the side
+    };
+    auto forward = [&]() { return anchor.rotation().rotatedVector(QVector3D(0, 1, 0)); };
+    anchor.update(head, turned(0), 1.0 / 90.0);
+    const QVector3D first = forward();
+    for (int i = 0; i < 90; ++i)
+        anchor.update(head + QVector3D(0.05f, 0, 0), turned(20.0 * qSin(i * 0.1), 10), 1.0 / 90.0);
+    QVERIFY((forward() - first).length() < 1e-5f);
+    // ... and are never crooked
+    QVERIFY(qAbs(anchor.rotation().rotatedVector(QVector3D(1, 0, 0)).z()) < 1e-4f);
+    // After a real turn they come along, without a jump, and stop again.
+    double largest = 0.0;
+    for (int i = 0; i < 180; ++i)
+    {
+        const QVector3D before = forward();
+        anchor.update(head, turned(70), 1.0 / 90.0);
+        largest = qMax(largest, double((forward() - before).length()));
+    }
+    QVERIFY2(largest < 0.12, qPrintable(QString::number(largest)));
+    QVERIFY(QVector3D::dotProduct(forward(), turned(70).rotatedVector(QVector3D(0, 1, 0))) > 0.999f);
+    QVERIFY(!anchor.isFollowing());
+    // across the back, where the angle jumps from 180 to -180
+    for (int i = 0; i < 360; ++i)
+        anchor.update(head, turned(70 + qMin(i, 150)), 1.0 / 90.0);
+    QVERIFY(QVector3D::dotProduct(forward(), turned(220).rotatedVector(QVector3D(0, 1, 0))) > 0.8f);
+}
+
+void VrInteraction_Test::clickDoesNotMoveObject()
+{
+    // A fixture that does not stand on the grid: selecting it with a trembling
+    // hand must leave it where it is.
+    Preview3DScene scene = baseScene();
+    QVERIFY(!scene.trusses.isEmpty());
+    scene.trusses[0].pos += QVector3D(0.07f, 0.04f, 0.0f);
+    VrInteraction interaction;
+    interaction.setScene(scene);
+    const QVector3D target = interaction.selectionCenter(VrSelection{ VrObjectType::Truss, scene.trusses.at(0).id, 0 });
+    VrInputFrame input;
+    input.dominant.valid = input.dominant.gripValid = true;
+    input.dominant.aimOrigin = target + QVector3D(0.1f, -2.0f, 0.2f);
+    const QVector3D aim = (target - input.dominant.aimOrigin).normalized();
+    input.dominant.aimDirection = aim;
+    input.dominant.gripPos = input.dominant.aimOrigin;
+    input.dominant.triggerDown = input.dominant.triggerPressed = true;
+    interaction.processInput(input);
+    QCOMPARE(interaction.preview().selected.id, scene.trusses.at(0).id);
+    input.dominant.triggerPressed = false;
+    for (int i = 0; i < 12; ++i)
+    {
+        input.dominant.aimDirection = (aim + QVector3D(0.012f * float(qSin(i)), 0, 0.012f * float(qCos(i)))).normalized();
+        interaction.processInput(input);
+    }
+    input.dominant.triggerDown = false;
+    input.dominant.triggerReleased = true;
+    interaction.processInput(input);
+    EditRequestMessage request;
+    QVERIFY(!interaction.takeRequest(request));
 }
 
 void VrInteraction_Test::vrSmoothAnimationPass()
@@ -2499,94 +2656,37 @@ void VrInteraction_Test::vrSmoothAnimationPass()
     rebuild.addButton("run", QStringLiteral("Run"));
     QVERIFY(rebuild.widget("run")->hoverAnim > 0.85);
 
-    // Overlay: panel opacity blends smoothly and time drives animated accents.
+    // Overlay: the opacity of a panel is passed on and accents move with the time.
     VrPanel panelForOverlay(QStringLiteral("Overlay"), 260);
     panelForOverlay.addButton("ok", QStringLiteral("OK"));
     VrOverlayFrame frame;
     frame.eye = QVector3D(0, 0, 1.6f);
-    frame.forward = QVector3D(0, 1, 0);
-    frame.right = QVector3D(-1, 0, 0);
-    frame.up = QVector3D(0, 0, 1);
-    frame.fovY = qDegreesToRadians(90.0);
-    frame.width = 400;
-    frame.height = 300;
-    frame.modeBadge = QStringLiteral("DESIGN");
-    frame.notice = QStringLiteral("Saved");
     VrOverlayPanel overlayPanel;
     overlayPanel.image = panelForOverlay.render(1.0);
     overlayPanel.transform.center = QVector3D(0, 2.0f, 1.6f);
-    overlayPanel.transform.rotation = QQuaternion::fromAxes(
-                QVector3D(1, 0, 0), QVector3D(0, 0, 1), QVector3D(0, -1, 0));
-    overlayPanel.transform.widthMeters = 0.8;
-    overlayPanel.transform.heightMeters = 0.5;
-    overlayPanel.opacity = 1.0;
+    overlayPanel.opacity = 0.45;
     frame.panels << overlayPanel;
+    Preview3DUiLayer layer;
+    buildVrOverlay(frame, layer);
+    QCOMPARE(layer.panels.size(), 1);
+    QVERIFY(qAbs(layer.panels.at(0).opacity - 0.45f) < 1e-4f);
+    frame.panels.clear();
+    frame.preview.selected.type = VrObjectType::Truss;
+    frame.preview.selected.id = 1;
+    frame.hasSelectionBounds = true;
+    frame.selectionCenter = QVector3D(0, 2.0f, 1.6f);
+    buildVrOverlay(frame, layer);
+    const std::vector<Preview3DUiVertex> before = layer.glow;
+    frame.timeSeconds = 0.35;
+    buildVrOverlay(frame, layer);
+    QCOMPARE(layer.glow.size(), before.size());
+    QVERIFY(memcmp(layer.glow.data(), before.data(), before.size() * sizeof(Preview3DUiVertex)) != 0);
 
-    QImage opaque(400, 300, QImage::Format_RGB32);
-    opaque.fill(Qt::black);
-    paintVrOverlay(opaque, frame);
-    frame.panels[0].opacity = 0.45;
-    QImage faded(400, 300, QImage::Format_RGB32);
-    faded.fill(Qt::black);
-    paintVrOverlay(faded, frame);
-    const QColor opaqueCenter = opaque.pixelColor(200, 150);
-    const QColor fadedCenter = faded.pixelColor(200, 150);
-    QVERIFY2(opaqueCenter != QColor(Qt::black), qPrintable(opaqueCenter.name()));
-    QVERIFY2(fadedCenter.red() < opaqueCenter.red() &&
-             fadedCenter.green() < opaqueCenter.green() &&
-             fadedCenter.blue() < opaqueCenter.blue(),
-             qPrintable(QString("opaque=%1 faded=%2")
-                        .arg(opaqueCenter.name(), fadedCenter.name())));
-    int opacityDiff = 0;
-    for (int y = 0; y < opaque.height(); ++y)
-        for (int x = 0; x < opaque.width(); ++x)
-            if (opaque.pixel(x, y) != faded.pixel(x, y))
-                ++opacityDiff;
-    QVERIFY2(opacityDiff > 500, qPrintable(QString("opacityDiff=%1").arg(opacityDiff)));
-
-    // Notice slide/fade and time-based selection/ghost pulse repaint.
-    VrOverlayFrame noticeFrame = frame;
-    noticeFrame.panels.clear();
-    noticeFrame.noticeOpacity = 1.0;
-    noticeFrame.noticeOffset = 0.0;
-    QImage noticeFull(400, 300, QImage::Format_RGB32);
-    noticeFull.fill(Qt::black);
-    paintVrOverlay(noticeFull, noticeFrame);
-    noticeFrame.noticeOpacity = 0.3;
-    noticeFrame.noticeOffset = 14.0;
-    QImage noticeFaded(400, 300, QImage::Format_RGB32);
-    noticeFaded.fill(Qt::black);
-    paintVrOverlay(noticeFaded, noticeFrame);
-    int noticeDiff = 0;
-    for (int y = 0; y < noticeFull.height(); ++y)
-        for (int x = 0; x < noticeFull.width(); ++x)
-            if (noticeFull.pixel(x, y) != noticeFaded.pixel(x, y))
-                ++noticeDiff;
-    QVERIFY2(noticeDiff > 30, qPrintable(QString("noticeDiff=%1").arg(noticeDiff)));
-
-    VrOverlayFrame pulseFrame = noticeFrame;
-    pulseFrame.notice.clear();
-    pulseFrame.preview.ghost.active = true;
-    pulseFrame.preview.ghost.isTruss = true;
-    pulseFrame.preview.ghost.pos = QVector3D(0, 2.0f, 1.6f);
-    pulseFrame.preview.ghost.length = 0.6f;
-    pulseFrame.hasSelectionBounds = true;
-    pulseFrame.selectionCenter = QVector3D(0, 2.0f, 1.6f);
-    pulseFrame.selectionHalfExtents = QVector3D(0.2f, 0.2f, 0.2f);
-    pulseFrame.preview.selected.type = VrObjectType::Truss;
-    pulseFrame.preview.selected.id = 1;
-    pulseFrame.timeSeconds = 0.0;
-    QImage pulseA(400, 300, QImage::Format_RGB32);
-    pulseA.fill(Qt::black);
-    paintVrOverlay(pulseA, pulseFrame);
-    pulseFrame.timeSeconds = 0.35;
-    QImage pulseB(400, 300, QImage::Format_RGB32);
-    pulseB.fill(Qt::black);
-    paintVrOverlay(pulseB, pulseFrame);
-    int pulseDiff = 0;
-    for (int y = 0; y < pulseA.height(); ++y)
-        for (int x = 0; x < pulseA.width(); ++x)
-            if (pulseA.pixel(x, y) != pulseB.pixel(x, y))
-                ++pulseDiff;
-    QVERIFY2(pulseDiff > 40, qPrintable(QString("pulseDiff=%1").arg(pulseDiff)));
+    // Messages are pictures of their own, long ones get more lines.
+    QVERIFY(renderVrNotice(QString(), false).isNull());
+    const QImage brief = renderVrNotice(QStringLiteral("Saved"), false);
+    const QImage longer = renderVrNotice(QStringLiteral("Edit rejected: the project was changed in the main window "
+                                                        "in the meantime, please try it again."), true);
+    QVERIFY(!brief.isNull() && longer.height() > brief.height() && longer.width() <= 840);
+    QVERIFY(brief.pixelColor(0, 0).alpha() < 40 && brief.pixelColor(brief.width() / 2, 6).alpha() > 150);
 }

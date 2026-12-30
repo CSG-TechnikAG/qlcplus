@@ -41,6 +41,20 @@ QString passthroughReasonExplanation(const QString &reasonCode,
                                     const QString &runtimeName);
 float effectivePassthroughBlend(float storedBlend, bool available);
 
+/** Below this the slider counts as "off". */
+constexpr float PassthroughMinimum = 0.001f;
+
+/** What a frame hands over to the headset. */
+struct PassthroughComposition
+{
+    bool blendMode = false;         //!< the headset mixes our picture with the room (ALPHA_BLEND)
+    bool passthroughLayer = false;  //!< the room is a layer of its own behind our picture (Meta)
+    bool sceneHasAlpha = false;     //!< the headset has to use the alpha of our picture
+};
+
+/** Exactly one way is used, and with both the headset has to look at our alpha. */
+PassthroughComposition passthroughComposition(bool alphaBlend, bool layerRunning, float blend);
+
 } // namespace vr
 } // namespace preview3d
 

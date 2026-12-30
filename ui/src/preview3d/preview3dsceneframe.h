@@ -241,6 +241,7 @@ struct Preview3DSceneFrame
     bool adaptiveQuality = false;
     double resolutionScale = 1.0;
     int msaaSamples = 0;
+    int lightQuality = 2;          // 0 = low ... 3 = ultra: rays, fog samples (Vulkan)
     double ambient = 0.15;
     double environmentOpacity = 1.0;   // passthrough fades environment surfaces only
     double vignette = 0.0;             // comfort vignette applied in the tone map pass

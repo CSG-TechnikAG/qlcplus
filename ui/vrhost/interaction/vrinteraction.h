@@ -318,7 +318,11 @@ private:
     double m_rotateRayStartAngle = 0.0;
     bool m_grabWithTrigger = false;
     int m_dragHand = 0;
+    bool m_everTracked = false;
+    QString m_trackingNotice;           //!< shown while tracking is lost
     bool m_dragAimValid = false;
+    bool m_dragAimMoved = false;        //!< a click stays a click until the pointer really moves
+    QVector3D m_dragAimOriginStart;
     QVector3D m_dragAimDirStart;
     QVector3D m_dragAimOffset;
     float m_dragAimDistance = 0.0f;

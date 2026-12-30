@@ -8,6 +8,7 @@
 */
 
 #include <QtTest>
+#include <QWheelEvent>
 #include <QSettings>
 #include <memory>
 #include <QTemporaryDir>
@@ -1816,7 +1817,10 @@ void Preview3D_Test::vulkanBoothAndStrobePanel()
     const QColor box = render("box").pixelColor(160, 120);
     QVERIFY2(box.red() > empty.red() + 30 && box.red() > box.blue() + 30, qPrintable(box.name() + empty.name()));
     frame.props[0].pos.setX(3);
-    QCOMPARE(render("moved").pixelColor(160, 120), empty);
+    // the picture has a fine grain against banding: one step of brightness is no box
+    const QColor gone = render("moved").pixelColor(160, 120);
+    QVERIFY2(qAbs(gone.red() - empty.red()) <= 2 && qAbs(gone.green() - empty.green()) <= 2 &&
+             qAbs(gone.blue() - empty.blue()) <= 2, qPrintable(gone.name() + empty.name()));
     frame.props.clear();
 
     // 2 rows of 6: segment 2 (top row) is red, then the white bar
@@ -2480,7 +2484,8 @@ void Preview3D_Test::vulkanVolumetricSmokeAndHaze()
              qPrintable(QString("redBlue=%1 blueBlue=%2")
                         .arg(blueBluePixels).arg(hazeBluePixels)));
 
-    // Smoke puffs create local in-scattering that scales with density and dims.
+    // Smoke puffs create local in-scattering that grows with the density (less
+    // than in proportion: dense smoke also shades itself) and dims.
     Preview3DSceneFrame smoke = frame;
     for (int i = 0; i < 5; ++i)
     {
@@ -2507,7 +2512,7 @@ void Preview3D_Test::vulkanVolumetricSmokeAndHaze()
     int denseRed = 0, denseBlue = 0;
     double denseSum = 0.0;
     countPixels(denseImg, denseRed, denseBlue, denseSum);
-    QVERIFY2(denseSum > smokeSum * 1.15,
+    QVERIFY2(denseSum > smokeSum * 1.08,
              qPrintable(QString("smokeSum=%1 denseSum=%2").arg(smokeSum).arg(denseSum)));
 
     Preview3DSceneFrame dim = smoke;
@@ -3709,6 +3714,57 @@ void Preview3D_Test::trussJointsRenderAcrossViews()
             vulkan.shutdown();
         }
     }
+}
+
+void Preview3D_Test::cameraGlidesAndZoomsToMouse()
+{
+    Preview3DView view;
+    view.resize(800, 600);
+    view.setAttribute(Qt::WA_DontShowOnScreen);
+    view.show();
+    view.setScene(-5, 5, -5, 5, 0, 4, 0, 0);
+    view.setCamera(0.4, 0.5, 12.0, QVector3D(0, 0, 1));
+    double yaw = 0, pitch = 0, dist = 0;
+    QVector3D target;
+    view.camera(yaw, pitch, dist, target);
+    QCOMPARE(dist, 12.0);
+
+    // The wheel moves the goal at once and the camera softly.
+    const QPointF mouse(600, 200);
+    // a point of the scene that lies under the mouse, as deep as the target
+    auto under = [&](const Preview3DSceneFrame &f) {
+        const double k = 2.0 * qTan(f.fovY * 0.5) / 600.0 * f.distance;
+        return f.target + f.right * float((mouse.x() - 400) * k) - f.up * float((mouse.y() - 300) * k);
+    };
+    const Preview3DSceneFrame start = view.sceneFrame();
+    const QVector3D point = under(start);
+    QWheelEvent wheel(mouse, view.mapToGlobal(mouse.toPoint()), QPoint(), QPoint(0, 360), Qt::NoButton, Qt::NoModifier,
+                      Qt::NoScrollPhase, false);
+    QCoreApplication::sendEvent(&view, &wheel);
+    view.camera(yaw, pitch, dist, target);
+    QVERIFY(dist < 9.0);
+    QCOMPARE(view.sceneFrame().distance, 12.0);
+    double last = 12.0, largest = 0.0;
+    QElapsedTimer timer;
+    timer.start();
+    while (qAbs(view.sceneFrame().distance - dist) > 1e-9 && timer.elapsed() < 5000)
+    {
+        QTest::qWait(4);
+        const double now = view.sceneFrame().distance;
+        QVERIFY(now <= last + 1e-9);
+        largest = qMax(largest, last - now);
+        last = now;
+    }
+    QCOMPARE(view.sceneFrame().distance, dist);
+    QVERIFY2(largest < 2.5, qPrintable(QString::number(largest)));
+    QVERIFY2((under(view.sceneFrame()) - point).length() < 0.02f,
+             qPrintable(QString::number((under(view.sceneFrame()) - point).length())));
+
+    // Setting the camera stops everything that still moves.
+    QCoreApplication::sendEvent(&view, &wheel);
+    view.setCamera(0.1, 0.6, 7.0, QVector3D());
+    QTest::qWait(60);
+    QCOMPARE(view.sceneFrame().distance, 7.0);
 }
 
 void Preview3D_Test::toolbarPanelSelectorAndSettings()

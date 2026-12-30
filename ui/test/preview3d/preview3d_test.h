@@ -58,6 +58,7 @@ private slots:
     void vrSettingsProjectRoundTrip();
     void vrScreenCommandsSyncVisualsAndSnapshot();
     void trussJointsRenderAcrossViews();
+    void cameraGlidesAndZoomsToMouse();
     void toolbarPanelSelectorAndSettings();
 };
 
